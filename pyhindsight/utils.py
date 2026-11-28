@@ -254,6 +254,12 @@ def note_open_failure(browser, database_path, database_name, reason):
         pass
 
 
+# The main file plus everything SQLite reads alongside it. Without the -wal, committed
+# transactions not yet checkpointed are missing; without a hot -journal, a half-written
+# transaction is read as if it had committed.
+SQLITE_SIDECAR_SUFFIXES = ('', '-wal', '-shm', '-journal')
+
+
 def open_sqlite_db(chrome, database_path, database_name):
     log.info(f' - Reading from {database_name} in {database_path}')
 
@@ -262,25 +268,29 @@ def open_sqlite_db(chrome, database_path, database_name):
         note_open_failure(chrome, database_path, database_name, 'file does not exist')
         return False
 
-    if chrome.no_copy:
-        db_path_to_open = os.path.join(database_path, database_name)
-
-    else:
-        try:
-            # Copy database and any WAL/SHM files to this browser's own temp directory
-            db_path_to_open = os.path.join(chrome.copy_dir(), database_name)
-            for suffix in ['', '-wal', '-shm']:
-                src = os.path.join(database_path, database_name + suffix)
-                if os.path.exists(src):
-                    shutil.copyfile(src, db_path_to_open + suffix)
-        except Exception as e:
-            log.error(f' - Error copying {database_name}: {e}')
-            note_open_failure(chrome, database_path, database_name, f'could not be copied ({e})')
-            return None
+    # Always work on a copy, even under no_copy. Opening a database in place changes it:
+    # closing the last connection checkpoints the WAL into the main file and deletes the
+    # -wal and -shm (and with them any frames left from earlier WAL generations), and a
+    # hot -journal is rolled back into the main file. mode=ro is no way around this, as it
+    # still writes the -shm and cannot open a database with a hot journal at all; and
+    # immutable=1 ignores the WAL, so committed rows that only it holds go unseen.
+    try:
+        db_path_to_open = os.path.join(chrome.copy_dir(), database_name)
+        for suffix in SQLITE_SIDECAR_SUFFIXES:
+            src = os.path.join(database_path, database_name + suffix)
+            if os.path.exists(src):
+                shutil.copyfile(src, db_path_to_open + suffix)
+            elif os.path.exists(db_path_to_open + suffix):
+                # Left by an earlier copy of a same-named database (Firefox has one
+                # data.sqlite per origin); SQLite would apply it to this one.
+                os.remove(db_path_to_open + suffix)
+    except Exception as e:
+        log.error(f' - Error copying {database_name}: {e}')
+        note_open_failure(chrome, database_path, database_name, f'could not be copied ({e})')
+        return None
 
     db_conn = None
     try:
-        # Connect to copied database
         db_conn = sqlite3.connect(db_path_to_open)
 
         # Use a dictionary cursor

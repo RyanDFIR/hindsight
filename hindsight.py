@@ -120,8 +120,9 @@ The Chrome Profile folder default locations are:
                              'example "--skip cache". Can be combined with --only, which it further narrows.')
     parser.add_argument('--list-artifacts', '--list_artifacts', action='store_true',
                         help='Print the artifact names accepted by --only and --skip, then exit.')
-    parser.add_argument('--nocopy', '--no_copy', help='Don\'t copy files before opening them; this might run faster, '
-                                                      'but some locked files may be inaccessible', action='store_true')
+    parser.add_argument('--nocopy', '--no_copy', action='store_true',
+                        help='Deprecated, and has no effect. SQLite databases are always copied before they are '
+                             'opened, as opening one in place can change it.')
     parser.add_argument('--temp_dir', default=os.path.join(default_work_dir(), 'hindsight-temp'),
                         help='If files are copied before being opened, use this directory as the copy destination')
 
@@ -248,6 +249,9 @@ def main():
     # at WARNING and only Hindsight's own loggers carry the requested level.
     configure_logging(analysis_session.log_path, args.log_level, extra_loggers=(__name__,))
     log = logging.getLogger(__name__)
+    if args.nocopy:
+        log.warning('--nocopy is deprecated and has no effect: SQLite databases are always copied '
+                    'before they are opened, as opening one in place can change it.')
 
     # Hindsight version info
     log.info(
