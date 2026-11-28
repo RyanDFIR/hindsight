@@ -576,6 +576,20 @@ class HindsightEncoder(json.JSONEncoder):
                 item.pop(key, None)
             return item
 
+        if isinstance(obj, Chrome.OmniboxPredictionItem):
+            item = HindsightEncoder.base_encoder(obj)
+
+            # The table records no time; base_encoder dates the row to the epoch.
+            item['timestamp_desc'] = 'Not a time'
+            item['data_type'] = 'chrome:omnibox:prediction'
+            item['source_long'] = 'Chrome Network Action Predictor'
+            item['message'] = (f'Omnibox text "{item.get("user_text", "")}" -> {item.get("url", "")} '
+                               f'(hits: {item.get("number_of_hits")}, misses: {item.get("number_of_misses")})')
+
+            for key in ('name', 'value', 'row_type'):
+                item.pop(key, None)
+            return item
+
         if isinstance(obj, Chrome.BookmarkItem):
             item = HindsightEncoder.base_encoder(obj)
 
@@ -2028,6 +2042,16 @@ class AnalysisSession(object):
                     w.write(row_number, 1, friendly_date(item.timestamp), red_date_format)  # date
                     w.write_string(row_number, 3, item.name, red_field_format)  # autofill field
                     w.write_string(row_number, 4, item.value, red_value_format)  # autofill value
+                    w.write(row_number, 6, item.profile, red_type_format)  # Profile
+                    w.write(row_number, 7, item.source_item or '', red_type_format)  # Source Item
+
+                elif item.row_type.startswith("omnibox prediction"):
+                    w.write_string(row_number, 0, item.row_type, red_type_format)  # record_type
+                    w.write(row_number, 1, friendly_date(item.timestamp), red_date_format)  # date (none recorded)
+                    w.write_string(row_number, 2, item.url or '', red_url_format)  # suggested URL
+                    w.write_string(row_number, 3, item.name or '', red_field_format)  # omnibox text
+                    w.write_string(row_number, 4, item.value or '', red_value_format)  # hits / misses
+                    w.write(row_number, 5, item.interpretation, red_value_format)  # Interpretation
                     w.write(row_number, 6, item.profile, red_type_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', red_type_format)  # Source Item
 
@@ -3685,6 +3709,13 @@ class AnalysisSession(object):
                         'VALUES (?, ?, ?, ?, ?, ?, ?)',
                         (item.row_type, sql_time(item.timestamp), item.name, item.value, item.interpretation,
                          item.profile, item.source_item))
+
+                elif item.row_type.startswith('omnibox prediction'):
+                    c.execute(
+                        'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                         item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('download'):
                     c.execute(

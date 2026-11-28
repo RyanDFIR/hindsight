@@ -1382,6 +1382,50 @@ class Chrome(WebBrowser):
         self.parsed_artifacts.extend(results)
         return len(results)
 
+    def get_network_action_predictor(self, path, database, version):
+        """Parse network_action_predictor: text typed in the omnibox, paired with URLs suggested for it.
+
+        For each string typed while the omnibox dropdown is open, Chrome keeps every URL in
+        the dropdown. When the user opens one of them, each kept (text, URL) pair gets a hit
+        if its URL is the one opened and a miss otherwise. Typing "mail" one letter at a time
+        and choosing mail.google.com therefore leaves a hit on "m", "ma", "mai" and "mail".
+        The text is lowercased first. Paste-and-go and navigations with the dropdown closed
+        are not recorded. There is no time column.
+
+        Source: chrome/browser/predictors/autocomplete_action_predictor.cc
+        (RegisterTransitionalMatches, OnOmniboxOpenedUrl, UpdateDatabaseFromTransitionalMatches).
+        """
+        results = []
+
+        log.info(f'Network Action Predictor items from {database}:')
+
+        # The columns have not changed since the table was added, so one query serves every
+        # version; 1 is the lowest key _execute_compatible_query can select.
+        query = {1: '''SELECT user_text, url, number_of_hits, number_of_misses
+                       FROM network_action_predictor'''}
+
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
+        with self._execute_compatible_query(
+                path, database, query, version, 'Network Action Predictor items') as cursor:
+            if cursor is None:
+                return None
+
+            for row in cursor:
+                user_text = row.get('user_text') or ''
+                hits = row.get('number_of_hits') or 0
+                misses = row.get('number_of_misses') or 0
+                interpretation = (
+                    f'Omnibox text "{user_text}" (lowercased by Chrome; may be the start of a '
+                    f'longer entry). This URL was among the suggestions for it: opened '
+                    f'{hits} time(s), passed over {misses} time(s). No time is recorded.')
+                item = Chrome.OmniboxPredictionItem(
+                    self.profile_path, user_text, row.get('url'), hits, misses, interpretation)
+                item.source_item = source_item
+                results.append(item)
+
+        self.parsed_artifacts.extend(results)
+        return len(results)
+
     def get_bookmarks(self, path, file, version):
         # Set up empty return array
         results = []
@@ -5917,6 +5961,14 @@ class Chrome(WebBrowser):
                     self.profile_path, 'Login Data For Account', self.version,
                     display_value='Login Data (Account) records',
                     artifact='logins')
+
+            if 'Network Action Predictor' in input_listing:
+                driver.run(
+                    'Network Action Predictor', 'Network Action Predictor',
+                    self.get_network_action_predictor,
+                    self.profile_path, 'Network Action Predictor', self.version,
+                    display_value='Omnibox prediction records',
+                    artifact='network-action-predictor')
 
             if 'Bookmarks' in input_listing:
                 driver.run(
