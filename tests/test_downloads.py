@@ -40,5 +40,25 @@ class TestGetDownloads(unittest.TestCase):
                                'C:\\Users\\IEUser\\Downloads\\Hard_disk.jpg'])
 
 
+class TestDownloadCodes(unittest.TestCase):
+    """Codes Chromium added for a download that policy sends to cloud storage.
+
+    From components/download/public/common/download_danger_type.h and
+    download_interrupt_reason_values.h.
+    """
+
+    def decode(self, danger_type, interrupt_reason):
+        item = Chrome.DownloadItem(
+            'Default', 1, 'https://files.example.com/report.xlsx', 10, 100, 4,
+            danger_type=danger_type, interrupt_reason=interrupt_reason)
+        item.decode_danger_type()
+        item.decode_interrupt_reason()
+        return item.danger_type_friendly, item.interrupt_reason_friendly
+
+    def test_forced_save_to_cloud(self):
+        self.assertEqual(self.decode(24, 51), ('Forced Save to Google Drive', 'Local Download Blocked'))
+        self.assertEqual(self.decode(25, 51), ('Forced Save to OneDrive', 'Local Download Blocked'))
+
+
 if __name__ == '__main__':
     unittest.main()
