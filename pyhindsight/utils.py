@@ -383,7 +383,9 @@ def decode_page_transition(raw):
         raw: Integer transition value (core type in lower 8 bits, qualifiers in upper bits).
 
     Returns:
-        String like 'typed; From Address Bar; ' or None if raw is None.
+        String like 'typed; From Address Bar; ' or None if raw is None. A core type or
+        qualifier bits Hindsight doesn't know are written with their number, since the
+        output keeps only this string.
     """
     if raw is None:
         return None
@@ -393,17 +395,25 @@ def decode_page_transition(raw):
         return raw
 
     core_mask = 0xff
+    qualifier_mask = 0xFFFFFF00
     code = raw & core_mask
 
-    result = None
-    if code in list(chrome_enums.PAGE_TRANSITION_CORE.keys()):
+    if code in chrome_enums.PAGE_TRANSITION_CORE:
         result = chrome_enums.PAGE_TRANSITION_CORE[code] + '; '
+    else:
+        result = f'[Error - Unknown Transition: {code}]; '
 
+    known_bits = 0
     for qualifier in chrome_enums.PAGE_TRANSITION_QUALIFIER:
+        known_bits |= qualifier
         if raw & qualifier == qualifier:
-            if not result:
-                result = ""
             result += chrome_enums.PAGE_TRANSITION_QUALIFIER[qualifier] + '; '
+
+    # Older Chrome versions store the column as a signed 32-bit integer, so a value with the
+    # top bit set reads as negative. Masking with qualifier_mask gives the unsigned bits.
+    unknown_bits = raw & qualifier_mask & ~known_bits
+    if unknown_bits:
+        result += f'[Error - Unknown Qualifier Bits: {unknown_bits:#010x}]; '
 
     return result
 
