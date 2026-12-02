@@ -1345,8 +1345,8 @@ class WebBrowser(object):
             self.source_path = source_path
             self.page_state = page_state
 
-        def decode_transition(self):
-            self.transition_type = utils.decode_page_transition(self.transition_type_raw)
+        def decode_transition(self, versions=None):
+            self.transition_type = utils.decode_page_transition(self.transition_type_raw, versions)
 
     class StorageItem(object):
         def __init__(self, item_type, profile, origin, key, value=None, seq=None, state=None, source_path=None,

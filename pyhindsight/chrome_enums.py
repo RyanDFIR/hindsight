@@ -36,7 +36,8 @@ PAGE_TRANSITION_CORE = {
                                #  These are not quite the same as TYPED navigations because the user
                                #  didn't type or see the destination URL.
                                #  See also KEYWORD.
-    6: 'start page',           # This is a toplevel navigation. This is any content that is automatically
+    6: 'auto toplevel',        # Chrome 23+ (START_PAGE before that; see PAGE_TRANSITION_CORE_BEFORE_23).
+                               # This is a toplevel navigation. This is any content that is automatically
                                #  loaded in a toplevel frame.  For example, opening a tab to show the ASH
                                #  screen saver, opening the devtools window, opening the NTP after the safe
                                #  browsing warning, opening web-based dialog boxes are examples of
@@ -66,6 +67,17 @@ PAGE_TRANSITION_CORE = {
                                #  KEYWORD for more details.
 }
 
+# Core types that meant something else before Chrome 23, when Chromium renamed START_PAGE
+# ("the page was specified in the command line or is the start page") to AUTO_TOPLEVEL.
+# utils.decode_page_transition picks between this and PAGE_TRANSITION_CORE by the
+# profile's possible Chrome versions.
+PAGE_TRANSITION_CORE_BEFORE_23 = {
+    6: 'start page'
+}
+
+# The first Chrome version where PAGE_TRANSITION_CORE's meaning for those types applies.
+PAGE_TRANSITION_CORE_CHANGED_VERSION = 23
+
 # The bits above those, which describe the navigation further. Any number of them can be set.
 PAGE_TRANSITION_QUALIFIER = {
     0x00800000: 'Blocked',                # A managed user attempted to visit a URL but was blocked.
@@ -94,8 +106,19 @@ VISIT_SOURCE = {
     3:    'Firefox (Imported)',
     4:    'IE (Imported)',
     5:    'Safari (Imported)',
-    6:    'Chrome/Edge (Imported)',
-    7:    'EdgeHTML (Imported)'}
+    6:    'Added by Browser Agent',   # Chrome 140+: "Added by the GLIC actor" (SOURCE_ACTOR).
+    7:    'OS Migration (Imported)'}  # Chrome 140+: SOURCE_OS_MIGRATION_IMPORTED.
+
+# Edge used 6 and 7 for its own imports before Chromium took those numbers in Chrome 140.
+# Hindsight has decoded them this way since 2021. Seen only in Edge 84 data, and not
+# checked against any Microsoft source. What Edge 140+ writes for these is unverified, so
+# Chrome.URLItem.decode_source shows both meanings for Edge 140+.
+EDGE_VISIT_SOURCE = {
+    6: 'Chrome/Edge (Imported)',
+    7: 'EdgeHTML (Imported)'}
+
+# The first Chrome version where Chromium's own meanings for visit sources 6 and 7 apply.
+CHROMIUM_VISIT_SOURCE_6_7_VERSION = 140
 
 # downloads.state in the History database. The database has its own numbering, which is not
 # the download component's: since Chrome 23, 3 is a bug's leftovers and 4 is interrupted.
