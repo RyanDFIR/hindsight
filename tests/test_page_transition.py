@@ -25,6 +25,19 @@ class TestDecodePageTransition(unittest.TestCase):
         self.assertEqual(decode_page_transition(0x00400000 | 0),
                          'link; [Error - Unknown Qualifier Bits: 0x00400000]; ')
 
+    def test_core_6_follows_the_chrome_version(self):
+        # START_PAGE through Chrome 22, AUTO_TOPLEVEL from 23.
+        self.assertEqual(decode_page_transition(6, [20, 21, 22]), 'start page; ')
+        self.assertEqual(decode_page_transition(6, [23, 24]), 'auto toplevel; ')
+        self.assertEqual(decode_page_transition(0x30000006, [85, 90]),
+                         'auto toplevel; Navigation Chain Start; Navigation Chain End; ')
+
+    def test_core_6_is_ambiguous_when_the_version_does_not_settle_it(self):
+        both = '[Ambiguous 6: start page (Chrome 22 and earlier) or auto toplevel (Chrome 23+)]; '
+        self.assertEqual(decode_page_transition(6, [20, 21, 22, 23, 24]), both)
+        self.assertEqual(decode_page_transition(6, []), both)
+        self.assertEqual(decode_page_transition(6), both)
+
     def test_none_and_strings_pass_through(self):
         self.assertIsNone(decode_page_transition(None))
         self.assertEqual(decode_page_transition('Typed'), 'Typed')

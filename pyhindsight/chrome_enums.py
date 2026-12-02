@@ -36,7 +36,8 @@ PAGE_TRANSITION_CORE = {
                                #  These are not quite the same as TYPED navigations because the user
                                #  didn't type or see the destination URL.
                                #  See also KEYWORD.
-    6: 'start page',           # This is a toplevel navigation. This is any content that is automatically
+    6: 'auto toplevel',        # Chrome 23+ (START_PAGE before that; see PAGE_TRANSITION_CORE_BEFORE_23).
+                               # This is a toplevel navigation. This is any content that is automatically
                                #  loaded in a toplevel frame.  For example, opening a tab to show the ASH
                                #  screen saver, opening the devtools window, opening the NTP after the safe
                                #  browsing warning, opening web-based dialog boxes are examples of
@@ -65,6 +66,17 @@ PAGE_TRANSITION_CORE = {
     10: 'keyword generated'    # Corresponds to a visit generated for a keyword. See description of
                                #  KEYWORD for more details.
 }
+
+# Core types that meant something else before Chrome 23, when Chromium renamed START_PAGE
+# ("the page was specified in the command line or is the start page") to AUTO_TOPLEVEL.
+# utils.decode_page_transition picks between this and PAGE_TRANSITION_CORE by the
+# profile's possible Chrome versions.
+PAGE_TRANSITION_CORE_BEFORE_23 = {
+    6: 'start page'
+}
+
+# The first Chrome version where PAGE_TRANSITION_CORE's meaning for those types applies.
+PAGE_TRANSITION_CORE_CHANGED_VERSION = 23
 
 # The bits above those, which describe the navigation further. Any number of them can be set.
 PAGE_TRANSITION_QUALIFIER = {

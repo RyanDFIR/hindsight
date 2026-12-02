@@ -376,11 +376,14 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
         return unconvertible()
 
 
-def decode_page_transition(raw):
+def decode_page_transition(raw, versions=None):
     """Decode a Chrome page transition integer into a human-readable string.
 
     Args:
         raw: Integer transition value (core type in lower 8 bits, qualifiers in upper bits).
+        versions: The profile's possible Chrome versions. Core type 6 meant START_PAGE
+            before Chrome 23 and AUTO_TOPLEVEL after; when the versions don't settle which,
+            or aren't given, the label gives both meanings with the number.
 
     Returns:
         String like 'typed; From Address Bar; ' or None if raw is None. A core type or
@@ -398,7 +401,18 @@ def decode_page_transition(raw):
     qualifier_mask = 0xFFFFFF00
     code = raw & core_mask
 
-    if code in chrome_enums.PAGE_TRANSITION_CORE:
+    if code in chrome_enums.PAGE_TRANSITION_CORE_BEFORE_23:
+        old_label = chrome_enums.PAGE_TRANSITION_CORE_BEFORE_23[code]
+        new_label = chrome_enums.PAGE_TRANSITION_CORE[code]
+        changed = chrome_enums.PAGE_TRANSITION_CORE_CHANGED_VERSION
+        if versions and max(versions) < changed:
+            result = old_label + '; '
+        elif versions and min(versions) >= changed:
+            result = new_label + '; '
+        else:
+            result = (f'[Ambiguous {code}: {old_label} (Chrome {changed - 1} and earlier) or '
+                      f'{new_label} (Chrome {changed}+)]; ')
+    elif code in chrome_enums.PAGE_TRANSITION_CORE:
         result = chrome_enums.PAGE_TRANSITION_CORE[code] + '; '
     else:
         result = f'[Error - Unknown Transition: {code}]; '

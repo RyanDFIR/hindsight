@@ -607,7 +607,7 @@ class Chrome(WebBrowser):
                 new_row.cluster_str = row.get('cluster_str')
 
                 # Translate the transition value to human-readable
-                new_row.decode_transition()
+                new_row.decode_transition(self.version)
 
                 # Translate the numeric visit_source.source code to human-readable
                 new_row.decode_source(self.browser_name, self.version)
@@ -1870,7 +1870,7 @@ class Chrome(WebBrowser):
                             page_state=parsed_ps)
                         item.row_type = nav_row_type
                         item.value = ' | '.join(value_parts)
-                        item.decode_transition()
+                        item.decode_transition(self.version)
                         item.source_item = source_item
 
                         dedup_key = (
@@ -5603,8 +5603,8 @@ class Chrome(WebBrowser):
         self.parsed_storage.sort()
 
     class URLItem(WebBrowser.URLItem):
-        def decode_transition(self):
-            self.transition_friendly = utils.decode_page_transition(self.transition)
+        def decode_transition(self, versions=None):
+            self.transition_friendly = utils.decode_page_transition(self.transition, versions)
 
         def decode_source(self, browser_name=None, versions=None):
             """Replace the visit_source number with its label.
