@@ -94,8 +94,19 @@ VISIT_SOURCE = {
     3:    'Firefox (Imported)',
     4:    'IE (Imported)',
     5:    'Safari (Imported)',
-    6:    'Chrome/Edge (Imported)',
-    7:    'EdgeHTML (Imported)'}
+    6:    'Added by Browser Agent',   # Chrome 140+: "Added by the GLIC actor" (SOURCE_ACTOR).
+    7:    'OS Migration (Imported)'}  # Chrome 140+: SOURCE_OS_MIGRATION_IMPORTED.
+
+# Edge used 6 and 7 for its own imports before Chromium took those numbers in Chrome 140.
+# Hindsight has decoded them this way since 2021. Seen only in Edge 84 data, and not
+# checked against any Microsoft source. What Edge 140+ writes for these is unverified, so
+# Chrome.URLItem.decode_source shows both meanings for Edge 140+.
+EDGE_VISIT_SOURCE = {
+    6: 'Chrome/Edge (Imported)',
+    7: 'EdgeHTML (Imported)'}
+
+# The first Chrome version where Chromium's own meanings for visit sources 6 and 7 apply.
+CHROMIUM_VISIT_SOURCE_6_7_VERSION = 140
 
 # downloads.state in the History database. The database has its own numbering, which is not
 # the download component's: since Chrome 23, 3 is a bug's leftovers and 4 is interrupted.

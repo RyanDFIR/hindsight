@@ -610,7 +610,7 @@ class Chrome(WebBrowser):
                 new_row.decode_transition()
 
                 # Translate the numeric visit_source.source code to human-readable
-                new_row.decode_source()
+                new_row.decode_source(self.browser_name, self.version)
 
                 new_row.source_item = source_item
                 results.append(new_row)
@@ -5606,13 +5606,25 @@ class Chrome(WebBrowser):
         def decode_transition(self):
             self.transition_friendly = utils.decode_page_transition(self.transition)
 
-        def decode_source(self):
-            source_friendly = chrome_enums.VISIT_SOURCE
+        def decode_source(self, browser_name=None, versions=None):
+            """Replace the visit_source number with its label.
 
+            Visit sources 6 and 7 mean different things in Edge before Chrome 140 and in
+            Chromium from 140 on, so browser_name and the profile's possible Chrome
+            versions decide which applies. When they can't (an Edge profile that could be
+            140+, or no version), the label gives both meanings with the number.
+            """
             raw = self.visit_source
 
-            if raw in list(source_friendly.keys()):
-                self.visit_source = source_friendly[raw]
+            if browser_name == 'Edge' and raw in chrome_enums.EDGE_VISIT_SOURCE:
+                edge_label = chrome_enums.EDGE_VISIT_SOURCE[raw]
+                if versions and max(versions) < chrome_enums.CHROMIUM_VISIT_SOURCE_6_7_VERSION:
+                    self.visit_source = edge_label
+                else:
+                    self.visit_source = (f'[Ambiguous {raw}: {edge_label} (Edge before 140) or '
+                                         f'{chrome_enums.VISIT_SOURCE[raw]} (Chromium 140+)]')
+            elif raw in chrome_enums.VISIT_SOURCE:
+                self.visit_source = chrome_enums.VISIT_SOURCE[raw]
 
     class DownloadItem(WebBrowser.DownloadItem):
         def __init__(
