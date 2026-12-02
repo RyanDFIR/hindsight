@@ -5748,7 +5748,11 @@ class Chrome(WebBrowser):
 
                 # Crash
                 # The browser crashed.
-                50: 'Browser Crashed'
+                50: 'Browser Crashed',
+
+                # Local download blocked. For enterprise use; the download will be
+                # redirected to cloud storage.
+                51: 'Local Download Blocked'
             }
 
             if self.interrupt_reason in list(interrupts.keys()):
@@ -5853,7 +5857,15 @@ class Chrome(WebBrowser):
 
                 # Download scan is unsuccessful, and should be blocked according to
                 # the policy.
-                23: 'Blocked - Scan Failed'
+                23: 'Blocked - Scan Failed',
+
+                # Download deep scanning identified sensitive content, will force
+                # download to GDrive if safe browsing extension is installed.
+                24: 'Forced Save to Google Drive',
+
+                # Download deep scanning identified sensitive content, will force
+                # download to OneDrive if safe browsing extension is installed.
+                25: 'Forced Save to OneDrive'
             }
 
             if self.danger_type in list(dangers.keys()):
