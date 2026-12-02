@@ -172,6 +172,30 @@ prints what changed. It needs git and network access. If Chromium has moved one 
 source files it reads, the script names the database and exits with an error; find the
 file's new path and add it to `DATABASES` at the top of the script.
 
+## Adding a value Chrome has started writing
+
+`pyhindsight/chrome_enums.py` holds what the numbers in Chrome's integer columns mean:
+page transitions, visit sources, and the state, danger type and interrupt reason of a
+download. Chrome adds to these every few releases, and a number that isn't in the table
+comes out of a report as an error string.
+
+A weekly workflow (`check-chrome-enums.yml`) compares the tables against the Chromium
+source and keeps one issue up to date with anything missing. To run the same check:
+
+```
+python tools/check_chrome_enum_coverage.py
+```
+
+It reads <https://hindsig.ht/resources/chrome-enums.json>, which is read from the Chromium
+source at every Chrome release, and prints what Chrome has that Hindsight doesn't. The
+same values are on <https://hindsig.ht/resources/chrome-values/> if you would rather read
+them. Adding one means choosing what to call it, so nothing is generated: put the number
+and a short label in the right table, with Chromium's own comment beside it as the others
+have.
+
+Values Chrome no longer defines are listed too, and are worth keeping. Hindsight reads old
+profiles, so a number that was written in Chrome 40 still needs a meaning.
+
 ## Opening a pull request
 
 A few things that make review quick:
