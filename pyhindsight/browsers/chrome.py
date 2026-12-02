@@ -5636,8 +5636,9 @@ class Chrome(WebBrowser):
             elif self.interrupt_reason is None:
                 self.interrupt_reason_friendly = None
             else:
-                self.interrupt_reason_friendly = '[Error - Unknown Interrupt Code]'
-                log.error(f' - Error decoding interrupt code for download "{self.url}"')
+                # Keep the number so the value can still be looked up in Chromium's source.
+                self.interrupt_reason_friendly = f'[Error - Unknown Interrupt Code: {self.interrupt_reason}]'
+                log.error(f' - Error decoding interrupt code {self.interrupt_reason} for download "{self.url}"')
 
         def decode_danger_type(self):
             dangers = chrome_enums.DOWNLOAD_DANGER_TYPE
@@ -5647,8 +5648,8 @@ class Chrome(WebBrowser):
             elif self.danger_type is None:
                 self.danger_type_friendly = None
             else:
-                self.danger_type_friendly = '[Error - Unknown Danger Code]'
-                log.error(f' - Error decoding danger code for download "{self.url}"')
+                self.danger_type_friendly = f'[Error - Unknown Danger Code: {self.danger_type}]'
+                log.error(f' - Error decoding danger code {self.danger_type} for download "{self.url}"')
 
         def decode_download_state(self):
             states = chrome_enums.DOWNLOAD_STATE
@@ -5656,8 +5657,8 @@ class Chrome(WebBrowser):
             if self.state in list(states.keys()):
                 self.state_friendly = states[self.state]
             else:
-                self.state_friendly = '[Error - Unknown State]'
-                log.error(f' - Error decoding download state for download "{self.url}"')
+                self.state_friendly = f'[Error - Unknown State: {self.state}]'
+                log.error(f' - Error decoding download state {self.state} for download "{self.url}"')
 
         def create_friendly_status(self):
             try:

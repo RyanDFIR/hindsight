@@ -59,6 +59,14 @@ class TestDownloadCodes(unittest.TestCase):
         self.assertEqual(self.decode(24, 51), ('Forced Save to Google Drive', 'Local Download Blocked'))
         self.assertEqual(self.decode(25, 51), ('Forced Save to OneDrive', 'Local Download Blocked'))
 
+    def test_unknown_codes_keep_their_number(self):
+        # XLSX and SQLite write only the label, so an unknown code has to carry its number.
+        self.assertEqual(self.decode(999, 998), ('[Error - Unknown Danger Code: 999]',
+                                                 '[Error - Unknown Interrupt Code: 998]'))
+        item = Chrome.DownloadItem('Default', 1, 'https://files.example.com/report.xlsx', 10, 100, 997)
+        item.decode_download_state()
+        self.assertEqual(item.state_friendly, '[Error - Unknown State: 997]')
+
 
 if __name__ == '__main__':
     unittest.main()

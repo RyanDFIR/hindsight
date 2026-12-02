@@ -3,7 +3,7 @@
 Columns like downloads.danger_type hold a number whose meaning lives in a Chromium enum,
 and Chrome adds to those enums every few releases: the danger types have gone from 9 to
 25 since 2019, and Chrome 140 added two visit sources. A value Hindsight doesn't know
-comes out of a report as "[Error - Unknown Danger Code]", and nothing says so until
+comes out of a report as "[Error - Unknown Danger Code: 24]", and nothing says so until
 someone looks at a profile that has one.
 
 This compares pyhindsight/chrome_enums.py against what hindsig.ht reads from the Chromium
