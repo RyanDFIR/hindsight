@@ -2292,7 +2292,9 @@ class Firefox(WebBrowser):
                                   f'data table unreadable ({e})')
                     continue
 
-                source_path = utils.relpath(ls_db, self.profile_path)
+                # Absolute, like every other record's source_path; the profile-relative form
+                # is each writer's source_item (see analysis.profile_relative_path).
+                source_path = ls_db
                 got_any = False
                 row_iter = enumerate(cursor)
                 while True:
@@ -2725,8 +2727,9 @@ class Firefox(WebBrowser):
                         unparsed.source(db_filename, f'object_data unreadable ({e})')
                         continue
 
-                    source_path = utils.relpath(
-                        os.path.join(idb_dir, db_filename), self.profile_path)
+                    # Absolute, like every other record's source_path; the profile-relative form
+                    # is each writer's source_item (see analysis.profile_relative_path).
+                    source_path = os.path.join(idb_dir, db_filename)
                     seq = 0
                     got_any = False
                     for row in cursor:
