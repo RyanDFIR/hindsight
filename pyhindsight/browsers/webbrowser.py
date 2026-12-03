@@ -943,6 +943,11 @@ class WebBrowser(object):
         return "<Unable to parse installed extensions>"
 
     class HistoryItem(object):
+        # The engine family whose parser made this record: 'Chrome' for every Chromium
+        # browser, 'Firefox' for Firefox and Tor. The JSONL encoder names data_type and
+        # source_long from it. A class attribute, so it is not written as a field.
+        browser_family = 'Chrome'
+
         def __init__(self, item_type, timestamp, profile, url=None, name=None, value=None, interpretation=None):
             self.row_type = item_type
             self.timestamp = timestamp
@@ -1204,6 +1209,9 @@ class WebBrowser(object):
         # the extension has none, and the JSONL and SQLite writers add it to each record.
         not_parsed = ()
 
+        # See HistoryItem.browser_family.
+        browser_family = 'Chrome'
+
         def __init__(self, profile, ext_id, name, description, version, permissions, manifest,
                      on_disk=False, in_secure_prefs=False, install_time=None, update_time=None,
                      location=None, state=None, from_webstore=None, was_installed_by_default=None,
@@ -1349,6 +1357,11 @@ class WebBrowser(object):
             self.transition_type = utils.decode_page_transition(self.transition_type_raw, versions)
 
     class StorageItem(object):
+        # The engine family whose parser made this record: 'Chrome' for every Chromium
+        # browser, 'Firefox' for Firefox and Tor. The JSONL encoder names data_type and
+        # source_long from it. A class attribute, so it is not written as a field.
+        browser_family = 'Chrome'
+
         def __init__(self, item_type, profile, origin, key, value=None, seq=None, state=None, source_path=None,
                      last_modified=None, interpretation=None, file_exists=None, file_size=None, magic_results=None,
                      file_sha256=None):
@@ -1390,6 +1403,11 @@ class WebBrowser(object):
             self.was_compressed = was_compressed
 
     class SyncDataItem(object):
+        # The engine family whose parser made this record: 'Chrome' for every Chromium
+        # browser, 'Firefox' for Firefox and Tor. The JSONL encoder names data_type and
+        # source_long from it. A class attribute, so it is not written as a field.
+        browser_family = 'Chrome'
+
         def __init__(
                 self, profile, key, value, row_type='sync data', interpretation=None, source_path=None,
                 offset=None, seq=None, state=None, file_type=None):

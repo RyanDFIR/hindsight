@@ -3312,7 +3312,8 @@ class Chrome(WebBrowser):
                              'display_width': 60},
                             ]}
 
-        self.preferences.append({'data': results, 'presentation': presentation})
+        # 'browser' is the engine family, which the JSONL preference records are named by.
+        self.preferences.append({'data': results, 'presentation': presentation, 'browser': 'Chrome'})
         return preference_count
 
     def get_platform_notifications(self, path, dir_name):
