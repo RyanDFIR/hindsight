@@ -167,6 +167,31 @@ def short_path(path):
     return path
 
 
+def normalize_profile_path(path):
+    """One spelling for a path Hindsight was pointed at: absolute, normalized, native.
+
+    The profile value on every record is this path, and it used to be the input exactly
+    as typed, so D:\\path, D:/path, d:/path/ and a relative path gave four different
+    strings for one profile, and a forward-slashed argument came out mixed with the
+    backslashes os.path.join adds. abspath() makes it absolute, resolves . and .., drops
+    a trailing separator and uses the platform's separator; the drive letter is
+    upper-cased, as Windows itself writes it. Letter case elsewhere is left alone,
+    because it is how the examiner named the evidence.
+
+    An extended-length or device path (\\\\?\\..., \\\\.\\...) is left as given: it is
+    already exact, and abspath() is not meant for it.
+    """
+    if not path:
+        return path
+    path = os.fspath(path)
+    if os.name == 'nt' and path.startswith(('\\\\?\\', '\\\\.\\')):
+        return path
+    path = os.path.abspath(path)
+    if os.name == 'nt' and path[1:2] == ':':
+        path = path[0].upper() + path[1:]
+    return path
+
+
 def relpath(path, start):
     """os.path.relpath() for two paths that may differ in being extended-length.
 
