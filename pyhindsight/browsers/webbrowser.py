@@ -1237,7 +1237,7 @@ class WebBrowser(object):
         """
         def __init__(self, profile, user_text, url, number_of_hits, number_of_misses, interpretation=None):
             super(WebBrowser.OmniboxPredictionItem, self).__init__(
-                'omnibox prediction', timestamp=None, profile=profile, url=url, name=user_text,
+                'omnibox (prediction)', timestamp=None, profile=profile, url=url, name=user_text,
                 value=f'hits: {number_of_hits}, misses: {number_of_misses}', interpretation=interpretation)
             self.user_text = user_text
             self.number_of_hits = number_of_hits

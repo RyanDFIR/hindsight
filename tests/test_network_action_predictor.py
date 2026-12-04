@@ -50,7 +50,7 @@ class TestNetworkActionPredictor(unittest.TestCase):
         self.assertEqual(count, 3)
 
         mail = rows[('mail', 'https://mail.google.com/')]
-        self.assertEqual(mail.row_type, 'omnibox prediction')
+        self.assertEqual(mail.row_type, 'omnibox (prediction)')
         self.assertIsNone(mail.timestamp)
         self.assertEqual(mail.value, 'hits: 3, misses: 0')
         self.assertEqual((mail.number_of_hits, mail.number_of_misses), (3, 0))
@@ -97,7 +97,7 @@ class TestNetworkActionPredictor(unittest.TestCase):
         self._session().generate_excel(buffer)
         buffer.seek(0)
         timeline = openpyxl.load_workbook(buffer)['Timeline']
-        rows = [r for r in timeline.iter_rows(min_row=3, values_only=True) if r[0] == 'omnibox prediction']
+        rows = [r for r in timeline.iter_rows(min_row=3, values_only=True) if r[0] == 'omnibox (prediction)']
         self.assertEqual(len(rows), 3)
         mail = next(r for r in rows if r[3] == 'mail')
         self.assertIsNone(mail[1])  # no time recorded
@@ -112,7 +112,7 @@ class TestNetworkActionPredictor(unittest.TestCase):
             con = sqlite3.connect(db_path)
             try:
                 rows = con.execute(
-                    "SELECT timestamp, url, title, value FROM timeline WHERE type = 'omnibox prediction' "
+                    "SELECT timestamp, url, title, value FROM timeline WHERE type = 'omnibox (prediction)' "
                     "ORDER BY title").fetchall()
             finally:
                 con.close()

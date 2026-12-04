@@ -2045,7 +2045,7 @@ class AnalysisSession(object):
                     w.write(row_number, 6, item.profile, red_type_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', red_type_format)  # Source Item
 
-                elif item.row_type.startswith("omnibox prediction"):
+                elif item.row_type.startswith("omnibox (prediction)"):
                     w.write_string(row_number, 0, item.row_type, red_type_format)  # record_type
                     w.write(row_number, 1, friendly_date(item.timestamp), red_date_format)  # date (none recorded)
                     w.write_string(row_number, 2, item.url or '', red_url_format)  # suggested URL
@@ -3710,7 +3710,7 @@ class AnalysisSession(object):
                         (item.row_type, sql_time(item.timestamp), item.name, item.value, item.interpretation,
                          item.profile, item.source_item))
 
-                elif item.row_type.startswith('omnibox prediction'):
+                elif item.row_type.startswith('omnibox (prediction)'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
