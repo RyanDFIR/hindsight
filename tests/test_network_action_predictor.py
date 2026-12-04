@@ -56,6 +56,8 @@ class TestNetworkActionPredictor(unittest.TestCase):
         self.assertEqual((mail.number_of_hits, mail.number_of_misses), (3, 0))
         self.assertEqual(mail.source_item, 'Network Action Predictor')
         self.assertIn('opened 3 time(s), passed over 0 time(s)', mail.interpretation)
+        self.assertTrue(mail.interpretation.endswith(
+            "Chrome deletes rows whose URL is not in History each time it starts."))
 
         passed_over = rows[('aq', 'https://mail.google.com/')]
         self.assertIn('opened 0 time(s), passed over 1 time(s)', passed_over.interpretation)

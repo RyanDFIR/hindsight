@@ -1389,11 +1389,21 @@ class Chrome(WebBrowser):
         the dropdown. When the user opens one of them, each kept (text, URL) pair gets a hit
         if its URL is the one opened and a miss otherwise. Typing "mail" one letter at a time
         and choosing mail.google.com therefore leaves a hit on "m", "ma", "mai" and "mail".
-        The text is lowercased first. Paste-and-go and navigations with the dropdown closed
-        are not recorded. There is no time column.
+        The text is lowercased first. Pasting a URL and pressing Enter records one row for
+        the whole pasted text and none for its prefixes. There is no time column.
+
+        At each launch Chrome deletes rows whose URL is not in History. After a restart,
+        the remaining rows point to URLs that were in History; rows for searches usually
+        go, because the stored search URL differs from the one History records. Rows for
+        failed navigations (404s, unresolvable hosts) are written, then pruned the same
+        way. Deleting history removes the matching rows too. The New Tab Page search box
+        wrote no rows. All of this was observed on Chrome 158 on macOS, December 2026.
+        Chrome is also meant to drop rows whose URL was last visited long ago; that has not
+        been tested.
 
         Source: chrome/browser/predictors/autocomplete_action_predictor.cc
-        (RegisterTransitionalMatches, OnOmniboxOpenedUrl, UpdateDatabaseFromTransitionalMatches).
+        (RegisterTransitionalMatches, OnOmniboxOpenedUrl, UpdateDatabaseFromTransitionalMatches,
+        DeleteOldEntries).
         """
         results = []
 
@@ -1417,7 +1427,8 @@ class Chrome(WebBrowser):
                 interpretation = (
                     f'Omnibox text "{user_text}" (lowercased by Chrome; may be the start of a '
                     f'longer entry). This URL was among the suggestions for it: opened '
-                    f'{hits} time(s), passed over {misses} time(s). No time is recorded.')
+                    f'{hits} time(s), passed over {misses} time(s). No time is recorded. Chrome '
+                    f'deletes rows whose URL is not in History each time it starts.')
                 item = Chrome.OmniboxPredictionItem(
                     self.profile_path, user_text, row.get('url'), hits, misses, interpretation)
                 item.source_item = source_item
