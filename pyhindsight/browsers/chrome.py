@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import copy
 import hashlib
+import hmac
 from contextlib import contextmanager
 import math
 import os
@@ -5197,6 +5198,249 @@ class Chrome(WebBrowser):
         self.parsed_artifacts.extend(result_list)
         return len(result_list)
 
+    # The Topics API stores hosts and domains as hashes. From
+    # https://chromium.googlesource.com/chromium/src/+/refs/tags/130.0.6723.0/components/browsing_topics/util.cc:
+    #   HashMainFrameHostForStorage: SHA-256 of kMainFrameHostStoragePrefix + host, no key.
+    #   HashContextDomainForStorage: HMAC-SHA256 of kContextDomainStoragePrefix + domain,
+    #     keyed with the profile's own key (hex_encoded_hmac_key in BrowsingTopicsState).
+    # Either way the first 8 bytes of the digest are copied into an int64 in the machine's
+    # byte order, which is little-endian on every platform Chrome runs on.
+    TOPICS_MAIN_FRAME_HOST_PREFIX = 'TopicsV1_MainFrameHostStorage|'
+    TOPICS_CONTEXT_DOMAIN_PREFIX = 'TopicsV1_ContextDomainStorage|'
+
+    @staticmethod
+    def topics_digest_to_int(digest):
+        return int.from_bytes(digest[:8], 'little', signed=True)
+
+    @classmethod
+    def topics_main_frame_host_hash(cls, host):
+        return cls.topics_digest_to_int(
+            hashlib.sha256((cls.TOPICS_MAIN_FRAME_HOST_PREFIX + host).encode('utf-8')).digest())
+
+    @classmethod
+    def topics_context_domain_hash(cls, hmac_key, domain):
+        return cls.topics_digest_to_int(
+            hmac.new(hmac_key, (cls.TOPICS_CONTEXT_DOMAIN_PREFIX + domain).encode('utf-8'),
+                     hashlib.sha256).digest())
+
+    def build_topics_host_hashes(self):
+        """Map Topics main frame host hashes back to hosts seen elsewhere in this profile.
+
+        The main frame host is hashed with no secret, so hashing every host Hindsight has
+        already parsed and looking for the stored value recovers it, the same way
+        build_hsts_domain_hashes recovers HSTS hosts.
+        """
+        return {self.topics_main_frame_host_hash(host): host for host in self.get_clean_hostnames()}
+
+    def build_topics_context_domain_hashes(self, hmac_key):
+        """Map Topics context domain hashes to domains, using the profile's own HMAC key.
+
+        Only needed when BrowsingTopicsSiteData's own hash-to-domain table lacks a row.
+        Context domains are registrable domains (facebook.com), so each host is tried along
+        with every parent domain of it.
+        """
+        hashes = {}
+        for host in self.get_clean_hostnames():
+            parts = host.split('.')
+            for i in range(len(parts) - 1):
+                domain = '.'.join(parts[i:])
+                hashed = self.topics_context_domain_hash(hmac_key, domain)
+                if hashed in hashes:
+                    break
+                hashes[hashed] = domain
+        return hashes
+
+    @staticmethod
+    def read_browsing_topics_state(path):
+        """Return BrowsingTopicsState as a dict, or raise OSError / ValueError."""
+        with open(os.path.join(path, 'BrowsingTopicsState'), encoding='utf-8') as f:
+            state = json.load(f)
+        if not isinstance(state, dict):
+            raise ValueError('top level is not an object')
+        return state
+
+    @staticmethod
+    def topics_hmac_key(state):
+        try:
+            return bytes.fromhex(state.get('hex_encoded_hmac_key') or '') or None
+        except (TypeError, ValueError):
+            return None
+
+    def read_topics_context_domains(self, path):
+        """Return BrowsingTopicsSiteData's hash-to-domain table, or None if it can't be read."""
+        if not os.path.exists(os.path.join(path, 'BrowsingTopicsSiteData')):
+            return None
+        conn = utils.open_sqlite_db(self, path, 'BrowsingTopicsSiteData')
+        if not conn:
+            return None
+        try:
+            return {row['hashed_context_domain']: row['context_domain'] for row in conn.execute(
+                'SELECT hashed_context_domain, context_domain '
+                'FROM browsing_topics_api_hashed_to_unhashed_domain')}
+        except sqlite3.Error as e:
+            log.warning(f' - Could not read Topics context domains: {e}')
+            return None
+        finally:
+            conn.close()
+
+    def get_browsing_topics(self, path, database):
+        """Topics API calls from BrowsingTopicsSiteData, one row per caller and page host.
+
+        Chromium keeps one row per (context domain, main frame host) pair and overwrites
+        last_usage_time on each call, so a row is the most recent time that caller used the
+        Topics API on a page from that host. The host is stored only as a hash, recovered by
+        build_topics_host_hashes.
+        """
+        result_list = []
+        log.info('Browsing Topics:')
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
+
+        conn = utils.open_sqlite_db(self, path, database)
+        if not conn:
+            return None
+        try:
+            usages = conn.execute(
+                'SELECT hashed_context_domain, hashed_main_frame_host, last_usage_time '
+                'FROM browsing_topics_api_usages').fetchall()
+            context_domains = {row['hashed_context_domain']: row['context_domain'] for row in conn.execute(
+                'SELECT hashed_context_domain, context_domain '
+                'FROM browsing_topics_api_hashed_to_unhashed_domain')}
+        except sqlite3.Error as e:
+            log.error(f' - Could not read {database}: {e}')
+            utils.note_open_failure(self, path, database, f'could not be queried ({e})')
+            return None
+        finally:
+            conn.close()
+
+        host_hashes = self.build_topics_host_hashes() if usages else {}
+
+        # Fall back to the profile's HMAC key only if the database's own table is missing a
+        # caller, which it should not be; this keeps the key out of the common path.
+        fallback_domains = {}
+        if any(row['hashed_context_domain'] not in context_domains for row in usages):
+            try:
+                hmac_key = self.topics_hmac_key(self.read_browsing_topics_state(path))
+            except (OSError, ValueError):
+                hmac_key = None
+            if hmac_key:
+                fallback_domains = self.build_topics_context_domain_hashes(hmac_key)
+
+        for row in usages:
+            hashed_host = row['hashed_main_frame_host']
+            hashed_domain = row['hashed_context_domain']
+            context_domain = context_domains.get(hashed_domain) or fallback_domains.get(hashed_domain)
+
+            url = host_hashes.get(hashed_host, f'Hashed main frame host: {hashed_host}')
+            if context_domain:
+                value = f'Called by {context_domain}; main frame host hash {hashed_host}'
+            else:
+                value = f'Called by unresolved context domain (hash {hashed_domain}); ' \
+                        f'main frame host hash {hashed_host}'
+
+            usage = Chrome.SiteSetting(
+                self.profile_path, url=url,
+                timestamp=utils.to_datetime(row['last_usage_time'], self.timezone),
+                key='Topics API call', value=value, interpretation='')
+            usage.row_type += ' (browsing topics)'
+            usage.source_item = source_item
+            result_list.append(usage)
+
+        self.parsed_artifacts.extend(result_list)
+        return len(result_list)
+
+    def get_browsing_topics_epochs(self, path, file_name):
+        """The topics Chrome calculated for this profile, from BrowsingTopicsState.
+
+        One row per topic per epoch (one epoch per weekly calculation), at the epoch's
+        calculation time. Topics at or after padded_top_topics_start_index were chosen at
+        random to pad the list, not calculated from browsing
+        (components/browsing_topics/epoch_topics.h); the row says which. An epoch with no
+        topics (a failed calculation, too little history, or history deleted) gets one row
+        so its absence is visible.
+        """
+        from pyhindsight.browsers.browsing_topics_taxonomy import TOPIC_NAMES
+
+        result_list = []
+        unparsed = ParseFailures('Browsing Topics Epochs')
+        log.info('Browsing Topics Epochs:')
+        source_item = utils.relpath(os.path.join(path, file_name), self.profile_path)
+
+        try:
+            state = self.read_browsing_topics_state(path)
+        except (OSError, ValueError) as e:
+            log.error(f' - Could not read {file_name}: {e}')
+            utils.note_open_failure(self, path, file_name, str(e))
+            return None
+
+        context_domains = self.read_topics_context_domains(path) or {}
+        hmac_key = self.topics_hmac_key(state)
+        fallback_domains = None
+
+        def domain_name(hashed):
+            nonlocal fallback_domains
+            if hashed in context_domains:
+                return context_domains[hashed]
+            if hmac_key:
+                if fallback_domains is None:
+                    fallback_domains = self.build_topics_context_domain_hashes(hmac_key)
+                if hashed in fallback_domains:
+                    return fallback_domains[hashed]
+            return f'hash {hashed}'
+
+        epochs = state.get('epochs') or []
+        for epoch_index, epoch in enumerate(epochs):
+            if not isinstance(epoch, dict):
+                unparsed.record(f'epochs[{epoch_index}]', 'not an object')
+                continue
+
+            try:
+                calculation_time = utils.to_datetime(int(epoch.get('calculation_time')), self.timezone)
+            except (TypeError, ValueError):
+                calculation_time = utils.to_datetime(0, self.timezone)
+
+            versions = f'taxonomy v{epoch.get("taxonomy_version")}, model v{epoch.get("model_version")}'
+            topics = epoch.get('top_topics_and_observing_domains') or []
+
+            if not topics:
+                empty = Chrome.SiteSetting(
+                    self.profile_path, url='', timestamp=calculation_time,
+                    key='No topics calculated', value=versions, interpretation='')
+                empty.row_type += ' (browsing topics epoch)'
+                empty.source_item = source_item
+                result_list.append(empty)
+                continue
+
+            padded_start = epoch.get('padded_top_topics_start_index')
+            if not isinstance(padded_start, int):
+                padded_start = len(topics)
+
+            for topic_index, entry in enumerate(topics):
+                try:
+                    topic_id = int(entry['topic'])
+                    hashed_domains = [int(h) for h in entry.get('hashed_domains') or []]
+                except (KeyError, TypeError, ValueError) as e:
+                    unparsed.record(f'epochs[{epoch_index}] topic {topic_index}', f'could not be read ({e})')
+                    continue
+
+                topic_name = TOPIC_NAMES.get(topic_id)
+                key = f'Topic {topic_id}: {topic_name}' if topic_name else f'Topic {topic_id}'
+
+                if topic_index >= padded_start:
+                    value = f'Random padding, not calculated from browsing; {versions}'
+                else:
+                    observers = ', '.join(domain_name(h) for h in hashed_domains) or 'none recorded'
+                    value = f'Calculated from browsing; observed by: {observers}; {versions}'
+
+                topic_row = Chrome.SiteSetting(
+                    self.profile_path, url='', timestamp=calculation_time,
+                    key=key, value=value, interpretation='')
+                topic_row.row_type += ' (browsing topics epoch)'
+                topic_row.source_item = source_item
+                result_list.append(topic_row)
+
+        self.parsed_artifacts.extend(result_list)
+        return unparsed.result(len(result_list))
+
     def resolve_kg_entities(self, api_key):
         """Resolve Knowledge Graph entity/category IDs to human-readable names via Google's KG API."""
         if not self.kg_entities or not api_key:
@@ -5569,6 +5813,22 @@ class Chrome(WebBrowser):
                     self.profile_path, 'DIPS', self.version,
                     display_value='DIPS records',
                     artifact='dips')
+
+            # Hosts are recovered by hashing hosts from the artifacts parsed above (like
+            # HSTS), so these stay after them.
+            if 'BrowsingTopicsSiteData' in input_listing:
+                driver.run(
+                    'Browsing Topics', 'Browsing Topics', self.get_browsing_topics,
+                    self.profile_path, 'BrowsingTopicsSiteData',
+                    display_value='Browsing Topics records',
+                    artifact='browsing-topics')
+
+            if 'BrowsingTopicsState' in input_listing:
+                driver.run(
+                    'Browsing Topics Epochs', 'Browsing Topics Epochs', self.get_browsing_topics_epochs,
+                    self.profile_path, 'BrowsingTopicsState',
+                    display_value='Browsing Topics Epoch records',
+                    artifact='browsing-topics')
 
         # Destroy the cached key so that JSON serialization doesn't
         # have a cardiac arrest on the non-unicode binary data.

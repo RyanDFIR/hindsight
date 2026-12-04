@@ -908,6 +908,12 @@ class WebBrowser(object):
                     if artifact_url.startswith(prefix):
                         artifact_url = 'https://' + artifact_url[len(prefix):]
 
+                # A host-only cookie's host_key is a bare host ("www.example.com") with no
+                # scheme and no leading dot, which urllib reads as a path and returns no
+                # hostname for. Values with any ':' (schemes, "about:blank") are left alone.
+                if ':' not in artifact_url and artifact_url and not artifact_url.startswith('/'):
+                    artifact_url = 'https://' + artifact_url
+
                 if artifact_url.endswith(',*'):
                     artifact_url = artifact_url[:-2]
 
