@@ -336,19 +336,34 @@ def render_indexeddb_value(value):
     - a regular expression: "/pattern/".
     - an object that contains itself: "<circular reference>" where it repeats. V8 and
       Firefox's structured clone both keep back-references, so a value can be cyclic.
+    - a map whose keys collide once made strings (a JS Map holding both 1 and "1"):
+      {"<map entries>": [[key, value], ...]}, each key keeping its own JSON type, since
+      an object would keep only one of the colliding entries.
     - anything else, JavaScript's undefined among them: its str() as a JSON string.
+
+    A value nested too deeply for Python's recursion limit renders as the JSON string
+    "<too deeply nested to render>". Raising instead would abort the whole SQLite or
+    JSONL export, not just this record. The old repr hit the same limit.
     """
-    return json.dumps(_jsonable(value, set()), ensure_ascii=False, allow_nan=False)
+    try:
+        return json.dumps(_jsonable(value, set()), ensure_ascii=False, allow_nan=False)
+    except RecursionError:
+        log.warning(' - An IndexedDB value was too deeply nested to render')
+        return json.dumps('<too deeply nested to render>')
 
 
 def _jsonable(value, active):
     """A copy of value made of JSON types only. `active` holds the ids of the containers
     being rendered on the current path, to catch cycles; a container referenced twice
-    without a cycle renders in full both times."""
-    if value is None or isinstance(value, (str, bool)):
-        return value
+    without a cycle renders in full both times.
+
+    The containers use loops, not comprehensions: before Python 3.12 each comprehension
+    is a frame of its own, which would halve the nesting depth this can render."""
+    # Before the str check: a str-backed enum member is a str too, and renders by name.
     if isinstance(value, enum.Enum):
         return value.name if value.name is not None else _jsonable(value.value, active)
+    if value is None or isinstance(value, (str, bool)):
+        return value
     if isinstance(value, int):
         return int(value)
     if isinstance(value, float):
@@ -371,27 +386,44 @@ def _jsonable(value, active):
         active.add(id(value))
         try:
             if isinstance(value, dict):
-                return {_json_key(k, active): _jsonable(v, active) for k, v in value.items()}
-            if isinstance(value, (list, tuple)):
-                return [_jsonable(v, active) for v in value]
-            if isinstance(value, (set, frozenset)):
-                items = [_jsonable(v, active) for v in value]
-                return sorted(items, key=lambda v: json.dumps(v, ensure_ascii=False))
-            return {f.name: _jsonable(getattr(value, f.name), active)
-                    for f in dataclasses.fields(value)}
+                # Keys become strings: a str key is kept, any other becomes the JSON
+                # text of its rendering, so the number 1 becomes "1". If two keys come
+                # out the same that way, an object would keep only one of them, so the
+                # map is written as typed [key, value] pairs instead.
+                entries = []
+                names = set()
+                collided = False
+                for key, item in value.items():
+                    rendered_key = _jsonable(key, active)
+                    name = rendered_key if isinstance(rendered_key, str) else json.dumps(
+                        rendered_key, ensure_ascii=False)
+                    collided = collided or name in names
+                    names.add(name)
+                    entries.append((rendered_key, name, _jsonable(item, active)))
+                if collided:
+                    pairs = []
+                    for rendered_key, _, item in entries:
+                        pairs.append([rendered_key, item])
+                    return {'<map entries>': pairs}
+                result = {}
+                for _, name, item in entries:
+                    result[name] = item
+                return result
+            if isinstance(value, (list, tuple, set, frozenset)):
+                items = []
+                for item in value:
+                    items.append(_jsonable(item, active))
+                if isinstance(value, (set, frozenset)):
+                    items.sort(key=lambda v: json.dumps(v, ensure_ascii=False))
+                return items
+            fields = {}
+            for field in dataclasses.fields(value):
+                fields[field.name] = _jsonable(getattr(value, field.name), active)
+            return fields
         finally:
             active.discard(id(value))
 
     return str(value)
-
-
-def _json_key(key, active):
-    """An object key as JSON requires it: a string. A key that is already one is kept;
-    any other becomes the JSON text of its rendering, so the number 1 becomes "1"."""
-    if isinstance(key, str):
-        return key
-    rendered = _jsonable(key, active)
-    return rendered if isinstance(rendered, str) else json.dumps(rendered, ensure_ascii=False)
 
 
 class MyEncoder(json.JSONEncoder):

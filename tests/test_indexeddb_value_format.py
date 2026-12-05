@@ -1,6 +1,8 @@
 import datetime
+import enum
 import json
 import re
+import sys
 import unittest
 
 from pyhindsight.browsers.chrome import Chrome
@@ -118,6 +120,33 @@ class TestTypesJsonCannotHold(unittest.TestCase):
                          self.render({1: 'a', 2.5: 'b', None: 'c'}))
         self.assertEqual({'false': 'a'}, self.render({False: 'a'}))
         self.assertEqual({'00ff': 'a'}, self.render({b'\x00\xff': 'a'}))
+
+    def test_keys_that_collide_as_strings_keep_every_entry(self):
+        # A JS Map can hold both 1 and "1"; as object names they would be one key, and
+        # the object would silently keep only the later entry.
+        self.assertEqual({'<map entries>': [[1, 'number'], ['1', 'string']]},
+                         self.render({1: 'number', '1': 'string'}))
+        self.assertEqual({'<map entries>': [[None, 'a'], ['null', 'b']]},
+                         self.render({None: 'a', 'null': 'b'}))
+
+    def test_a_str_backed_enum_renders_by_name(self):
+        class Colour(str, enum.Enum):
+            RED = 'r'
+        self.assertEqual({'c': 'RED'}, self.render({'c': Colour.RED}))
+
+    def test_deep_nesting_renders(self):
+        deep = 'leaf'
+        for _ in range(300):
+            deep = {'d': [deep]}
+        self.assertEqual(json.loads(json.dumps(deep)), self.render(deep))
+
+    def test_nesting_past_the_recursion_limit_does_not_raise(self):
+        # Raising here would abort the whole SQLite or JSONL export, not one record.
+        deep = []
+        for _ in range(sys.getrecursionlimit() * 2):
+            deep = [deep]
+        with self.assertLogs('pyhindsight.utils', 'WARNING'):
+            self.assertEqual('"<too deeply nested to render>"', item(Chrome, deep).value)
 
     def test_big_integers_are_exact(self):
         # A JS BigInt can exceed any float.
