@@ -328,7 +328,9 @@ def render_indexeddb_value(value):
 
     - bytes: lowercase hex, as key_raw already is.
     - set: a list, sorted so the same value always renders the same.
-    - datetime: ISO 8601.
+    - datetime: ISO 8601. A plain datetime here is a JavaScript Date, which holds
+      milliseconds, so it gets exactly three fraction digits; isoformat() alone would
+      write six, or none for a whole second.
     - NaN and the infinities: the strings "NaN", "Infinity" and "-Infinity", their
       JavaScript names, since strict JSON has no number for them.
     - enum members: their name.
@@ -374,6 +376,9 @@ def _jsonable(value, active):
         return value
     if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value).hex()
+    if isinstance(value, datetime.datetime) and not isinstance(value, _PreciseDatetime):
+        # Both readers return a JS Date as a plain datetime; Dates are milliseconds.
+        return with_precision(value, 'ms').isoformat()
     if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
         return value.isoformat()
     if isinstance(value, re.Pattern):

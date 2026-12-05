@@ -2453,7 +2453,13 @@ class Firefox(WebBrowser):
                 return self._string(data)
             if tag == sc._SC_DATE_OBJECT:
                 ms = struct.unpack('<d', self._bytes(8))[0]
-                return f'<Date: {ms} ms>'
+                # The same naive UTC datetime Chrome's V8 reader returns, so a Date
+                # renders the same from either browser. An invalid Date (NaN) or one
+                # past Python's years 1 to 9999 has no datetime and keeps its number.
+                try:
+                    return datetime.datetime(1970, 1, 1) + datetime.timedelta(milliseconds=ms)
+                except (OverflowError, ValueError):
+                    return f'<Date: {ms} ms>'
             if tag == sc._SC_ARRAY_OBJECT:
                 arr = []
                 self.objects.append(arr)

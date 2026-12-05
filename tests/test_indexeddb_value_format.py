@@ -1,7 +1,9 @@
 import datetime
 import enum
+import io
 import json
 import re
+import struct
 import sys
 import unittest
 
@@ -11,12 +13,58 @@ from pyhindsight.lib.ccl_chromium_reader.serialization_formats import (
     ccl_blink_value_deserializer as blink,
     ccl_v8_value_deserializer as v8,
 )
-from pyhindsight.utils import render_indexeddb_value
+from pyhindsight.utils import render_indexeddb_value, with_precision
 
 
 def item(cls, value_obj):
     return cls.IndexedDBItem('profile', 'https://example.com', 'k', None, 1, 'Live', 'db',
                              'source', object_store='store', value_obj=value_obj)
+
+
+def chrome_date(ms):
+    """A JS Date as Chrome's V8 reader decodes it: version header, then 'D' and a double."""
+    raw = b'\xff\x0f' + b'D' + struct.pack('<d', ms)
+    return v8.Deserializer(io.BytesIO(raw), host_object_delegate=None).read()
+
+
+def firefox_date(ms):
+    """A JS Date as Firefox's structured clone reader decodes it."""
+    raw = (struct.pack('<Q', Firefox._SC_HEADER << 32 | 8) +
+           struct.pack('<Q', Firefox._SC_DATE_OBJECT << 32) + struct.pack('<d', ms))
+    return Firefox._StructuredCloneReader(Firefox, raw).read()
+
+
+class TestJavaScriptDates(unittest.TestCase):
+    """A JS Date holds whole milliseconds. Written with isoformat() alone it got six
+    fraction digits, or none on a whole second, and Firefox wrote "<Date: N ms>" (#427)."""
+
+    def render(self, value):
+        return json.loads(render_indexeddb_value({'when': value}))['when']
+
+    def test_milliseconds_get_exactly_three_digits(self):
+        for read in (chrome_date, firefox_date):
+            with self.subTest(browser=read.__name__):
+                self.assertEqual('2023-11-14T22:13:20.123', self.render(read(1700000000123)))
+
+    def test_a_whole_second_still_gets_three_digits(self):
+        for read in (chrome_date, firefox_date):
+            with self.subTest(browser=read.__name__):
+                self.assertEqual('2023-11-14T22:13:20.000', self.render(read(1700000000000)))
+
+    def test_both_browsers_render_a_date_the_same(self):
+        for ms in (0, 1700000000123, -86400001):
+            with self.subTest(ms=ms):
+                self.assertEqual(render_indexeddb_value([chrome_date(ms)]),
+                                 render_indexeddb_value([firefox_date(ms)]))
+
+    def test_an_invalid_firefox_date_keeps_its_number(self):
+        # new Date(NaN), and a Date past year 9999, have no Python datetime.
+        self.assertEqual('<Date: nan ms>', firefox_date(float('nan')))
+        self.assertEqual('<Date: 8640000000000000.0 ms>', firefox_date(8.64e15))
+
+    def test_a_datetime_already_marked_keeps_its_precision(self):
+        dt = with_precision(datetime.datetime(2023, 1, 2, 3, 4, 5), 's')
+        self.assertEqual('2023-01-02T03:04:05', self.render(dt))
 
 
 class TestBothBrowsersRenderTheSameJson(unittest.TestCase):
@@ -79,8 +127,8 @@ class TestTypesJsonCannotHold(unittest.TestCase):
                          render_indexeddb_value(set(reversed(list(mixed)))))
 
     def test_a_datetime_is_iso_8601(self):
-        # V8 dates come back naive, holding UTC.
-        self.assertEqual('2023-01-02T03:04:05',
+        # V8 dates come back naive, holding UTC. See TestJavaScriptDates for the digits.
+        self.assertEqual('2023-01-02T03:04:05.000',
                          self.render(datetime.datetime(2023, 1, 2, 3, 4, 5)))
 
     def test_nan_and_infinities_use_their_javascript_names(self):
