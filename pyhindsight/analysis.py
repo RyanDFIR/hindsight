@@ -20,7 +20,7 @@ from pyhindsight.browsers.webbrowser import (
     ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, WebBrowser, spinner_name,
     timeline_sort_key)
 from pyhindsight.lib import etag
-from pyhindsight.utils import friendly_date, parse_timezone
+from pyhindsight.utils import friendly_date, normalize_profile_path, parse_timezone
 import pyhindsight.plugins
 import rich.align
 import rich.console
@@ -1298,7 +1298,14 @@ class AnalysisSession(object):
         When nothing is found the input path itself is returned as a last-resort
         profile, and ``self.used_input_path_as_profile`` is set so callers can
         tell that fallback apart from a real single-profile result.
+
+        Every path returned is normalized (see ``utils.normalize_profile_path``).
+        Each profile path becomes the ``profile`` value on all of that profile's
+        records, so it is normalized here, once, before anything is keyed on it.
         """
+        # Before the detection map is filled: it is keyed by these paths, and run()
+        # looks profiles up in it by the paths returned here.
+        base_path = normalize_profile_path(base_path)
         # Reset detection state so a re-run (and the early count in hindsight.py)
         # don't accumulate stale entries.
         self.detected_profile_families = {}
@@ -1427,6 +1434,13 @@ class AnalysisSession(object):
         # do, so it belongs in a default-level log.
         log.info("Options: " + str(loggable_options))
 
+        # A separate cache directory (-c) is spelled the way profile paths are (see
+        # find_browser_profiles); otherwise records from it carry the path as typed,
+        # with / and \ mixed once os.path.join extends it. Kept in a local rather
+        # than written back, so self.cache_path stays as configured: a run refused
+        # below, then retried, normalizes the configured path afresh.
+        cache_path = normalize_profile_path(self.cache_path)
+
         # Normalize the optional -b/--browser_type override. When set, it forces a
         # single family for every discovered profile (case-insensitive); when unset,
         # each profile's family is auto-detected by find_browser_profiles().
@@ -1485,7 +1499,7 @@ class AnalysisSession(object):
             if pipeline == "chrome":
                 browser_analysis = Chrome(found_profile_path, browser_name=profile_browser_type,
                                           available_decrypts=self.available_decrypts,
-                                          cache_path=self.cache_path, timezone=self.timezone,
+                                          cache_path=cache_path, timezone=self.timezone,
                                           no_copy=self.no_copy, temp_dir=self.temp_dir,
                                           originator_guids=self.originator_guids,
                                           artifact_filter=self.artifact_filter)
@@ -1494,7 +1508,7 @@ class AnalysisSession(object):
 
             elif pipeline == "firefox":
                 browser_analysis = Firefox(found_profile_path, browser_name=profile_browser_type,
-                                           cache_path=self.cache_path,
+                                           cache_path=cache_path,
                                            timezone=self.timezone,
                                            no_copy=self.no_copy, temp_dir=self.temp_dir,
                                            artifact_filter=self.artifact_filter)
