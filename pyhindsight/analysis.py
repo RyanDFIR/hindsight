@@ -195,7 +195,9 @@ def profile_relative_path(source, profile):
     if profile:
         try:
             rel = os.path.relpath(source, profile)
-            if not rel.startswith('..'):
+            # Outside the profile only if the first component is .. itself; a child
+            # whose name merely starts with two dots (..hidden) is inside it.
+            if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
                 return rel
         except ValueError:
             pass  # different drives on Windows -> keep absolute path

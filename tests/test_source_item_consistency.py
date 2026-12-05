@@ -29,6 +29,16 @@ class TestProfileRelativePath(unittest.TestCase):
         source = os.path.abspath(os.path.join('cases', 'Cache', 'entries', 'ABC'))
         self.assertEqual(source, profile_relative_path(source, self.profile))
 
+    def test_a_child_whose_name_starts_with_two_dots_is_relative(self):
+        # Inside the profile: only a first component of exactly .. means outside it.
+        source = os.path.join(self.profile, '..hidden', 'data')
+        self.assertEqual(os.path.join('..hidden', 'data'),
+                         profile_relative_path(source, self.profile))
+
+    def test_the_profiles_parent_stays_absolute(self):
+        parent = os.path.dirname(self.profile)
+        self.assertEqual(parent, profile_relative_path(parent, self.profile))
+
     def test_no_source_is_none(self):
         self.assertIsNone(profile_relative_path(None, self.profile))
         self.assertIsNone(profile_relative_path('', self.profile))
