@@ -264,6 +264,11 @@ class HindsightEncoder(json.JSONEncoder):
             if value is None:
                 continue
 
+            # A private attribute is the record's own working state (a cache entry's
+            # body and reader metadata), not a field of its output.
+            if isinstance(key, str) and key.startswith('_'):
+                continue
+
             if key == 'interpretation' and value == '':
                 continue
 
@@ -823,9 +828,6 @@ class HindsightEncoder(json.JSONEncoder):
                 item['cached_state'] = 'Cached'
 
             item['message'] = f'Original URL: {item["original_url"]}'
-
-            if item.get('data'):
-                item.pop('data', None)
 
             item.pop('row_type', None)
             return item

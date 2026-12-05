@@ -61,7 +61,7 @@ def cache_item(data, was_decompressed=False, **attributes):
     item = WebBrowser.CacheItem(
         profile='p', url='https://example.test/logo.png', title=None,
         request_time=datetime.datetime(2024, 6, 1, tzinfo=UTC),
-        locations='{}', key='https://example.test/logo.png',
+        locations='{}', cache_key='https://example.test/logo.png',
         metadata=FakeMetadata(**attributes), data=data)
     item.hash_body(was_decompressed)
     return item
@@ -195,7 +195,7 @@ class TestCacheBodyHash(unittest.TestCase):
     def _no_metadata_item():
         return WebBrowser.CacheItem(
             profile='p', url='https://example.test/', title=None,
-            request_time=None, locations='{}', key='k', metadata=None, data=PNG_BYTES)
+            request_time=None, locations='{}', cache_key='k', metadata=None, data=PNG_BYTES)
 
 
 def _file_system_item(sha256):

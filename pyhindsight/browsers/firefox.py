@@ -1807,8 +1807,12 @@ class Firefox(WebBrowser):
 
     @staticmethod
     def _split_response_head(response_head):
+        """The status line, the headers as a dict for lookups, and every header as a
+        (name, value) pair in order. The dict keeps one value per name; the pairs keep
+        a header sent more than once, which is what the output writes."""
         status_line = None
         headers = {}
+        pairs = []
         if response_head:
             lines = response_head.replace('\r\n', '\n').split('\n')
             status_line = lines[0].strip() if lines else None
@@ -1818,7 +1822,8 @@ class Firefox(WebBrowser):
                 name, _, value = line.partition(':')
                 if name.strip():
                     headers[name.strip().lower()] = value.strip()
-        return status_line, headers
+                    pairs.append((name.strip().lower(), value.strip()))
+        return status_line, headers, pairs
 
     # Best-effort regex-based recovery for entries whose metadata block has
     # been zeroed or corrupted by forensic acquisition. We try to pull a URL,
@@ -1973,7 +1978,7 @@ class Firefox(WebBrowser):
                 elements = cls._parse_cache2_elements(elements_blob)
                 response_head = (elements.get('response-head')
                                  or elements.get('original-response-headers') or '')
-                status_line, headers = cls._split_response_head(response_head)
+                status_line, headers, header_pairs = cls._split_response_head(response_head)
                 m = _CACHE2_URL_RE.search(key_bytes)
                 url = m.group(1).decode('utf-8', errors='replace') if m else \
                     key_bytes.decode('utf-8', errors='replace')
@@ -1991,6 +1996,7 @@ class Firefox(WebBrowser):
                     'elements': elements,
                     'status_line': status_line,
                     'headers': headers,
+                    'header_pairs': header_pairs,
                     'recovery_state': 'live',
                 }
 
@@ -2004,11 +2010,12 @@ class Firefox(WebBrowser):
             elements = cls._parse_cache2_elements(elements_blob)
             response_head = (elements.get('response-head')
                              or elements.get('original-response-headers') or '')
-            status_line, headers = cls._split_response_head(response_head)
+            status_line, headers, header_pairs = cls._split_response_head(response_head)
             # Augment with regex-mined headers if the elements blob was wrecked.
             if not headers:
                 regex = cls._cache2_regex_recover(buf)
                 headers = regex.get('headers', {})
+                header_pairs = list(headers.items())
             m = _CACHE2_URL_RE.search(key_bytes)
             url = m.group(1).decode('utf-8', errors='replace') if m else \
                 key_bytes.decode('utf-8', errors='replace')
@@ -2026,6 +2033,7 @@ class Firefox(WebBrowser):
                 'elements': elements,
                 'status_line': status_line,
                 'headers': headers,
+                'header_pairs': header_pairs,
                 'recovery_state': 'recovered (relocated metadata)',
             }
 
@@ -2065,6 +2073,8 @@ class Firefox(WebBrowser):
             'status_line': (f'HTTP/1.1 {regex["status"]}'
                             if 'status' in regex else None),
             'headers': headers,
+            # The regex keeps the first value of each name it finds.
+            'header_pairs': list(headers.items()),
             'recovery_state': rs,
             'partition_host': part_host,
             'timing': timing,
@@ -2168,16 +2178,15 @@ class Firefox(WebBrowser):
                 # the bare name reads as a hash rather than as the location it is. The
                 # label says which it is, and matches the Cache API rows below.
                 locations=f'entry: {name}',
-                key=parsed['key'],
-                metadata=None,
-                data=None,
+                cache_key=parsed['key'],
             )
             if recovery_state == 'live':
                 item.row_type = 'cache'
             else:
                 item.row_type = f'cache ({recovery_state})'
             item.data_summary = data_summary
-            item.http_headers_str = str(parsed['headers']) if parsed['headers'] else ''
+            item.http_status = parsed.get('status_line') or None
+            item.http_headers_str = utils.format_http_headers(parsed.get('header_pairs') or None)
             item.etag = parsed['headers'].get('etag', '') or ''
             item.last_modified = parsed['headers'].get('last-modified', '') or ''
             item.source_item = source_item
@@ -2889,7 +2898,8 @@ class Firefox(WebBrowser):
                             except ValueError:
                                 pass
 
-                    headers = dict(headers_by_entry.get(eid, []))
+                    header_pairs = headers_by_entry.get(eid)
+                    headers = dict(header_pairs or [])
                     content_type = headers.get('content-type', '')
                     etag = headers.get('etag', '') or ''
                     last_modified = headers.get('last-modified', '') or ''
@@ -2935,13 +2945,15 @@ class Firefox(WebBrowser):
                         title=None,
                         request_time=request_time,
                         locations=locations,
-                        key=body_id,
-                        metadata=None,
-                        data=None,
+                        # The Cache API keys an entry by its request URL, as Chrome's
+                        # does; the body id is in `locations`, in the body file's path.
+                        cache_key=url,
                     )
                     item.row_type = 'cache (Cache API)'
                     item.data_summary = data_summary
-                    item.http_headers_str = str(headers) if headers else ''
+                    item.http_status = f'{status} {status_text}'.strip() \
+                        if status is not None else None
+                    item.http_headers_str = utils.format_http_headers(header_pairs)
                     item.etag = etag
                     item.last_modified = last_modified
                     item.interpretation = interpretation

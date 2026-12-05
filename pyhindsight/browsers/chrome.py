@@ -3926,12 +3926,10 @@ class Chrome(WebBrowser):
                                 # reader that this row reflects a deliberate JS
                                 # cache (which may be old precached content),
                                 # not an automatic HTTP cache fill.
-                                headers_dict = {}
-                                for h in meta.response.headers:
-                                    headers_dict[h.name] = h.value
+                                header_pairs = [(h.name, h.value) for h in meta.response.headers]
                                 etag_val = ''
                                 last_mod_val = ''
-                                for hname, hval in headers_dict.items():
+                                for hname, hval in header_pairs:
                                     lname = hname.lower()
                                     if lname == 'etag' and not etag_val:
                                         etag_val = hval
@@ -3947,14 +3945,17 @@ class Chrome(WebBrowser):
                                     url=cache_key,
                                     title=None,
                                     request_time=response_time,
-                                    locations=f'cache: {cache_name!r}; uuid: {cache_uuid}; file: {fname}',
-                                    key=cache_key,
-                                    metadata=None,
-                                    data=None,
+                                    # The same 'label: value; label: value' form every
+                                    # cache row's locations take.
+                                    locations=f'cache: {cache_name}; uuid: {cache_uuid}; file: {fname}',
+                                    cache_key=cache_key,
                                 )
                                 tl_item.row_type = 'cache (service worker)'
                                 tl_item.data_summary = data_summary
-                                tl_item.http_headers_str = str(headers_dict) if headers_dict else ''
+                                tl_item.http_status = f'{meta.response.status_code} ' \
+                                    f'{meta.response.status_text}'.strip()
+                                tl_item.http_headers_str = utils.format_http_headers(
+                                    header_pairs or None)
                                 tl_item.etag = etag_val
                                 # Same digest already computed for the Storage row above,
                                 # so the Timeline's Body SHA256 column covers every cache
@@ -3982,6 +3983,23 @@ class Chrome(WebBrowser):
                  f'{cache_storage_count} cache storage entries')
         self.parsed_storage.extend(results)
         return unparsed.result(len(results))
+
+    def _describe_cache_response(self, item, metadata):
+        """Copy what a cached response's metadata says about the response onto the item.
+
+        These are the facts the metadata holds and no other field does. The certificates
+        themselves are not kept: written out they were most of a JSONL file, and a
+        fingerprint identifies a certificate as well as its bytes do.
+        """
+        item.http_status = '; '.join(sorted(metadata.http_header_declarations)) or None
+        # ccl keeps the address only under private names, with no accessor.
+        item.server_ip = getattr(metadata, '_host_address', None) or None
+        item.server_port = getattr(metadata, '_host_port', None) or None
+        if metadata.response_time is not None:
+            item.response_time = utils.to_datetime(
+                metadata.response_time.replace(tzinfo=datetime.timezone.utc), self.timezone)
+        certs = [hashlib.sha256(cert).hexdigest() for cert in metadata.certs]
+        item.cert_sha256 = certs or None
 
     def get_cache(self, path, dir_name, row_type=None):
         # Set up empty return array
@@ -4110,7 +4128,13 @@ class Chrome(WebBrowser):
                             metadata.request_time.replace(tzinfo=datetime.timezone.utc),
                             self.timezone) if metadata else None,
                         locations=describe_locations(cache_item),
-                        key=cache_key, metadata=metadata, data=data, title=None)
+                        cache_key=cache_key.raw_key, metadata=metadata, data=data, title=None)
+                    parsed_item.isolation_key_top_frame_site = getattr(
+                        cache_key, 'isolation_key_top_frame_site', None)
+                    parsed_item.isolation_key_variable_part = getattr(
+                        cache_key, 'isolation_key_variable_part', None)
+                    if metadata:
+                        self._describe_cache_response(parsed_item, metadata)
                     parsed_item.encoded_md5 = encoded_md5
 
                     parsed_item.row_type = row_type
