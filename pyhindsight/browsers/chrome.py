@@ -3929,7 +3929,11 @@ class Chrome(WebBrowser):
                                 header_pairs = [(h.name, h.value) for h in meta.response.headers]
                                 etag_val = ''
                                 last_mod_val = ''
-                                for hname, hval in header_pairs:
+                                # Chosen from a dict, as before every value was kept for
+                                # output: a name repeated with the same spelling gives its
+                                # last value, so keeping repeats in the headers column
+                                # does not change which ETag or Last-Modified is analysed.
+                                for hname, hval in dict(header_pairs).items():
                                     lname = hname.lower()
                                     if lname == 'etag' and not etag_val:
                                         etag_val = hval
@@ -3954,8 +3958,9 @@ class Chrome(WebBrowser):
                                 tl_item.data_summary = data_summary
                                 tl_item.http_status = f'{meta.response.status_code} ' \
                                     f'{meta.response.status_text}'.strip()
-                                tl_item.http_headers_str = utils.format_http_headers(
-                                    header_pairs or None)
+                                # The response was read, so an empty list is a response
+                                # with no headers ('{}'), not unrecovered ones ('').
+                                tl_item.http_headers_str = utils.format_http_headers(header_pairs)
                                 tl_item.etag = etag_val
                                 # Same digest already computed for the Storage row above,
                                 # so the Timeline's Body SHA256 column covers every cache
@@ -3995,7 +4000,9 @@ class Chrome(WebBrowser):
         # ccl keeps the address only under private names, with no accessor.
         item.server_ip = getattr(metadata, '_host_address', None) or None
         item.server_port = getattr(metadata, '_host_port', None) or None
-        if metadata.response_time is not None:
+        # A zero time decodes as the Windows epoch, 1601-01-01: not recorded, as the
+        # ScriptCache path also treats it.
+        if metadata.response_time is not None and metadata.response_time.year > 1601:
             item.response_time = utils.to_datetime(
                 metadata.response_time.replace(tzinfo=datetime.timezone.utc), self.timezone)
         certs = [hashlib.sha256(cert).hexdigest() for cert in metadata.certs]

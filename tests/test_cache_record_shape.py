@@ -128,6 +128,14 @@ class TestChromeHttpCacheRecord(unittest.TestCase):
         self.assertEqual('https://a.example/', record['cache_key'])
         self.assertNotIn('isolation_key_top_frame_site', record)
 
+    def test_an_unrecorded_response_time_is_left_out(self):
+        # ccl decodes a zero time as the Windows epoch.
+        metadata = FakeMetadata(HEADERS)
+        metadata.response_time = datetime.datetime(1601, 1, 1)
+        item = chrome_cache_item(ISOLATED_KEY, metadata)
+        self.assertIsNone(item.response_time)
+        self.assertNotIn('response_time', jsonl(item))
+
     def test_no_certificates_leaves_the_field_out(self):
         record = jsonl(chrome_cache_item(ISOLATED_KEY, FakeMetadata(HEADERS, certs=[])))
         self.assertNotIn('cert_sha256', record)
@@ -178,6 +186,14 @@ class TestFirefoxCache2Record(unittest.TestCase):
             'HTTP/1.1 200 OK\r\nVary: Accept-Encoding\r\nVary: Origin\r\n')
         self.assertEqual('Origin', headers['vary'])
         self.assertEqual([('vary', 'Accept-Encoding'), ('vary', 'Origin')], pairs)
+
+    def test_no_response_head_is_unrecovered_not_empty(self):
+        # Unrecovered renders '', a recovered head with no headers '{}'.
+        self.assertIsNone(Firefox._split_response_head('')[2])
+        self.assertEqual('', utils.format_http_headers(Firefox._split_response_head('')[2]))
+        _, _, pairs = Firefox._split_response_head('HTTP/1.1 204 No Content\r\n')
+        self.assertEqual([], pairs)
+        self.assertEqual('{}', utils.format_http_headers(pairs))
 
 
 if __name__ == '__main__':

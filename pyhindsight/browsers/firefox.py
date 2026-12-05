@@ -1809,10 +1809,13 @@ class Firefox(WebBrowser):
     def _split_response_head(response_head):
         """The status line, the headers as a dict for lookups, and every header as a
         (name, value) pair in order. The dict keeps one value per name; the pairs keep
-        a header sent more than once, which is what the output writes."""
+        a header sent more than once, which is what the output writes.
+
+        The pairs are None when there is no response head: the headers were not
+        recovered, which the output must not show as a response that carried none."""
         status_line = None
         headers = {}
-        pairs = []
+        pairs = [] if response_head else None
         if response_head:
             lines = response_head.replace('\r\n', '\n').split('\n')
             status_line = lines[0].strip() if lines else None
@@ -2015,7 +2018,8 @@ class Firefox(WebBrowser):
             if not headers:
                 regex = cls._cache2_regex_recover(buf)
                 headers = regex.get('headers', {})
-                header_pairs = list(headers.items())
+                if headers:
+                    header_pairs = list(headers.items())
             m = _CACHE2_URL_RE.search(key_bytes)
             url = m.group(1).decode('utf-8', errors='replace') if m else \
                 key_bytes.decode('utf-8', errors='replace')
@@ -2073,8 +2077,9 @@ class Firefox(WebBrowser):
             'status_line': (f'HTTP/1.1 {regex["status"]}'
                             if 'status' in regex else None),
             'headers': headers,
-            # The regex keeps the first value of each name it finds.
-            'header_pairs': list(headers.items()),
+            # The regex keeps the first value of each name it finds. Finding none is
+            # not a response that carried none, so it stays unrecovered (None).
+            'header_pairs': list(headers.items()) if headers else None,
             'recovery_state': rs,
             'partition_host': part_host,
             'timing': timing,
@@ -2186,7 +2191,9 @@ class Firefox(WebBrowser):
                 item.row_type = f'cache ({recovery_state})'
             item.data_summary = data_summary
             item.http_status = parsed.get('status_line') or None
-            item.http_headers_str = utils.format_http_headers(parsed.get('header_pairs') or None)
+            # None when the headers were not recovered (''), [] when the response head
+            # was and held none ('{}').
+            item.http_headers_str = utils.format_http_headers(parsed.get('header_pairs'))
             item.etag = parsed['headers'].get('etag', '') or ''
             item.last_modified = parsed['headers'].get('last-modified', '') or ''
             item.source_item = source_item
@@ -2839,6 +2846,9 @@ class Firefox(WebBrowser):
                     pass
 
                 headers_by_entry = {}
+                # Whether the whole table was read: only then does an entry with no
+                # rows in it have no headers, rather than headers that were not read.
+                headers_read = False
                 try:
                     cursor.execute(
                         'SELECT entry_id, name, value FROM response_headers')
@@ -2846,6 +2856,7 @@ class Firefox(WebBrowser):
                         eid = row.get('entry_id')
                         headers_by_entry.setdefault(eid, []).append(
                             (row.get('name'), row.get('value')))
+                    headers_read = True
                 except Exception:
                     pass
 
@@ -2898,7 +2909,7 @@ class Firefox(WebBrowser):
                             except ValueError:
                                 pass
 
-                    header_pairs = headers_by_entry.get(eid)
+                    header_pairs = headers_by_entry.get(eid, []) if headers_read else None
                     headers = dict(header_pairs or [])
                     content_type = headers.get('content-type', '')
                     etag = headers.get('etag', '') or ''
