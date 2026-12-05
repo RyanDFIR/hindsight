@@ -189,6 +189,20 @@ class TestCachePathIsNormalized(unittest.TestCase):
         self.assertEqual(typed, result)
         self.assertFalse(os.path.isdir(result))
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX resolves .. through the filesystem')
+    def test_a_cache_path_through_a_regular_file_is_not_redirected(self):
+        # /x/file/../cache does not resolve either: the OS refuses to go up from a regular
+        # file (ENOTDIR). It must not become the existing /x/cache.
+        root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        os.makedirs(os.path.join(root, 'cache'))
+        open(os.path.join(root, 'file'), 'wb').close()
+        typed = os.path.join(root, 'file', '..', 'cache')
+
+        result = normalize_profile_path(typed)
+        self.assertEqual(typed, result)
+        self.assertFalse(os.path.isdir(result))
+
 
 class TestRecordsCarryTheNormalizedProfile(unittest.TestCase):
     """The profile on each record no longer depends on how the input was typed."""
