@@ -1,8 +1,11 @@
+import dataclasses
 import datetime
+import enum
 import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -310,6 +313,85 @@ def format_meta_output(name, content):
     pretty_name = "{name:>{left_width}}: {content}" \
         .format(name=name, left_width=int(left_side), content=content)
     return pretty_name
+
+
+def render_indexeddb_value(value):
+    """Render a deserialized IndexedDB value as one line of strict JSON.
+
+    Chrome and Firefox both render through this, so an IndexedDB Value is parseable
+    whichever browser it came from (#328). Chrome used to write Python's repr and Firefox
+    JSON cut at 2,000 characters. Nothing is truncated here: SQLite and JSONL keep the
+    whole value, and the XLSX writer already cuts cells at Excel's limit and marks the cut.
+
+    JSON has no form for some values the readers return. Each one gets a defined one
+    instead of Python's text inside the JSON:
+
+    - bytes: lowercase hex, as key_raw already is.
+    - set: a list, sorted so the same value always renders the same.
+    - datetime: ISO 8601.
+    - NaN and the infinities: the strings "NaN", "Infinity" and "-Infinity", their
+      JavaScript names, since strict JSON has no number for them.
+    - enum members: their name.
+    - dataclasses (a CryptoKey, a blob reference): an object of their fields.
+    - a regular expression: "/pattern/".
+    - an object that contains itself: "<circular reference>" where it repeats. V8 and
+      Firefox's structured clone both keep back-references, so a value can be cyclic.
+    - anything else, JavaScript's undefined among them: its str() as a JSON string.
+    """
+    return json.dumps(_jsonable(value, set()), ensure_ascii=False, allow_nan=False)
+
+
+def _jsonable(value, active):
+    """A copy of value made of JSON types only. `active` holds the ids of the containers
+    being rendered on the current path, to catch cycles; a container referenced twice
+    without a cycle renders in full both times."""
+    if value is None or isinstance(value, (str, bool)):
+        return value
+    if isinstance(value, enum.Enum):
+        return value.name if value.name is not None else _jsonable(value.value, active)
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        if math.isnan(value):
+            return 'NaN'
+        if math.isinf(value):
+            return 'Infinity' if value > 0 else '-Infinity'
+        return value
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).hex()
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, re.Pattern):
+        return f'/{value.pattern}/'
+
+    if isinstance(value, (dict, list, tuple, set, frozenset)) or (
+            dataclasses.is_dataclass(value) and not isinstance(value, type)):
+        if id(value) in active:
+            return '<circular reference>'
+        active.add(id(value))
+        try:
+            if isinstance(value, dict):
+                return {_json_key(k, active): _jsonable(v, active) for k, v in value.items()}
+            if isinstance(value, (list, tuple)):
+                return [_jsonable(v, active) for v in value]
+            if isinstance(value, (set, frozenset)):
+                items = [_jsonable(v, active) for v in value]
+                return sorted(items, key=lambda v: json.dumps(v, ensure_ascii=False))
+            return {f.name: _jsonable(getattr(value, f.name), active)
+                    for f in dataclasses.fields(value)}
+        finally:
+            active.discard(id(value))
+
+    return str(value)
+
+
+def _json_key(key, active):
+    """An object key as JSON requires it: a string. A key that is already one is kept;
+    any other becomes the JSON text of its rendering, so the number 1 becomes "1"."""
+    if isinstance(key, str):
+        return key
+    rendered = _jsonable(key, active)
+    return rendered if isinstance(rendered, str) else json.dumps(rendered, ensure_ascii=False)
 
 
 class MyEncoder(json.JSONEncoder):

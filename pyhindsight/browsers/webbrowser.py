@@ -1591,9 +1591,9 @@ class WebBrowser(object):
 
         @staticmethod
         def _render_value(value_obj):
-            """Render a deserialized value for output. Overridden per browser so each one
-            keeps the rendering its output has always used."""
-            return str(value_obj)
+            """Render a deserialized value for output: the same JSON for every browser
+            (see utils.render_indexeddb_value)."""
+            return utils.render_indexeddb_value(value_obj)
 
     class FileSystemItem(StorageItem):
         def __init__(self, profile, origin, key, value, seq, state, source_path, last_modified=None,
