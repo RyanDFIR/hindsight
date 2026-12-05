@@ -84,6 +84,15 @@ class TestNormalizeProfilePath(unittest.TestCase):
         self.assertIsNone(normalize_profile_path(None))
         self.assertEqual('', normalize_profile_path(''))
 
+    @unittest.skipIf(os.name == 'nt', 'the working directory is only asked for on POSIX')
+    def test_an_absolute_path_needs_no_working_directory(self):
+        # A deleted working directory makes os.getcwd() raise. An absolute path does
+        # not depend on it, so normalizing one must not ask for it.
+        with mock.patch('os.getcwd', side_effect=FileNotFoundError('cwd deleted')):
+            self.assertEqual('/evidence/Default', normalize_profile_path('/evidence/Default'))
+            self.assertEqual('/evidence/Default',
+                             normalize_profile_path('/evidence/./Default/'))
+
 
 class TestDiscoveryNormalizes(unittest.TestCase):
     """Profile paths are normalized before the detection map is keyed by them."""
