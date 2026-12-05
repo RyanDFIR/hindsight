@@ -189,6 +189,12 @@ def normalize_profile_path(path):
     points elsewhere). There, the part up to the last .. is resolved through the
     filesystem, and only the rest, which has no .. left, is normalized lexically; a
     symlink named after the last .. keeps the name it was given.
+
+    That resolution is strict. If part of it does not exist, the path does not resolve
+    for the OS either (/x/missing/../cache is not /x/cache), so it is returned absolute
+    but otherwise as given, and every later check fails on it as it would have on the
+    input. A non-strict resolution would drop the missing part and could name some
+    other directory that does exist.
     """
     if not path:
         return path
@@ -200,7 +206,10 @@ def normalize_profile_path(path):
         parts = path.split(os.sep)
         if os.pardir in parts:
             last = len(parts) - 1 - parts[::-1].index(os.pardir)
-            head = os.path.realpath(os.sep.join(parts[:last + 1]) or os.sep)
+            try:
+                head = os.path.realpath(os.sep.join(parts[:last + 1]) or os.sep, strict=True)
+            except OSError:
+                return path
             path = os.path.join(head, *parts[last + 1:])
     path = os.path.abspath(path)
     if os.name == 'nt' and path[1:2] == ':':

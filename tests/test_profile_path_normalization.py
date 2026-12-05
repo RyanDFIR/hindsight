@@ -4,7 +4,9 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
+from pyhindsight import analysis
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.utils import normalize_profile_path
 
@@ -132,22 +134,60 @@ class TestCachePathIsNormalized(unittest.TestCase):
     mixed after the profile path itself was normalized.
     """
 
-    def test_run_normalizes_the_cache_path(self):
+    def _run(self, cache_path, **kwargs):
+        """Run the Firefox fixture, returning the session and the cache_path the parser got."""
         temp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, temp, ignore_errors=True)
+        session = AnalysisSession(input_path=FIXTURE_DIR, cache_path=cache_path, no_copy=True,
+                                  temp_dir=temp, timezone=UTC, **kwargs)
+        received = []
+        real_firefox = analysis.Firefox
+
+        def capture(*args, **kw):
+            received.append(kw.get('cache_path'))
+            return real_firefox(*args, **kw)
+
+        with mock.patch.object(analysis, 'Firefox', side_effect=capture):
+            ok = session.run()
+        return session, ok, received
+
+    def test_the_parser_gets_the_normalized_cache_path(self):
         typed = FIXTURE_DIR.replace(os.sep, '/') + '/'
-        session = AnalysisSession(input_path=FIXTURE_DIR, cache_path=typed, no_copy=True,
-                                  temp_dir=temp, timezone=UTC)
+        _, ok, received = self._run(typed)
+        self.assertTrue(ok)
+        self.assertEqual([normalize_profile_path(FIXTURE_DIR)], received)
+
+    def test_the_configured_cache_path_is_left_as_given(self):
+        # A run refused after normalizing (here, an unknown -b) must not leave a
+        # rewritten path behind for a retry of the same session to pick up.
+        typed = FIXTURE_DIR.replace(os.sep, '/') + '/'
+        session, ok, received = self._run(typed, browser_type='netscape')
+        self.assertFalse(ok)
+        self.assertEqual([], received)
+        self.assertEqual(typed, session.cache_path)
+
+        session.browser_type = None
         self.assertTrue(session.run())
-        self.assertEqual(normalize_profile_path(FIXTURE_DIR), session.cache_path)
+        self.assertEqual(typed, session.cache_path)
 
     def test_no_cache_path_stays_none(self):
-        temp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, temp, ignore_errors=True)
-        session = AnalysisSession(input_path=FIXTURE_DIR, no_copy=True, temp_dir=temp,
-                                  timezone=UTC)
-        self.assertTrue(session.run())
+        session, ok, received = self._run(None)
+        self.assertTrue(ok)
+        self.assertEqual([None], received)
         self.assertIsNone(session.cache_path)
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX resolves .. through the filesystem')
+    def test_a_cache_path_that_does_not_resolve_is_not_redirected(self):
+        # /x/missing/../cache does not resolve, so it must not become an existing /x/cache
+        # that Firefox would then accept as the explicit cache.
+        root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        os.makedirs(os.path.join(root, 'cache'))
+        typed = os.path.join(root, 'missing', '..', 'cache')
+
+        result = normalize_profile_path(typed)
+        self.assertEqual(typed, result)
+        self.assertFalse(os.path.isdir(result))
 
 
 class TestRecordsCarryTheNormalizedProfile(unittest.TestCase):
