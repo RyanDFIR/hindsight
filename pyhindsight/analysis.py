@@ -1466,8 +1466,10 @@ class AnalysisSession(object):
 
         # A separate cache directory (-c) is spelled the way profile paths are (see
         # find_browser_profiles); otherwise records from it carry the path as typed,
-        # with / and \ mixed once os.path.join extends it.
-        self.cache_path = normalize_profile_path(self.cache_path)
+        # with / and \ mixed once os.path.join extends it. Kept in a local rather
+        # than written back, so self.cache_path stays as configured: a run refused
+        # below, then retried, normalizes the configured path afresh.
+        cache_path = normalize_profile_path(self.cache_path)
 
         # Normalize the optional -b/--browser_type override. When set, it forces a
         # single family for every discovered profile (case-insensitive); when unset,
@@ -1527,7 +1529,7 @@ class AnalysisSession(object):
             if pipeline == "chrome":
                 browser_analysis = Chrome(found_profile_path, browser_name=profile_browser_type,
                                           available_decrypts=self.available_decrypts,
-                                          cache_path=self.cache_path, timezone=self.timezone,
+                                          cache_path=cache_path, timezone=self.timezone,
                                           no_copy=self.no_copy, temp_dir=self.temp_dir,
                                           originator_guids=self.originator_guids,
                                           artifact_filter=self.artifact_filter)
@@ -1536,7 +1538,7 @@ class AnalysisSession(object):
 
             elif pipeline == "firefox":
                 browser_analysis = Firefox(found_profile_path, browser_name=profile_browser_type,
-                                           cache_path=self.cache_path,
+                                           cache_path=cache_path,
                                            timezone=self.timezone,
                                            no_copy=self.no_copy, temp_dir=self.temp_dir,
                                            artifact_filter=self.artifact_filter)
