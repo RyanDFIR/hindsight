@@ -23,6 +23,7 @@ import zoneinfo
 
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.artifact_filter import ArtifactFilter
+from pyhindsight.utils import normalize_profile_path
 
 
 def _relative_profile(profile_path, root):
@@ -31,9 +32,13 @@ def _relative_profile(profile_path, root):
     `artifact_results` is keyed by the absolute path the run was given, which differs on
     every machine and between operating systems. Baselines have to survive that, so the
     key becomes a forward-slashed path relative to the corpus root.
+
+    Profile paths are normalized at discovery (absolute, native separators), so the root
+    goes through the same normalization before the prefix is compared. Without it a
+    relative root, as CI passes, never matches and every key keeps the runner's path.
     """
     normalized = str(profile_path).replace('\\', '/')
-    root = str(root).replace('\\', '/').rstrip('/')
+    root = normalize_profile_path(str(root)).replace('\\', '/').rstrip('/')
     if normalized.startswith(root):
         normalized = normalized[len(root):]
     return normalized.strip('/')
