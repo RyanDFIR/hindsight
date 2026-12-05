@@ -50,6 +50,33 @@ class TestNormalizeProfilePath(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(path, normalize_profile_path(path))
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX resolves .. through symbolic links')
+    def test_dotdot_after_a_symlink_names_the_directory_the_filesystem_selects(self):
+        # /cases/link -> /evidence/UserData/subdir, so /cases/link/../Default is
+        # /evidence/UserData/Default, not the /cases/Default that lexical collapsing gives.
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        user_data = os.path.join(root, 'evidence', 'UserData')
+        os.makedirs(os.path.join(user_data, 'subdir'))
+        os.makedirs(os.path.join(user_data, 'Default'))
+        os.makedirs(os.path.join(root, 'cases'))
+        os.symlink(os.path.join(user_data, 'subdir'), os.path.join(root, 'cases', 'link'))
+
+        result = normalize_profile_path(os.path.join(root, 'cases', 'link', '..', 'Default'))
+        self.assertEqual(os.path.realpath(os.path.join(user_data, 'Default')), result)
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX resolves .. through symbolic links')
+    def test_a_symlink_after_the_last_dotdot_keeps_its_name(self):
+        root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        os.makedirs(os.path.join(root, 'evidence', 'Default'))
+        os.makedirs(os.path.join(root, 'cases'))
+        os.symlink(os.path.join(root, 'evidence'), os.path.join(root, 'cases', 'mounted'))
+
+        result = normalize_profile_path(
+            os.path.join(root, 'cases', '..', 'cases', 'mounted', 'Default'))
+        self.assertEqual(os.path.join(root, 'cases', 'mounted', 'Default'), result)
+
     def test_empty_values_pass_through(self):
         self.assertIsNone(normalize_profile_path(None))
         self.assertEqual('', normalize_profile_path(''))
@@ -75,6 +102,20 @@ class TestDiscoveryNormalizes(unittest.TestCase):
                 self.assertEqual([self.expected], found)
                 self.assertEqual({self.expected: 'Chrome'}, session.detected_profile_families)
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX resolves .. through symbolic links')
+    def test_discovery_parses_the_directory_the_input_names(self):
+        # The input passes the existence check as given; discovery must then list that
+        # same directory, not the one lexical collapsing of .. would name.
+        link_parent = os.path.join(self.root, 'cases')
+        os.makedirs(link_parent)
+        os.symlink(os.path.join(self.root, 'User Data', 'Default'),
+                   os.path.join(link_parent, 'link'))
+        given = os.path.join(link_parent, 'link', '..')
+        session = AnalysisSession()
+        found = session.find_browser_profiles(given, warn=False)
+        self.assertFalse(session.used_input_path_as_profile)
+        self.assertEqual([os.path.realpath(self.expected)], found)
+
     def test_the_input_path_fallback_is_normalized_too(self):
         empty = os.path.join(self.root, 'empty')
         os.makedirs(empty)
@@ -82,6 +123,31 @@ class TestDiscoveryNormalizes(unittest.TestCase):
         found = session.find_browser_profiles(empty.replace('\\', '/') + '/', warn=False)
         self.assertTrue(session.used_input_path_as_profile)
         self.assertEqual([normalize_profile_path(empty)], found)
+
+
+class TestCachePathIsNormalized(unittest.TestCase):
+    """A separate cache directory (-c) is spelled the way profile paths are.
+
+    It reached the parsers as typed, so records read from it could still carry / and \\
+    mixed after the profile path itself was normalized.
+    """
+
+    def test_run_normalizes_the_cache_path(self):
+        temp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, temp, ignore_errors=True)
+        typed = FIXTURE_DIR.replace(os.sep, '/') + '/'
+        session = AnalysisSession(input_path=FIXTURE_DIR, cache_path=typed, no_copy=True,
+                                  temp_dir=temp, timezone=UTC)
+        self.assertTrue(session.run())
+        self.assertEqual(normalize_profile_path(FIXTURE_DIR), session.cache_path)
+
+    def test_no_cache_path_stays_none(self):
+        temp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, temp, ignore_errors=True)
+        session = AnalysisSession(input_path=FIXTURE_DIR, no_copy=True, temp_dir=temp,
+                                  timezone=UTC)
+        self.assertTrue(session.run())
+        self.assertIsNone(session.cache_path)
 
 
 class TestRecordsCarryTheNormalizedProfile(unittest.TestCase):

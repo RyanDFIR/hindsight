@@ -180,12 +180,28 @@ def normalize_profile_path(path):
 
     An extended-length or device path (\\\\?\\..., \\\\.\\...) is left as given: it is
     already exact, and abspath() is not meant for it.
+
+    The normalized path must name the directory the input names, since the input is
+    what was checked and the normalized path is what is parsed. On Windows, which
+    collapses .. lexically itself, abspath() does exactly that. On POSIX a .. after a
+    symbolic link goes up from the link's target, so collapsing it lexically could pick
+    a different directory (/cases/link/../Default is not /cases/Default when link
+    points elsewhere). There, the part up to the last .. is resolved through the
+    filesystem, and only the rest, which has no .. left, is normalized lexically; a
+    symlink named after the last .. keeps the name it was given.
     """
     if not path:
         return path
     path = os.fspath(path)
     if os.name == 'nt' and path.startswith(('\\\\?\\', '\\\\.\\')):
         return path
+    if os.name != 'nt':
+        path = os.path.join(os.getcwd(), path)  # unchanged if already absolute
+        parts = path.split(os.sep)
+        if os.pardir in parts:
+            last = len(parts) - 1 - parts[::-1].index(os.pardir)
+            head = os.path.realpath(os.sep.join(parts[:last + 1]) or os.sep)
+            path = os.path.join(head, *parts[last + 1:])
     path = os.path.abspath(path)
     if os.name == 'nt' and path[1:2] == ':':
         path = path[0].upper() + path[1:]
