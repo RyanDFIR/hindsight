@@ -9,8 +9,10 @@ from pyhindsight.analysis import AnalysisSession
 from pyhindsight.browsers.webbrowser import WebBrowser
 
 REF = datetime.datetime(2024, 1, 15, 12, 0, 0, tzinfo=datetime.timezone.utc)
+# source_item is derived from source_path rather than read off the item, in SQLite and
+# JSONL alike, so it is a shared column without being an item attribute.
 SHARED_COLUMNS = {'type', 'origin', 'key', 'value', 'modification_time', 'interpretation', 'profile',
-                  'source_path', 'seq', 'state', 'state_friendly'}
+                  'source_path', 'source_item', 'seq', 'state', 'state_friendly'}
 
 
 class _ErrorCapture:
