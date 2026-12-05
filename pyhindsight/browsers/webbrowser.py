@@ -1024,16 +1024,45 @@ class WebBrowser(object):
             self.window_id = window_id
 
     class CacheItem(HistoryItem):
+        """One cache entry, in the shape every cache parser fills (#337).
+
+        A record used to carry the reader's own CacheKey and CachedMetadata objects,
+        written to JSONL as whatever they serialized to: on one profile 300 MB, nearly
+        all TLS certificates as Python bytes text. The facts worth keeping are fields
+        here instead, and every parser sets the ones its cache records:
+
+        - cache_key: the key the cache stores the entry under, as a string.
+        - isolation_key_top_frame_site, isolation_key_variable_part: Chrome's network
+          isolation key, which partitions the cache by the site a request was made from.
+        - http_status: the response's status line, e.g. 'HTTP/1.1 200'.
+        - server_ip, server_port: the address the response came from.
+        - response_time: when the response arrived; the record's timestamp is when it
+          was requested.
+        - cert_sha256: SHA-256 fingerprints of the certificate chain, leaf first.
+
+        The headers and body stay on the record for the work done after parsing (data
+        summary, body hash, ETag checks), as `metadata` and `data`. They are held under
+        private names, which the JSONL encoder does not write.
+        """
+
         def __init__(
-                self, profile, url, title, request_time, locations, key, metadata, data):
+                self, profile, url, title, request_time, locations, cache_key=None,
+                metadata=None, data=None):
             super(WebBrowser.CacheItem, self).__init__('cache', timestamp=request_time, profile=profile, url=url, name=title)
             self.profile = profile
             self.url = url
             self.title = title
             self.locations = locations
-            self.key = key
-            self.metadata = metadata
-            self.data = data
+            self.cache_key = cache_key
+            self.isolation_key_top_frame_site = None
+            self.isolation_key_variable_part = None
+            self.http_status = None
+            self.server_ip = None
+            self.server_port = None
+            self.response_time = None
+            self.cert_sha256 = None
+            self._metadata = metadata
+            self._data = data
             self.data_summary = None
             self.http_headers_str = None
             self.etag = None
@@ -1045,6 +1074,16 @@ class WebBrowser(object):
             self.etag_modified = None
             self.etag_size = None
             self.etag_notes = None
+
+        @property
+        def metadata(self):
+            """The reader's response metadata (headers and the rest), or None."""
+            return self._metadata
+
+        @property
+        def data(self):
+            """The cached body as bytes, decoded where its encoding allowed, or None."""
+            return self._data
 
         def create_data_summary(self):
             if not self.data:
@@ -1091,11 +1130,8 @@ class WebBrowser(object):
                 self.http_headers_str = ''
                 return
 
-            headers = {}
-            for attribute, value in self.metadata.http_header_attributes:
-                headers[attribute] = value
-
-            self.http_headers_str = str(headers)
+            self.http_headers_str = utils.format_http_headers(
+                self.metadata.http_header_attributes)
 
     class DownloadItem(HistoryItem):
         def __init__(

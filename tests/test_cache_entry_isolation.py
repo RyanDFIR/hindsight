@@ -14,7 +14,7 @@ from pyhindsight.browsers.chrome import Chrome, iterate_cache_entries
 
 
 def _key(url):
-    return types.SimpleNamespace(url=url)
+    return types.SimpleNamespace(url=url, raw_key=url)
 
 
 def _entry(url, metadata=None, data=b'body'):
@@ -143,7 +143,10 @@ class TestGetCacheIsolatesEntries(unittest.TestCase):
 class _GzipMetadata:
     """Metadata for a response that was sent gzip-encoded."""
     request_time = datetime.datetime(2024, 5, 1, 12, 0, 0)
+    response_time = datetime.datetime(2024, 5, 1, 12, 0, 1)
+    http_header_declarations = ['HTTP/1.1 200']
     http_header_attributes = [('content-encoding', 'gzip'), ('content-type', 'text/html')]
+    certs = []
 
     def get_attribute(self, name):
         return [value for attribute, value in self.http_header_attributes if attribute == name]

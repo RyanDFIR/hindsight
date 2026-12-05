@@ -315,6 +315,26 @@ def format_meta_output(name, content):
     return pretty_name
 
 
+def format_http_headers(pairs):
+    """HTTP headers as JSON text: {"name": ["value", ...], ...}, or '' for none.
+
+    Every cache parser writes its headers through this, so the column parses the same
+    way whichever browser or cache it came from (#337). It used to be a Python dict's
+    repr, which nothing could parse, and a dict holds one value per name: a header sent
+    twice (Vary, Accept-CH, Content-Security-Policy) kept only one of its values. Each
+    name keeps every value here, in the order given; names are kept as given.
+
+    `pairs` is None when the headers were not recovered, which renders '', and an
+    empty iterable when the response carried none, which renders '{}'.
+    """
+    if pairs is None:
+        return ''
+    headers = {}
+    for name, value in pairs:
+        headers.setdefault(str(name), []).append('' if value is None else str(value))
+    return json.dumps(headers, ensure_ascii=False)
+
+
 def render_indexeddb_value(value):
     """Render a deserialized IndexedDB value as one line of strict JSON.
 
