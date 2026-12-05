@@ -1443,8 +1443,11 @@ class AnalysisSession(object):
 
     def run(self):
         # Recorded in the output (the SQLite run_metadata table), so a file says when
-        # it was made.
+        # it was made and what it read. The input path is normalized now, against the
+        # working directory this run reads it from: done at export, a relative path
+        # would resolve against wherever the process is by then.
         self.run_started = datetime.datetime.now(datetime.UTC)
+        self.run_input_path = normalize_profile_path(self.input_path) if self.input_path else None
 
         if self.selected_output_format is None:
             self.selected_output_format = self.available_output_formats[-1]
@@ -3545,13 +3548,19 @@ class AnalysisSession(object):
             # records it made itself does, may have none of these.
             run_started = getattr(self, 'run_started', None)
             run_timezone = getattr(self, 'timezone', None)
-            input_path = getattr(self, 'input_path', None)
+            if hasattr(self, 'run_input_path'):
+                # The path as run() resolved it (see there).
+                input_path = self.run_input_path
+            else:
+                # Never ran: the best available is the path resolved now.
+                input_path = getattr(self, 'input_path', None)
+                input_path = normalize_profile_path(input_path) if input_path else None
             c.execute(
                 'INSERT INTO run_metadata (hindsight_version, run_started, timezone, input_path) '
                 'VALUES (?, ?, ?, ?)',
                 (__version__, run_started.isoformat() if run_started else None,
                  str(run_timezone) if run_timezone is not None else None,
-                 normalize_profile_path(input_path) if input_path else None))
+                 input_path))
 
             c.execute(
                 'CREATE TABLE sync_data(type TEXT, key TEXT, value TEXT, interpretation TEXT, profile TEXT, '

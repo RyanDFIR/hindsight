@@ -109,6 +109,53 @@ class TestTheThreeFormatsAgree(unittest.TestCase):
         self.assertLess(datetime.datetime.now(datetime.UTC) - started, datetime.timedelta(minutes=10))
 
 
+class TestRunMetadataInputPath(unittest.TestCase):
+
+    def test_a_relative_path_is_the_one_the_run_read(self):
+        # Resolved when the run starts: resolved at export, it would follow the working
+        # directory to wherever it had moved by then.
+        temp = tempfile.mkdtemp()
+        cwd = os.getcwd()
+        try:
+            session = AnalysisSession(input_path=FIREFOX_FIXTURE, no_copy=True,
+                                      temp_dir=os.path.join(temp, 't'), timezone=NEW_YORK)
+            assert session.run()
+            elsewhere = os.path.join(temp, 'elsewhere')
+            os.makedirs(elsewhere)
+            os.chdir(elsewhere)
+            session.generate_sqlite(os.path.join(temp, 'o.sqlite'))
+        finally:
+            os.chdir(cwd)
+        con = sqlite3.connect(os.path.join(temp, 'o.sqlite'))
+        try:
+            [(recorded,)] = con.execute('SELECT input_path FROM run_metadata').fetchall()
+        finally:
+            con.close()
+            shutil.rmtree(temp, ignore_errors=True)
+        self.assertEqual(os.path.join(cwd, FIREFOX_FIXTURE), recorded)
+
+    def test_a_session_that_never_ran_resolves_its_path_at_export(self):
+        session = AnalysisSession.__new__(AnalysisSession)
+        session.input_path = FIREFOX_FIXTURE
+        session.parsed_artifacts = []
+        session.parsed_storage = []
+        session.parsed_extension_data = []
+        session.parsed_sync_data = []
+        session.preferences = []
+        session.installed_extensions = None
+        fd, path = tempfile.mkstemp(suffix='.sqlite')
+        os.close(fd)
+        os.remove(path)
+        try:
+            session.generate_sqlite(path)
+            con = sqlite3.connect(path)
+            self.assertEqual([(os.path.abspath(FIREFOX_FIXTURE),)],
+                             con.execute('SELECT input_path FROM run_metadata').fetchall())
+            con.close()
+        finally:
+            os.remove(path)
+
+
 class TestRunMetadataWithoutARun(unittest.TestCase):
 
     def test_a_session_that_never_ran_still_writes_the_table(self):
