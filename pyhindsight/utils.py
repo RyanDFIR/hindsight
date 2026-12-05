@@ -202,7 +202,11 @@ def normalize_profile_path(path):
     if os.name == 'nt' and path.startswith(('\\\\?\\', '\\\\.\\')):
         return path
     if os.name != 'nt':
-        path = os.path.join(os.getcwd(), path)  # unchanged if already absolute
+        # Only a relative path needs the working directory. Asking for it regardless
+        # fails when that directory has been deleted, which would refuse a valid
+        # absolute evidence path for a reason that has nothing to do with it.
+        if not os.path.isabs(path):
+            path = os.path.join(os.getcwd(), path)
         parts = path.split(os.sep)
         if os.pardir in parts:
             last = len(parts) - 1 - parts[::-1].index(os.pardir)

@@ -8,6 +8,7 @@ from unittest import mock
 
 from pyhindsight import analysis
 from pyhindsight.analysis import AnalysisSession
+from pyhindsight.browsers.firefox import Firefox
 from pyhindsight.utils import normalize_profile_path
 
 UTC = datetime.timezone.utc
@@ -82,6 +83,15 @@ class TestNormalizeProfilePath(unittest.TestCase):
     def test_empty_values_pass_through(self):
         self.assertIsNone(normalize_profile_path(None))
         self.assertEqual('', normalize_profile_path(''))
+
+    @unittest.skipIf(os.name == 'nt', 'the working directory is only asked for on POSIX')
+    def test_an_absolute_path_needs_no_working_directory(self):
+        # A deleted working directory makes os.getcwd() raise. An absolute path does
+        # not depend on it, so normalizing one must not ask for it.
+        with mock.patch('os.getcwd', side_effect=FileNotFoundError('cwd deleted')):
+            self.assertEqual('/evidence/Default', normalize_profile_path('/evidence/Default'))
+            self.assertEqual('/evidence/Default',
+                             normalize_profile_path('/evidence/./Default/'))
 
 
 class TestDiscoveryNormalizes(unittest.TestCase):
@@ -219,6 +229,45 @@ class TestRecordsCarryTheNormalizedProfile(unittest.TestCase):
             profiles = {json.loads(line).get('profile') for line in f if line.strip()}
         profiles.discard(None)  # preference records carry no profile
         self.assertEqual({normalize_profile_path(FIXTURE_DIR)}, profiles)
+
+
+class TestBrowsersConstructedDirectly(unittest.TestCase):
+    """A browser built without AnalysisSession normalizes its own paths.
+
+    Discovery normalizes the profile for a session run, but a library caller can
+    construct a browser itself and call process(). Its records should carry the same
+    absolute profile and source_path a session run gives them.
+    """
+
+    def _process(self, profile, cache_path=None):
+        browser = Firefox(profile, cache_path=cache_path, no_copy=True, temp_dir=None,
+                          timezone=UTC)
+        browser.process()
+        return browser
+
+    def test_a_relative_profile_gives_absolute_paths_on_every_record(self):
+        browser = self._process(FIXTURE_DIR.replace(os.sep, '/') + '/')
+        expected = normalize_profile_path(FIXTURE_DIR)
+        self.assertEqual(expected, browser.display_profile_path)
+        records = list(browser.parsed_artifacts) + list(browser.parsed_storage)
+        self.assertTrue(records)
+        for record in records:
+            with self.subTest(row_type=record.row_type):
+                self.assertEqual(expected, record.profile)
+                source_path = getattr(record, 'source_path', None)
+                if source_path:
+                    self.assertTrue(os.path.isabs(source_path), source_path)
+                    self.assertTrue(source_path.startswith(expected + os.sep), source_path)
+
+    def test_the_cache_path_is_normalized_too(self):
+        browser = Firefox(FIXTURE_DIR, cache_path=FIXTURE_DIR + os.sep, no_copy=True,
+                          temp_dir=None, timezone=UTC)
+        self.assertEqual(normalize_profile_path(FIXTURE_DIR), browser.display_cache_path)
+
+    def test_an_already_normalized_profile_is_unchanged(self):
+        expected = normalize_profile_path(FIXTURE_DIR)
+        browser = Firefox(expected, no_copy=True, temp_dir=None, timezone=UTC)
+        self.assertEqual(expected, browser.display_profile_path)
 
 
 if __name__ == '__main__':

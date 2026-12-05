@@ -557,6 +557,12 @@ class WebBrowser(object):
         # Every file is read through profile_path and cache_path, which on Windows are the
         # extended-length form so that nothing past MAX_PATH is lost (see utils.long_path).
         # The report names paths as they were given; process() puts that form back.
+        # "As given" is the normalized spelling (see utils.normalize_profile_path), so a
+        # browser constructed directly, without AnalysisSession's discovery, still puts an
+        # absolute profile and source_path on its records. Normalizing is idempotent, so
+        # a path that discovery already normalized is unchanged.
+        profile_path = utils.normalize_profile_path(profile_path)
+        cache_path = utils.normalize_profile_path(cache_path)
         self.display_profile_path = profile_path
         self.display_cache_path = cache_path
         self.profile_path = utils.long_path(profile_path)

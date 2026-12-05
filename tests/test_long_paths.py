@@ -174,6 +174,10 @@ class _Browser(WebBrowser):
 
     def __init__(self, parse):
         super().__init__(GIVEN, 'Test')
+        # Both forms are set by hand, so the pair is Windows' on any platform. The
+        # constructor normalizes what it is given, and on POSIX a Windows path is
+        # relative, so it would come out joined to the working directory.
+        self.display_profile_path = GIVEN
         self.profile_path = LONG
         self.parse = parse
 
