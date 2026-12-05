@@ -296,7 +296,36 @@ class HindsightEncoder(json.JSONEncoder):
             return [HindsightEncoder.json_safe(value) for value in obj]
         return str(obj)
 
+    @staticmethod
+    def apply_browser_family(item, family):
+        """Name a record's data_type and source_long for the browser that made it.
+
+        The branches below write Chrome's names, which held while Hindsight read
+        only Chrome. A Firefox record keeps the same shape under its own names
+        (`firefox:cookie:entry`, 'Firefox Cookies'), the namespace plaso gives
+        Firefox, so a mixed run can be split by browser. Names are by engine family,
+        not variant: Edge and Brave stay `chrome:`, Tor is `firefox:`.
+        """
+        if not family or family == 'Chrome':
+            return item
+        data_type = item.get('data_type')
+        if isinstance(data_type, str) and data_type.startswith('chrome:'):
+            item['data_type'] = f'{family.lower()}:{data_type[len("chrome:"):]}'
+        source_long = item.get('source_long')
+        if isinstance(source_long, str) and source_long.startswith('Chrome '):
+            item['source_long'] = f'{family} {source_long[len("Chrome "):]}'
+        return item
+
     def default(self, obj):
+        encoded = self.encode_object(obj)
+        # Only records carry a browser_family; a field value passed through here
+        # does not, and keeps whatever it encoded to.
+        family = getattr(obj, 'browser_family', None)
+        if family and isinstance(encoded, dict):
+            HindsightEncoder.apply_browser_family(encoded, family)
+        return encoded
+
+    def encode_object(self, obj):
         # json calls default() for every value it cannot serialise, not only for
         # record objects, and it has no set type. ccl's CachedMetadata carries one
         # in `_declarations`, which used to reach the object fallback below and take
@@ -3872,6 +3901,8 @@ class AnalysisSession(object):
                         'message': f'{name_value or ""}: {value_value or ""}',
                     }
                     preference_record = {k: v for k, v in preference_record.items() if v is not None}
+                    HindsightEncoder.apply_browser_family(
+                        preference_record, preference_group.get('browser'))
                     write_jsonl_record(preference_record)
             installed_extensions = getattr(self, 'installed_extensions', None)
             if installed_extensions and installed_extensions.get('data'):

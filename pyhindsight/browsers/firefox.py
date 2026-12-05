@@ -847,7 +847,8 @@ class Firefox(WebBrowser):
                 {'display_name': 'Description', 'data_name': 'description', 'display_width': 60},
             ],
         }
-        self.preferences.append({'data': results, 'presentation': presentation})
+        # 'browser' is the engine family, which the JSONL preference records are named by.
+        self.preferences.append({'data': results, 'presentation': presentation, 'browser': 'Firefox'})
         log.info(f' - Parsed {pref_count} preferences')
         return pref_count
 
@@ -3134,33 +3135,35 @@ class Firefox(WebBrowser):
         self.parsed_artifacts.sort(key=timeline_sort_key)
 
     class URLItem(WebBrowser.URLItem):
-        pass
+        browser_family = 'Firefox'
 
     class BookmarkItem(WebBrowser.BookmarkItem):
-        pass
+        browser_family = 'Firefox'
 
     class BookmarkFolderItem(WebBrowser.BookmarkFolderItem):
-        pass
+        browser_family = 'Firefox'
 
     class CookieItem(WebBrowser.CookieItem):
-        pass
+        browser_family = 'Firefox'
 
     class DownloadItem(WebBrowser.DownloadItem):
-        pass
+        browser_family = 'Firefox'
 
     class AutofillItem(WebBrowser.AutofillItem):
-        pass
+        browser_family = 'Firefox'
 
     class CacheItem(WebBrowser.CacheItem):
-        pass
+        browser_family = 'Firefox'
 
     class SiteSetting(WebBrowser.SiteSetting):
-        pass
+        browser_family = 'Firefox'
 
     class LoginItem(WebBrowser.LoginItem):
-        pass
+        browser_family = 'Firefox'
 
     class BrowserExtension(WebBrowser.BrowserExtension):
+        browser_family = 'Firefox'
+
         # Only extensions.json is read. Nothing below is looked for, in the XPI or
         # anywhere else in the profile.
         not_parsed = ('content scripts', 'dynamic scripts', 'granted and withheld permissions',
@@ -3190,12 +3193,14 @@ class Firefox(WebBrowser):
             return 'extensions.json'
 
     class SessionItem(WebBrowser.SessionItem):
-        pass
+        browser_family = 'Firefox'
 
     class LocalStorageItem(WebBrowser.LocalStorageItem):
-        pass
+        browser_family = 'Firefox'
 
     class IndexedDBItem(WebBrowser.IndexedDBItem):
+        browser_family = 'Firefox'
+
         @staticmethod
         def _render_value(value_obj):
             # Firefox has always written its IndexedDB values as (truncated) JSON, where
