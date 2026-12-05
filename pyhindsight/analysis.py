@@ -46,14 +46,13 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
     Those are absences at the source, so they are written as empty cells instead of
     being coerced to '' or 0, which would invent a value the artifact does not contain.
 
-    It also marks strings cut to fit Excel's 32,767 character-per-cell limit.
+    It also marks strings cut to fit Excel's limit of 32,767 UTF-16 units per cell.
     xlsxwriter truncates an over-length string on its own but says nothing in the
     cell, so a reader has no way to tell the value is incomplete. Cutting it here
     and ending it with a suffix makes the truncation visible in the output.
     """
 
-    # Excel's hard per-cell limit; xlsxwriter enforces it itself but truncates
-    # silently (xls_strmax), with no indication in the cell that it happened.
+    # Excel's per-cell limit in UTF-16 code units.
     MAX_CELL_LENGTH = 32767
     TRUNCATION_SUFFIX = '<TRUNCATED>'
 
@@ -67,8 +66,17 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
     def _write_string(self, row, col, string, cell_format=None):
         # write_string() and write()'s string branch both funnel through here, so
         # patching this one spot marks truncation for every string-writing path.
-        if len(string) > self.MAX_CELL_LENGTH:
-            string = string[:self.MAX_CELL_LENGTH - len(self.TRUNCATION_SUFFIX)] + self.TRUNCATION_SUFFIX
+        max_units = self.MAX_CELL_LENGTH
+        # Each code point costs at most two units, so short strings always fit.
+        if len(string) > max_units // 2 and (
+            len(string) > max_units or len(string.encode('utf-16-le', 'surrogatepass')) // 2 > max_units
+        ):
+            remaining = max_units - len(self.TRUNCATION_SUFFIX)
+            for index, char in enumerate(string):
+                remaining -= 2 if ord(char) > 0xFFFF else 1
+                if remaining < 0:
+                    string = string[:index] + self.TRUNCATION_SUFFIX
+                    break
         return super()._write_string(row, col, string, cell_format)
 
     @xlsxwriter.worksheet.convert_cell_args

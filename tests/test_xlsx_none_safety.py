@@ -92,6 +92,36 @@ class TestXlsxNoneSafety(unittest.TestCase):
             self.assertEqual(len(cell), NoneSafeWorksheet.MAX_CELL_LENGTH)
             self.assertTrue(cell.endswith(NoneSafeWorksheet.TRUNCATION_SUFFIX))
 
+    def test_utf16_overflow_keeps_whole_code_points_and_marker(self):
+        workbook, buffer = _build_workbook()
+        worksheet = workbook.add_worksheet('utf16')
+        emoji = '\U0001f600'
+        worksheet.write_string(0, 0, emoji * 16384)
+        # The suffix leaves room for 32,756 units. With a leading BMP
+        # character, the next emoji would straddle the cutoff.
+        worksheet.write(0, 1, 'x' + emoji * 16384)
+        workbook.close()
+
+        sheet = openpyxl.load_workbook(buffer).active
+        for address, length, prefix in (
+            ('A1', 32767, emoji * 16378),
+            ('B1', 32766, 'x' + emoji * 16377),
+        ):
+            with self.subTest(cell=address):
+                value = sheet[address].value
+                self.assertEqual(len(value.encode('utf-16-le')) // 2, length)
+                self.assertEqual(value, prefix + '<TRUNCATED>')
+
+    def test_string_at_utf16_limit_is_unaffected(self):
+        workbook, buffer = _build_workbook()
+        worksheet = workbook.add_worksheet('utf16')
+        value = 'x' + '\U0001f600' * 16383
+        worksheet.write_string(0, 0, value)
+        workbook.close()
+
+        sheet = openpyxl.load_workbook(buffer).active
+        self.assertEqual(sheet['A1'].value, value)
+
     def test_short_string_is_unaffected(self):
         workbook, buffer = _build_workbook()
         worksheet = workbook.add_worksheet('short')
