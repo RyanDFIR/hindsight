@@ -22,7 +22,8 @@ import pyhindsight.plugins
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.artifact_filter import ArtifactFilter, UnknownArtifactError, format_catalog
 from pyhindsight.logging_setup import DEFAULT_LOG_LEVEL, LOG_LEVELS, configure_logging
-from pyhindsight.utils import default_work_dir, get_rich_banner, make_stdout_resilient, parse_timezone
+from pyhindsight.utils import (default_work_dir, get_rich_banner, make_stdout_resilient,
+                               normalize_profile_path, parse_timezone)
 
 import rich.align
 import rich.console
@@ -270,7 +271,8 @@ def main():
     meta_table.add_column("Item", style="bold", justify="right", no_wrap=True)
     meta_table.add_column("Value", overflow="fold")
     meta_table.add_row("Start time", start_time)
-    meta_table.add_row("Input directory", args.input)
+    # Shown as discovery spells it, so it matches the profile paths reported below.
+    meta_table.add_row("Input directory", normalize_profile_path(args.input))
     if analysis_session.used_input_path_as_profile:
         # The search found nothing and fell back to the input path itself. Saying
         # "1" here reads as a success right next to the warning that says otherwise.

@@ -20,7 +20,7 @@ from pyhindsight.browsers.webbrowser import (
     ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, WebBrowser, spinner_name,
     timeline_sort_key)
 from pyhindsight.lib import etag
-from pyhindsight.utils import friendly_date, parse_timezone
+from pyhindsight.utils import friendly_date, normalize_profile_path, parse_timezone
 import pyhindsight.plugins
 import rich.align
 import rich.console
@@ -178,6 +178,30 @@ class RolloverWorksheet(object):
         return result
 
 
+def profile_relative_path(source, profile):
+    """A record's source path relative to its profile: the record's ``source_item``.
+
+    Profile + source_item together form the full path, the convention the Timeline has
+    always used. Records that carry an absolute ``source_path`` (storage, Service
+    Worker, extension and sync data) get their source_item from it here, so XLSX, SQLite
+    and JSONL all show the same value: the XLSX sheets used to show this relative form
+    while SQLite and JSONL had only the absolute one.
+
+    Falls back to the absolute path when the source is not under the profile (or is on
+    a different drive), and returns None when there is no source path at all.
+    """
+    if not source:
+        return None
+    if profile:
+        try:
+            rel = os.path.relpath(source, profile)
+            if not rel.startswith('..'):
+                return rel
+        except ValueError:
+            pass  # different drives on Windows -> keep absolute path
+    return source
+
+
 class HindsightEncoder(json.JSONEncoder):
     """This JSONEncoder translates several Hindsight HistoryItem classes into
     JSON objects for use in the JSONL output format. It also makes changes
@@ -323,6 +347,12 @@ class HindsightEncoder(json.JSONEncoder):
         family = getattr(obj, 'browser_family', None)
         if family and isinstance(encoded, dict):
             HindsightEncoder.apply_browser_family(encoded, family)
+        # A record that names its source by absolute source_path gets the same
+        # profile-relative source_item the XLSX and SQLite outputs carry.
+        if (hasattr(obj, 'row_type') and isinstance(encoded, dict)
+                and encoded.get('source_path') and 'source_item' not in encoded):
+            encoded['source_item'] = profile_relative_path(
+                encoded['source_path'], encoded.get('profile'))
         return encoded
 
     def encode_object(self, obj):
@@ -1298,7 +1328,14 @@ class AnalysisSession(object):
         When nothing is found the input path itself is returned as a last-resort
         profile, and ``self.used_input_path_as_profile`` is set so callers can
         tell that fallback apart from a real single-profile result.
+
+        Every path returned is normalized (see ``utils.normalize_profile_path``).
+        Each profile path becomes the ``profile`` value on all of that profile's
+        records, so it is normalized here, once, before anything is keyed on it.
         """
+        # Before the detection map is filled: it is keyed by these paths, and run()
+        # looks profiles up in it by the paths returned here.
+        base_path = normalize_profile_path(base_path)
         # Reset detection state so a re-run (and the early count in hindsight.py)
         # don't accumulate stale entries.
         self.detected_profile_families = {}
@@ -1427,6 +1464,13 @@ class AnalysisSession(object):
         # do, so it belongs in a default-level log.
         log.info("Options: " + str(loggable_options))
 
+        # A separate cache directory (-c) is spelled the way profile paths are (see
+        # find_browser_profiles); otherwise records from it carry the path as typed,
+        # with / and \ mixed once os.path.join extends it. Kept in a local rather
+        # than written back, so self.cache_path stays as configured: a run refused
+        # below, then retried, normalizes the configured path afresh.
+        cache_path = normalize_profile_path(self.cache_path)
+
         # Normalize the optional -b/--browser_type override. When set, it forces a
         # single family for every discovered profile (case-insensitive); when unset,
         # each profile's family is auto-detected by find_browser_profiles().
@@ -1485,7 +1529,7 @@ class AnalysisSession(object):
             if pipeline == "chrome":
                 browser_analysis = Chrome(found_profile_path, browser_name=profile_browser_type,
                                           available_decrypts=self.available_decrypts,
-                                          cache_path=self.cache_path, timezone=self.timezone,
+                                          cache_path=cache_path, timezone=self.timezone,
                                           no_copy=self.no_copy, temp_dir=self.temp_dir,
                                           originator_guids=self.originator_guids,
                                           artifact_filter=self.artifact_filter)
@@ -1494,7 +1538,7 @@ class AnalysisSession(object):
 
             elif pipeline == "firefox":
                 browser_analysis = Firefox(found_profile_path, browser_name=profile_browser_type,
-                                           cache_path=self.cache_path,
+                                           cache_path=cache_path,
                                            timezone=self.timezone,
                                            no_copy=self.no_copy, temp_dir=self.temp_dir,
                                            artifact_filter=self.artifact_filter)
@@ -1769,21 +1813,6 @@ class AnalysisSession(object):
                 counter += 1
             used_sheet_names.add(name.lower())
             return name
-
-        def source_item(source, profile):
-            """Render a source path relative to its Profile (Timeline convention),
-            so Profile + this value together form the full path. Falls back to the
-            absolute path when the source isn't under the profile (or on a different
-            drive)."""
-            source = source or ''
-            if source and profile:
-                try:
-                    rel = os.path.relpath(source, profile)
-                    if not rel.startswith('..'):
-                        return rel
-                except ValueError:
-                    pass  # different drives on Windows -> keep absolute path
-            return source
 
         w = RolloverWorksheet(workbook, 'Timeline', get_unique_sheet_name)
         used_sheet_names.add('timeline')
@@ -2282,7 +2311,7 @@ class AnalysisSession(object):
                     s.write(row_number, 4, friendly_date(item.last_modified), black_date_format)
                     s.write(row_number, 5, item.interpretation, black_value_format)
                     s.write(row_number, 6, item.profile, black_value_format)
-                    s.write(row_number, 7, source_item(item.source_path, item.profile), black_value_format)
+                    s.write(row_number, 7, (profile_relative_path(item.source_path, item.profile) or ''), black_value_format)
                     s.write_number(row_number, 10, item.seq, black_value_format)
                     s.write_string(row_number, 11, item.state, black_value_format)
                     s.write(row_number, 12, item.file_exists, black_value_format)
@@ -2298,7 +2327,7 @@ class AnalysisSession(object):
                     s.write(row_number, 4, friendly_date(item.last_modified), black_date_format)
                     s.write(row_number, 5, item.interpretation, black_value_format)
                     s.write(row_number, 6, item.profile, black_value_format)
-                    s.write(row_number, 7, source_item(item.source_path, item.profile), black_value_format)
+                    s.write(row_number, 7, (profile_relative_path(item.source_path, item.profile) or ''), black_value_format)
                     s.write_number(row_number, 10, item.seq, black_value_format)
                     s.write_string(row_number, 11, item.state, black_value_format)
 
@@ -2309,7 +2338,7 @@ class AnalysisSession(object):
                     s.write_string(row_number, 3, item.value, black_value_format)
                     s.write(row_number, 5, item.interpretation, black_value_format)
                     s.write(row_number, 6, item.profile, black_value_format)
-                    s.write(row_number, 7, source_item(item.source_path, item.profile), black_value_format)
+                    s.write(row_number, 7, (profile_relative_path(item.source_path, item.profile) or ''), black_value_format)
                     s.write(row_number, 8, item.database, black_value_format)
                     s.write(row_number, 9, item.object_store, black_value_format)
                     s.write_number(row_number, 10, item.seq, black_value_format)
@@ -2322,7 +2351,7 @@ class AnalysisSession(object):
                     s.write_string(row_number, 3, item.value, black_value_format)
                     s.write(row_number, 5, item.interpretation, black_value_format)
                     s.write(row_number, 6, item.profile, black_value_format)
-                    s.write(row_number, 7, source_item(item.source_path, item.profile), black_value_format)
+                    s.write(row_number, 7, (profile_relative_path(item.source_path, item.profile) or ''), black_value_format)
                     # s.write(row_number, 8, item.database, black_value_format)
                     s.write_number(row_number, 10, item.seq, black_value_format)
                     s.write_string(row_number, 11, item.state, black_value_format)
@@ -2529,7 +2558,7 @@ class AnalysisSession(object):
             sw.write(row, 3, item.value or '', body_value_fmt)
             sw.write(row, 4, friendly_date(mod_time), body_date_fmt)
             sw.write_string(row, 5, item.profile or '', body_value_fmt)
-            sw.write_string(row, 6, source_item(item.source_path, item.profile), body_value_fmt)
+            sw.write_string(row, 6, (profile_relative_path(item.source_path, item.profile) or ''), body_value_fmt)
 
             reg_id = _g(item, 'registration_id')
             if reg_id is not None:
@@ -2864,7 +2893,7 @@ class AnalysisSession(object):
                     ext.write_string(row_number, 4, item.value, black_value_format)
                     ext.write(row_number, 5, item.interpretation, black_value_format)
                     ext.write(row_number, 6, item.profile, black_value_format)
-                    ext.write(row_number, 7, source_item(item.source_path, item.profile), black_value_format)
+                    ext.write(row_number, 7, (profile_relative_path(item.source_path, item.profile) or ''), black_value_format)
                     ext.write(row_number, 8, item.offset, black_value_format)
                     ext.write_number(row_number, 9, item.seq, black_value_format)
                     ext.write_string(row_number, 10, item.state, black_value_format)
@@ -2922,7 +2951,7 @@ class AnalysisSession(object):
                     sync_ws.write_string(row_number, 2, item.value, black_value_format)
                     sync_ws.write(row_number, 3, item.interpretation, black_value_format)
                     sync_ws.write(row_number, 4, item.profile, black_value_format)
-                    sync_ws.write(row_number, 5, source_item(item.source_path, item.profile), black_value_format)
+                    sync_ws.write(row_number, 5, (profile_relative_path(item.source_path, item.profile) or ''), black_value_format)
                     sync_ws.write(row_number, 6, item.offset, black_value_format)
                     sync_ws.write_number(row_number, 7, item.seq, black_value_format)
                     sync_ws.write_string(row_number, 8, item.state, black_value_format)
@@ -3446,7 +3475,10 @@ class AnalysisSession(object):
                 'modification_time TEXT, interpretation TEXT, profile TEXT, source_path TEXT, '
                 'database TEXT, object_store TEXT, key_type TEXT, key_raw TEXT, '
                 'seq INT, state INT, state_friendly TEXT, file_exists BOOL, file_size INT, '
-                'magic_results TEXT, file_sha256 TEXT)')
+                'magic_results TEXT, file_sha256 TEXT, '
+                # Appended, like the other late columns, so positions are unchanged.
+                # Filled after the inserts; see source_item_tables below.
+                'source_item TEXT)')
 
             # Service Worker records get their own table, as they get their own XLSX sheet.
             # In `storage` their registration, resource, script and cache fields could only
@@ -3479,7 +3511,8 @@ class AnalysisSession(object):
                 'CREATE TABLE service_workers(type TEXT, origin TEXT, key TEXT, value TEXT, '
                 'modification_time TEXT, interpretation TEXT, profile TEXT, source_path TEXT, '
                 'seq INT, state INT, state_friendly TEXT, '
-                + ', '.join(f'{name} {sql_type}' for name, sql_type in service_worker_columns) + ')')
+                + ', '.join(f'{name} {sql_type}' for name, sql_type in service_worker_columns)
+                + ', source_item TEXT)')
             service_worker_insert = (
                 f'INSERT INTO service_workers ({service_worker_shared_columns}, '
                 + ', '.join(name for name, _ in service_worker_columns) + ') VALUES ('
@@ -3492,11 +3525,12 @@ class AnalysisSession(object):
             c.execute(
                 'CREATE TABLE extension_data(type TEXT, name TEXT, extension_id TEXT, key TEXT, value TEXT, '
                 'interpretation TEXT, profile TEXT, source_path TEXT, offset INT, seq INT, state INT, '
-                'state_friendly TEXT, was_compressed BOOL)')
+                'state_friendly TEXT, was_compressed BOOL, source_item TEXT)')
 
             c.execute(
                 'CREATE TABLE sync_data(type TEXT, key TEXT, value TEXT, interpretation TEXT, profile TEXT, '
-                'source_path TEXT, offset INT, seq INT, state INT, state_friendly TEXT, file_type TEXT)')
+                'source_path TEXT, offset INT, seq INT, state INT, state_friendly TEXT, file_type TEXT, '
+                'source_item TEXT)')
 
             c.execute(
                 'CREATE TABLE preferences(group_name TEXT, name TEXT, value TEXT, description TEXT, title TEXT)')
@@ -3765,6 +3799,15 @@ class AnalysisSession(object):
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (item.row_type, item.key, item.value, item.interpretation, item.profile, item.source_path,
                          item.offset, item.seq, state_to_int(item.state), item.state, item.file_type))
+
+            # The profile-relative source_item the XLSX sheets show and JSONL carries,
+            # derived by the same function rather than by each INSERT, so the three
+            # outputs cannot drift apart. source_path keeps the absolute path.
+            output_db.create_function('profile_relative_path', 2, profile_relative_path,
+                                      deterministic=True)
+            for source_item_table in ('storage', 'service_workers', 'extension_data', 'sync_data'):
+                c.execute(f'UPDATE {source_item_table} '
+                          f'SET source_item = profile_relative_path(source_path, profile)')
 
             if self.__dict__.get('installed_extensions'):
                 for extension in self.installed_extensions['data']:
