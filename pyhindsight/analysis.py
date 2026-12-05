@@ -1434,6 +1434,11 @@ class AnalysisSession(object):
         # do, so it belongs in a default-level log.
         log.info("Options: " + str(loggable_options))
 
+        # A separate cache directory (-c) is spelled the way profile paths are (see
+        # find_browser_profiles); otherwise records from it carry the path as typed,
+        # with / and \ mixed once os.path.join extends it.
+        self.cache_path = normalize_profile_path(self.cache_path)
+
         # Normalize the optional -b/--browser_type override. When set, it forces a
         # single family for every discovered profile (case-insensitive); when unset,
         # each profile's family is auto-detected by find_browser_profiles().
