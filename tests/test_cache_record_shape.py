@@ -3,6 +3,8 @@ import datetime
 import hashlib
 import json
 import os
+import shutil
+import sqlite3
 import tempfile
 import types
 import unittest
@@ -194,6 +196,91 @@ class TestFirefoxCache2Record(unittest.TestCase):
         _, _, pairs = Firefox._split_response_head('HTTP/1.1 204 No Content\r\n')
         self.assertEqual([], pairs)
         self.assertEqual('{}', utils.format_http_headers(pairs))
+
+
+class _ResponseHeadersFailAfterOneRow:
+    """Wraps a connection so reading response_headers fails after its first row, as
+    a damaged page later in the table does."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def cursor(self):
+        conn = self._conn
+
+        class Cursor:
+            def __init__(self):
+                self._cursor = conn.cursor()
+                self._fail = False
+
+            def execute(self, sql, *args):
+                self._fail = 'response_headers' in sql
+                self._cursor.execute(sql, *args)
+                return self
+
+            def __iter__(self):
+                for index, row in enumerate(self._cursor):
+                    if self._fail and index == 1:
+                        raise sqlite3.DatabaseError('database disk image is malformed')
+                    yield row
+
+        return Cursor()
+
+    def close(self):
+        self._conn.close()
+
+
+class TestFirefoxCacheApiHeaders(unittest.TestCase):
+    """Entry 1 has two header rows, entry 2 none."""
+
+    def cache_api_items(self, damaged):
+        temp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, temp, ignore_errors=True)
+        cache_dir = os.path.join(temp, 'storage', 'default', 'https+++example.com', 'cache')
+        os.makedirs(cache_dir)
+        db = sqlite3.connect(os.path.join(cache_dir, 'caches.sqlite'))
+        db.executescript(
+            'CREATE TABLE storage(cache_id INT, key BLOB);'
+            'CREATE TABLE entries(id INT, cache_id INT, request_method TEXT, '
+            'request_url_no_query TEXT, request_url_query TEXT, request_referrer TEXT, '
+            'response_status INT, response_status_text TEXT, response_body_id TEXT, '
+            'response_body_disk_size INT);'
+            'CREATE TABLE response_headers(entry_id INT, name TEXT, value TEXT);')
+        db.execute("INSERT INTO storage VALUES (1, ?)", ('static'.encode('utf-16-le'),))
+        db.execute("INSERT INTO entries VALUES (1, 1, 'GET', 'https://example.com/a', '', '', "
+                   "200, 'OK', NULL, 0)")
+        db.execute("INSERT INTO entries VALUES (2, 1, 'GET', 'https://example.com/b', '', '', "
+                   "200, 'OK', NULL, 0)")
+        db.execute("INSERT INTO response_headers VALUES (1, 'etag', '\"v1\"')")
+        db.execute("INSERT INTO response_headers VALUES (1, 'content-type', 'text/css')")
+        db.commit()
+        db.close()
+
+        browser = Firefox(temp, no_copy=True, temp_dir=None, timezone=UTC)
+        browser.parsed_artifacts = []
+        real_open = utils.open_sqlite_db
+
+        def open_db(*args):
+            conn = real_open(*args)
+            return _ResponseHeadersFailAfterOneRow(conn) if damaged and conn else conn
+
+        with mock.patch.object(utils, 'open_sqlite_db', side_effect=open_db):
+            browser.get_cache_storage(temp)
+        return {item.url: item for item in browser.parsed_artifacts}
+
+    def test_a_fully_read_table_tells_none_from_some(self):
+        items = self.cache_api_items(damaged=False)
+        self.assertEqual({'etag': ['"v1"'], 'content-type': ['text/css']},
+                         json.loads(items['https://example.com/a'].http_headers_str))
+        self.assertEqual('{}', items['https://example.com/b'].http_headers_str)
+
+    def test_rows_read_before_a_failure_are_kept(self):
+        items = self.cache_api_items(damaged=True)
+        a = items['https://example.com/a']
+        self.assertEqual({'etag': ['"v1"']}, json.loads(a.http_headers_str))
+        self.assertEqual('"v1"', a.etag)
+        # The table was not read in full, so entry 2's headers are unread, not absent.
+        self.assertEqual('', items['https://example.com/b'].http_headers_str)
 
 
 if __name__ == '__main__':

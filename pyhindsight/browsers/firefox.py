@@ -2848,6 +2848,7 @@ class Firefox(WebBrowser):
                 headers_by_entry = {}
                 # Whether the whole table was read: only then does an entry with no
                 # rows in it have no headers, rather than headers that were not read.
+                # Rows read before a failure are used either way.
                 headers_read = False
                 try:
                     cursor.execute(
@@ -2909,7 +2910,12 @@ class Firefox(WebBrowser):
                             except ValueError:
                                 pass
 
-                    header_pairs = headers_by_entry.get(eid, []) if headers_read else None
+                    # Rows read before a failure are kept. headers_read only decides
+                    # what an entry with no rows has: none ([]) when the whole table
+                    # was read, unread (None) when it was not.
+                    header_pairs = headers_by_entry.get(eid)
+                    if header_pairs is None and headers_read:
+                        header_pairs = []
                     headers = dict(header_pairs or [])
                     content_type = headers.get('content-type', '')
                     etag = headers.get('etag', '') or ''
