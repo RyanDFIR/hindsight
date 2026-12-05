@@ -15,6 +15,9 @@ cd hindsight
 pip install -r requirements.txt --group test
 ```
 
+`--group` needs pip 25.1 or newer. If pip does not recognize the option, run
+`python -m pip install --upgrade pip` first.
+
 ## The two test suites
 
 **Unit tests** are fast, self-contained and need no setup. No network, no platform
@@ -125,6 +128,73 @@ is the bug.
 If you would rather not download several gigabytes, that is fine. Say in the pull request
 that you did not run the corpus tests, and a maintainer will regenerate any baseline your
 change moves.
+
+## Changing ccl_chromium_reader
+
+Hindsight reads caches, LevelDB, IndexedDB, Local and Session Storage, sessions and
+notifications with [ccl_chromium_reader](https://github.com/cclgroupltd/ccl_chromium_reader),
+which is bundled in `pyhindsight/lib/ccl_chromium_reader/` along with its Snappy
+decompressor, `ccl_simplesnappy`. Do not edit the bundled copy. A fix to it goes through
+Hindsight's fork, <https://github.com/hindsight-foundry/ccl_chromium_reader>:
+
+1. Make the fix on its own branch of the fork, starting from upstream's `master`, and open
+   a pull request upstream with it.
+2. Merge that branch into the fork's `hindsight` branch, which is upstream plus the fixes
+   still waiting there.
+3. Bundle the new `hindsight` commit:
+
+```
+python tools/vendor_ccl.py <commit>
+```
+
+To take new upstream work, merge upstream's `master` into `hindsight` and bundle that
+commit the same way. `VENDORED.md` in the bundled directory records the commit it came
+from, and `python tools/vendor_ccl.py --check` fails if the bundled files differ from it.
+The commit is also in `pyhindsight/lib/ccl_vendored.py`, which Hindsight reads to log it
+beside each ccl module version, since those versions do not change when a fork fix is
+bundled.
+
+## Refreshing the Chrome schema versions
+
+Hindsight works out which Chrome version last opened a profile from the schema version
+each database records in its `meta` table. The table that maps those numbers to Chrome
+versions, `pyhindsight/browsers/chromium_schema_versions.py`, is generated from the
+Chromium source at each release tag. Chrome ships a new version every two weeks, so a
+scheduled workflow (`refresh-schema-versions.yml`) refreshes it every Wednesday and keeps
+a pull request open with the changes. To refresh it by hand:
+
+```
+python tools/update_chromium_schema_versions.py
+```
+
+It reads only releases that are new since the last run, which takes a few seconds, and
+prints what changed. It needs git and network access. If Chromium has moved one of the
+source files it reads, the script names the database and exits with an error; find the
+file's new path and add it to `DATABASES` at the top of the script.
+
+## Adding a value Chrome has started writing
+
+`pyhindsight/chrome_enums.py` holds what the numbers in Chrome's integer columns mean:
+page transitions, visit sources, and the state, danger type and interrupt reason of a
+download. Chrome adds to these every few releases, and a number that isn't in the table
+comes out of a report as an error string.
+
+A weekly workflow (`check-chrome-enums.yml`) compares the tables against the Chromium
+source and keeps one issue up to date with anything missing. To run the same check:
+
+```
+python tools/check_chrome_enum_coverage.py
+```
+
+It reads <https://hindsig.ht/resources/chrome-enums.json>, which is read from the Chromium
+source at every Chrome release, and prints what Chrome has that Hindsight doesn't. The
+same values are on <https://hindsig.ht/resources/chrome-values/> if you would rather read
+them. Adding one means choosing what to call it, so nothing is generated: put the number
+and a short label in the right table, with Chromium's own comment beside it as the others
+have.
+
+Values Chrome no longer defines are listed too, and are worth keeping. Hindsight reads old
+profiles, so a number that was written in Chrome 40 still needs a meaning.
 
 ## Opening a pull request
 

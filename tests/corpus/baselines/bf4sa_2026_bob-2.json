@@ -3,13 +3,13 @@
     "chrome:autofill:entry": 22,
     "chrome:bookmark:entry": 2,
     "chrome:cache:entry": 17764,
-    "chrome:cookie:entry": 5570,
+    "chrome:cookie:entry": 5725,
     "chrome:extension:installed": 16,
     "chrome:extension_storage:entry": 19522,
     "chrome:file_system:entry": 3,
     "chrome:history:file_downloaded": 31,
     "chrome:history:page_visited": 545,
-    "chrome:indexeddb:entry": 9116,
+    "chrome:indexeddb:entry": 9228,
     "chrome:local_storage:entry": 10495,
     "chrome:login_item:entry": 13,
     "chrome:preferences:entry": 160,
@@ -23,13 +23,14 @@
     "chrome:session:navigation": 562,
     "chrome:session:tab_closed": 1,
     "chrome:session:tab_last_active": 32,
+    "chrome:session:window": 4,
     "chrome:session_storage:entry": 1267,
-    "chrome:site_setting:entry": 1022,
+    "chrome:site_setting:entry": 1083,
     "chrome:sync_data:entry": 8354
   },
   "generated_by": {
-    "generated_utc": "2026-09-06T00:32:38Z",
-    "hindsight_version": "2026.06"
+    "generated_utc": "2026-11-19T04:45:25Z",
+    "hindsight_version": "2026.11"
   },
   "profiles": {
     "Default": {
@@ -46,6 +47,18 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Browsing Topics": {
+          "count": 41,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Browsing Topics Epochs": {
+          "count": 15,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Cache": {
           "count": 11168,
           "status": null,
@@ -53,7 +66,7 @@
           "unparsed_sources": 0
         },
         "Cookies": {
-          "count": 5333,
+          "count": 5482,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -143,10 +156,10 @@
           "unparsed_sources": 0
         },
         "IndexedDB": {
-          "count": 7953,
+          "count": 8065,
           "status": "partial",
-          "unparsed_records": 0,
-          "unparsed_sources": 4
+          "unparsed_records": 114,
+          "unparsed_sources": 0
         },
         "Local Extension Settings": {
           "count": 1,
@@ -255,6 +268,18 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Browsing Topics": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Browsing Topics Epochs": {
+          "count": 5,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Cache": {
           "count": 3891,
           "status": null,
@@ -262,7 +287,7 @@
           "unparsed_sources": 0
         },
         "Cookies": {
-          "count": 237,
+          "count": 243,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -422,5 +447,5 @@
     }
   },
   "root": "bf4sa_2026_bob-2",
-  "total_records": 79893
+  "total_records": 80225
 }

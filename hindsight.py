@@ -21,7 +21,9 @@ import pyhindsight
 import pyhindsight.plugins
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.artifact_filter import ArtifactFilter, UnknownArtifactError, format_catalog
-from pyhindsight.utils import get_rich_banner, make_stdout_resilient
+from pyhindsight.logging_setup import DEFAULT_LOG_LEVEL, LOG_LEVELS, configure_logging
+from pyhindsight.utils import (default_work_dir, get_rich_banner, make_stdout_resilient,
+                               normalize_profile_path, parse_timezone)
 
 import rich.align
 import rich.console
@@ -30,14 +32,19 @@ import rich.spinner
 import rich.table
 import rich.text
 
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+def timezone_argument(value):
+    """argparse type for -t: refuse a timezone that can't be understood.
 
-def get_base_dir():
-    """Get base directory for resolving relative paths (exe dir for frozen apps)."""
-    if getattr(sys, 'frozen', False):
-        return os.path.dirname(sys.executable)
-    return os.path.dirname(os.path.realpath(__file__))
+    Falling back to UTC instead would put every timestamp in the report at the wrong
+    hour, with only a line in the console to say so.
+    """
+    timezone = parse_timezone(value)
+    if timezone is None:
+        raise argparse.ArgumentTypeError(
+            f'can\'t understand timezone "{value}"; use an IANA name such as "Asia/Kolkata" '
+            f'or an offset from UTC such as "UTC+05:30"')
+    return timezone
 
 
 def parse_arguments(analysis_session):
@@ -84,8 +91,17 @@ The Chrome Profile folder default locations are:
     parser.add_argument('-f', '--format', choices=analysis_session.available_output_formats,
                         default=analysis_session.available_output_formats[-1], help='Output format')
     parser.add_argument('-l', '--log', help='Location Hindsight should log to (will append if exists)',
-                        default=os.path.join(get_base_dir(), 'hindsight.log'))
-    parser.add_argument('-t', '--timezone', help='Display timezone for the timestamps in XLSX output', default='UTC')
+                        default=os.path.join(default_work_dir(), 'hindsight.log'))
+    parser.add_argument('--log-level', '--log_level', choices=list(LOG_LEVELS), default=DEFAULT_LOG_LEVEL,
+                        help='How much detail to write to the log. "info" (the default) keeps the '
+                             "run's options and input listing, the per-artifact counts, the skip and "
+                             'failure lines and the "Not Parsed items" summary; "debug" adds the '
+                             'per-record detail those totals are made of and the per-directory file '
+                             "listings. Only Hindsight's own loggers are set; dependencies stay at "
+                             "warning either way.")
+    parser.add_argument('-t', '--timezone', default='UTC', type=timezone_argument,
+                        help='Display timezone for the timestamps in the output (all formats): an IANA name such as '
+                             '"Asia/Kolkata" or "America/New_York", or an offset from UTC such as "UTC+05:30"')
     parser.add_argument('-d', '--decrypt', choices=['mac', 'linux'], default=None,
                         help='Try to decrypt Chrome data from a Linux or Mac system; support for both is currently '
                              'buggy and enabling this may cause problems. Only use "--decrypt linux" on data from a '
@@ -106,7 +122,7 @@ The Chrome Profile folder default locations are:
                         help='Print the artifact names accepted by --only and --skip, then exit.')
     parser.add_argument('--nocopy', '--no_copy', help='Don\'t copy files before opening them; this might run faster, '
                                                       'but some locked files may be inaccessible', action='store_true')
-    parser.add_argument('--temp_dir', default=os.path.join(get_base_dir(), 'hindsight-temp'),
+    parser.add_argument('--temp_dir', default=os.path.join(default_work_dir(), 'hindsight-temp'),
                         help='If files are copied before being opened, use this directory as the copy destination')
 
     # --list-artifacts is informational and shouldn't require -i, so handle it before
@@ -125,19 +141,20 @@ The Chrome Profile folder default locations are:
     except UnknownArtifactError as e:
         parser.error(str(e))
 
-    # Convert any relative paths to absolute using base directory
-    base_dir = get_base_dir()
-    if not os.path.isabs(args.log):
-        args.log = os.path.join(base_dir, args.log)
-    if not os.path.isabs(args.temp_dir):
-        args.temp_dir = os.path.join(base_dir, args.temp_dir)
+    # main() searches the input for profiles before the run starts, to show the count,
+    # and a path that is missing, is a file, or can't be read raised from os.listdir()
+    # as a bare traceback. run() reports the same failure cleanly, but too late.
+    try:
+        os.listdir(args.input)
+    except OSError as e:
+        parser.error(f'cannot read the input directory "{args.input}": {e.strerror or e}')
 
-    if args.timezone:
-        try:
-            args.timezone = ZoneInfo(args.timezone)
-        except ZoneInfoNotFoundError:
-            print("Couldn't understand timezone; using UTC.")
-            args.timezone = datetime.timezone.utc
+    # A relative path the user typed is relative to where they ran the command, the same
+    # as -i and -o. The defaults above are already absolute. These used to be joined to
+    # the directory of the exe or script, so `-l case/run.log` looked for a `case`
+    # folder beside the program and failed when there was none.
+    args.log = os.path.abspath(args.log)
+    args.temp_dir = os.path.abspath(args.temp_dir)
 
     # Disable decryption on Linux unless explicitly enabled and supported
     if args.decrypt == 'linux' and analysis_session.available_decrypts['linux'] == 1:
@@ -227,12 +244,9 @@ def main():
     analysis_session.temp_dir = args.temp_dir
     analysis_session.log_path = args.log
 
-    # Set up logging. encoding is explicit because the default is the platform's, cp1252
-    # on Windows, which silently mangles anything outside it. logging swallows handler
-    # errors, so this never raised; it just lost characters from the record of the run.
-    logging.basicConfig(filename=analysis_session.log_path, level=logging.DEBUG,
-                        format='%(asctime)s.%(msecs).03d | %(levelname).01s | %(message)s',
-                        datefmt='%Y-%m-%d %H:%M:%S', encoding='utf-8')
+    # Set up logging. See pyhindsight.logging_setup for why the root logger is left
+    # at WARNING and only Hindsight's own loggers carry the requested level.
+    configure_logging(analysis_session.log_path, args.log_level, extra_loggers=(__name__,))
     log = logging.getLogger(__name__)
 
     # Hindsight version info
@@ -257,7 +271,8 @@ def main():
     meta_table.add_column("Item", style="bold", justify="right", no_wrap=True)
     meta_table.add_column("Value", overflow="fold")
     meta_table.add_row("Start time", start_time)
-    meta_table.add_row("Input directory", args.input)
+    # Shown as discovery spells it, so it matches the profile paths reported below.
+    meta_table.add_row("Input directory", normalize_profile_path(args.input))
     if analysis_session.used_input_path_as_profile:
         # The search found nothing and fell back to the input path itself. Saying
         # "1" here reads as a success right next to the warning that says otherwise.
@@ -352,69 +367,37 @@ def main():
                 update_plugin_table(live)
                 log.info(f' - Failed; {e}')
 
-    # Then look for any custom user-provided plugins in a 'plugins' directory
+    # Then run any custom user-provided plugins. pyhindsight.plugins.custom_plugin_dirs()
+    # says where they are looked for.
     log.info(" Custom Plugins:")
 
-    # Useful when Hindsight is run from a different directory than where the file is located
-    real_path = os.path.dirname(os.path.realpath(sys.argv[0]))
-    if real_path not in sys.path:
-        sys.path.insert(0, real_path)
+    for plugin, plugin_dir in pyhindsight.plugins.find_custom_plugins():
+        # The full path, so the log shows which file ran.
+        log.info(f" - Loading custom plugin '{plugin}' from {os.path.join(plugin_dir, plugin + '.py')}")
+        try:
+            module = pyhindsight.plugins.load_custom_plugin(plugin, plugin_dir)
+        except ImportError as e:
+            log.error(f' - Error: {e}')
+            plugin_rows.append((format_plugin_name(plugin, "unknown"), rich.text.Text("- import failed -", style="red")))
+            update_plugin_table(None)
+            continue
+        except Exception as e:
+            log.error(f' - Exception in {plugin} plugin: {e}')
+            continue
 
-    # Loop through all paths, to pick up all potential locations for custom plugins
-    for potential_path in sys.path:
-        # If a subdirectory exists called 'plugins' or 'pyhindsight/plugins' at the current path, continue on
-        for potential_plugin_path in [os.path.join(potential_path, 'plugins'),
-                                      os.path.join(potential_path, 'pyhindsight', 'plugins')]:
-            if os.path.isdir(potential_plugin_path):
-                log.info(f" Found custom plugin directory {potential_plugin_path}:")
-                try:
-                    # Insert the current plugin location to the system path, so we can import plugin modules by name
-                    sys.path.insert(0, potential_plugin_path)
-
-                    # Get list of available plugins and run them
-                    plugin_listing = os.listdir(potential_plugin_path)
-
-                    log.debug(" - Contents of plugin folder: " + str(plugin_listing))
-                    for plugin in plugin_listing:
-                        if plugin[-3:] == ".py" and plugin[0] != '_':
-                            plugin = plugin.replace(".py", "")
-
-                            # Check to see if we've already run this plugin (likely from a different path)
-                            if plugin in completed_plugins:
-                                log.debug(f" - Skipping '{plugin}'; a plugin with that name has run already")
-                                continue
-
-                            log.debug(f" - Loading '{plugin}'")
-                            try:
-                                module = __import__(plugin)
-                            except ImportError as e:
-                                log.error(f' - Error: {e}')
-                                plugin_rows.append((format_plugin_name(plugin, "unknown"), rich.text.Text("- import failed -", style="red")))
-                                update_plugin_table(None)
-                                continue
-                            except Exception as e:
-                                log.error(f' - Exception in {plugin} plugin: {e}')
-                                continue
-
-                            try:
-                                log.info(f" - Running '{module.friendlyName}' plugin")
-                                plugin_rows.append((format_plugin_name(module.friendlyName, module.version), running_status()))
-                                update_plugin_table(None)
-                                parsed_items = module.plugin(analysis_session)
-                                plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), format_plugin_result(parsed_items))
-                                update_plugin_table(None)
-                                log.info(f' - Completed; {parsed_items}')
-                                completed_plugins.append(plugin)
-                            except Exception as e:
-                                plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), rich.text.Text("- failed -", style="red"))
-                                update_plugin_table(None)
-                                log.info(f' - Failed; {e}')
-                except Exception as e:
-                    log.debug(f' - Error loading plugins ({e})')
-                    console.print('  - Error loading plugins')
-                finally:
-                    # Remove the current plugin location from the system path, so we don't loop over it again
-                    sys.path.remove(potential_plugin_path)
+        try:
+            log.info(f" - Running '{module.friendlyName}' plugin")
+            plugin_rows.append((format_plugin_name(module.friendlyName, module.version), running_status()))
+            update_plugin_table(None)
+            parsed_items = module.plugin(analysis_session)
+            plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), format_plugin_result(parsed_items))
+            update_plugin_table(None)
+            log.info(f' - Completed; {parsed_items}')
+            completed_plugins.append(plugin)
+        except Exception as e:
+            plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), rich.text.Text("- failed -", style="red"))
+            update_plugin_table(None)
+            log.info(f' - Failed; {e}')
 
     # Check if output directory exists; attempt to create if it doesn't
     if os.path.dirname(analysis_session.output_name) != "" \

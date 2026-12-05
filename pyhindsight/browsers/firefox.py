@@ -168,11 +168,9 @@ class Firefox(WebBrowser):
         WebBrowser.__init__(
             self, profile_path, browser_name=browser_name, cache_path=cache_path, version=version,
             timezone=timezone, no_copy=no_copy, temp_dir=temp_dir, artifact_filter=artifact_filter)
-        self.profile_path = profile_path
         # Honor a variant passed by the caller (e.g. "Tor"); Tor Browser is
         # Firefox-based and currently shares this parser, differing only in variant.
         self.browser_name = browser_name or "Firefox"
-        self.cache_path = cache_path
         self.timezone = timezone
         self.no_copy = no_copy
         self.temp_dir = temp_dir
@@ -290,7 +288,7 @@ class Firefox(WebBrowser):
                 log.error(' - Could not query history with any known schema')
                 return None
 
-            source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+            source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             for row in cursor:
                 visit_time = utils.to_datetime(row.get('visit_date'), self.timezone)
                 last_visit_time = utils.to_datetime(row.get('last_visit_date'), self.timezone) \
@@ -343,7 +341,7 @@ class Firefox(WebBrowser):
             rows = cursor.fetchall()
             folder_titles = {r['id']: (r['title'] or '') for r in rows if r['type'] == BOOKMARK_TYPE_FOLDER}
 
-            source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+            source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             for row in rows:
                 bm_type = row.get('type')
                 parent_folder = folder_titles.get(row.get('parent'), '')
@@ -402,7 +400,7 @@ class Firefox(WebBrowser):
                 log.error(f' - Could not query cookies: {e}')
                 return None
 
-            source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+            source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             zero_ts = datetime.datetime.fromtimestamp(0, datetime.timezone.utc)
             for row in cursor:
                 creation = utils.to_datetime(row.get('creationTime'), self.timezone)
@@ -478,7 +476,7 @@ class Firefox(WebBrowser):
                 log.error(f' - Could not query downloads: {e}')
                 return None
 
-            source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+            source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             for row in cursor:
                 start = utils.to_datetime(row.get('start_time'), self.timezone)
                 end = utils.to_datetime(row.get('end_time'), self.timezone) if row.get('end_time') else start
@@ -549,7 +547,7 @@ class Firefox(WebBrowser):
                 log.error(f' - Could not query form history: {e}')
                 return None
 
-            source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+            source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             for row in cursor:
                 # 'it'/'ts' are internal timestamp-ish fields excluded by the autopsy parser.
                 field = (row.get('fieldname') or '').strip()
@@ -621,11 +619,12 @@ class Firefox(WebBrowser):
                 log.error(f' - Could not query permissions: {e}')
                 return None
 
-            source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+            source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             for row in cursor:
-                # ms -> PRTime us so to_datetime hits its 16-digit branch.
+                # ms -> PRTime us so to_datetime hits its 16-digit branch, then marked
+                # as ms so the output doesn't claim microseconds.
                 mod_ms = row.get('modificationTime') or 0
-                mod_time = utils.to_datetime(mod_ms * 1000, self.timezone) if mod_ms else \
+                mod_time = utils.with_precision(utils.to_datetime(mod_ms * 1000, self.timezone), 'ms') if mod_ms else \
                     datetime.datetime.fromtimestamp(0, datetime.timezone.utc)
 
                 perm_value = row.get('permission')
@@ -635,7 +634,7 @@ class Firefox(WebBrowser):
 
                 exp_ms = row.get('expireTime') or 0
                 if expire_type == 2 and exp_ms:
-                    expires = utils.to_datetime(exp_ms * 1000, self.timezone)
+                    expires = utils.with_precision(utils.to_datetime(exp_ms * 1000, self.timezone), 'ms')
                     interpretation = f'{expire_label}: {expires.isoformat()}'
                 else:
                     interpretation = expire_label
@@ -683,7 +682,7 @@ class Firefox(WebBrowser):
             log.error(f' - Could not read {full_path}: {e}')
             return None
 
-        source_item = os.path.relpath(full_path, self.profile_path)
+        source_item = utils.relpath(full_path, self.profile_path)
         n_records = len(blob) // self._HSTS_RECORD_SIZE
         for i in range(n_records):
             rec = blob[i * self._HSTS_RECORD_SIZE:(i + 1) * self._HSTS_RECORD_SIZE]
@@ -714,8 +713,9 @@ class Firefox(WebBrowser):
                 continue
 
             try:
-                expiry_dt = datetime.datetime.fromtimestamp(expiry_ms / 1000.0,
-                                                             datetime.timezone.utc)
+                expiry_dt = utils.with_precision(
+                    datetime.datetime.fromtimestamp(expiry_ms / 1000.0, datetime.timezone.utc),
+                    'ms')
                 if self.timezone:
                     expiry_dt = expiry_dt.astimezone(self.timezone)
                 expiry_str = expiry_dt.isoformat()
@@ -847,7 +847,8 @@ class Firefox(WebBrowser):
                 {'display_name': 'Description', 'data_name': 'description', 'display_width': 60},
             ],
         }
-        self.preferences.append({'data': results, 'presentation': presentation})
+        # 'browser' is the engine family, which the JSONL preference records are named by.
+        self.preferences.append({'data': results, 'presentation': presentation, 'browser': 'Firefox'})
         log.info(f' - Parsed {pref_count} preferences')
         return pref_count
 
@@ -868,7 +869,7 @@ class Firefox(WebBrowser):
             log.error(f' - Could not read {full_path}: {e}')
             return None
 
-        source_item = os.path.relpath(full_path, self.profile_path)
+        source_item = utils.relpath(full_path, self.profile_path)
         zero_ts = datetime.datetime.fromtimestamp(0, datetime.timezone.utc)
 
         for login in data.get('logins', []):
@@ -888,7 +889,7 @@ class Firefox(WebBrowser):
             def _to_dt(ms):
                 if not ms:
                     return zero_ts
-                return utils.to_datetime(ms * 1000, self.timezone)
+                return utils.with_precision(utils.to_datetime(ms * 1000, self.timezone), 'ms')
 
             interp_parts = [
                 f'GUID: {guid}',
@@ -1008,11 +1009,18 @@ class Firefox(WebBrowser):
 
     # 8-byte magic for Mozilla's mozLz40 wrapper: magic + uint32 LE decompressed size + LZ4 block.
     _MOZLZ4_MAGIC = b'mozLz40\x00'
+    # The declared size is a uint32 the file supplies, so up to 4 GiB. Session and
+    # bookmark files are JSON and far smaller than this.
+    _MOZLZ4_MAX_SIZE = 256 * 1024 * 1024
 
     @staticmethod
     def _lz4_block_decompress(src, dest_size):
         # LZ4 block format: token byte (hi=literal_len, lo=match_len), optional 0xff
         # overflow chains for both lengths, literal bytes, 2-byte LE match offset.
+        #
+        # dest_size is the decoded size the file declares, and the output is never
+        # allowed past it. A match can stand for 255 bytes of output per byte of input,
+        # so without that check a file's content decides how much memory this takes.
         out = bytearray()
         i = 0
         n = len(src)
@@ -1027,6 +1035,8 @@ class Firefox(WebBrowser):
                     literal_len += b
                     if b != 0xFF:
                         break
+            if len(out) + literal_len > dest_size:
+                raise ValueError('lz4: block decodes to more than its declared size')
             out.extend(src[i:i + literal_len])
             i += literal_len
             if i >= n:
@@ -1045,6 +1055,8 @@ class Firefox(WebBrowser):
                     match_len += b
                     if b != 0xFF:
                         break
+            if len(out) + match_len > dest_size:
+                raise ValueError('lz4: block decodes to more than its declared size')
             # Byte-by-byte copy so overlapping windows (RLE-style runs) work.
             for _ in range(match_len):
                 out.append(out[-offset])
@@ -1064,6 +1076,10 @@ class Firefox(WebBrowser):
                 if len(size_bytes) != 4:
                     return None
                 dest_size = struct.unpack('<I', size_bytes)[0]
+                if dest_size > cls._MOZLZ4_MAX_SIZE:
+                    log.warning(f' - {path}: not decompressed, it declares a decoded size of '
+                                f'{dest_size} bytes and the most accepted is {cls._MOZLZ4_MAX_SIZE}')
+                    return None
                 payload = fh.read()
         except OSError as e:
             log.warning(f' - Could not read {path}: {e}')
@@ -1145,7 +1161,21 @@ class Firefox(WebBrowser):
                 'updateDate': update_ms,
             }
 
-            results.append(Firefox.BrowserExtension(
+            if user_disabled:
+                state = 'Disabled by user'
+            elif app_disabled:
+                state = 'Disabled by Firefox'
+            elif active:
+                state = 'Enabled'
+            elif active is False:
+                state = 'Not active'
+            else:
+                state = None
+
+            # Also set the fields Chrome fills from Secure Preferences, so the
+            # Extensions worksheet shows them for both browsers. ms -> PRTime us so
+            # to_datetime hits its 16-digit branch, then marked as ms.
+            ext = Firefox.BrowserExtension(
                 profile=self.profile_path,
                 ext_id=ext_id,
                 name=name,
@@ -1153,22 +1183,16 @@ class Firefox(WebBrowser):
                 version=version,
                 permissions=permissions_str,
                 manifest=json.dumps(manifest_summary),
-            ))
+                install_time=utils.with_precision(utils.to_datetime(install_ms * 1000, self.timezone), 'ms') if install_ms else None,
+                update_time=utils.with_precision(utils.to_datetime(update_ms * 1000, self.timezone), 'ms') if update_ms else None,
+                location=location or None,
+                state=state,
+            )
+            ext.signed_state = signed_state if signed_state_raw is not None else None
+            results.append(ext)
 
-
-        presentation = {
-            'title': 'Installed Extensions',
-            'columns': [
-                {'display_name': 'Extension Name', 'data_name': 'name', 'display_width': 26},
-                {'display_name': 'Description', 'data_name': 'description', 'display_width': 60},
-                {'display_name': 'Version', 'data_name': 'version', 'display_width': 10},
-                {'display_name': 'App ID', 'data_name': 'ext_id', 'display_width': 40},
-                {'display_name': 'Profile Folder', 'data_name': 'profile', 'display_width': 30},
-                {'display_name': 'Permissions', 'data_name': 'permissions', 'display_width': 45},
-                {'display_name': 'Manifest', 'data_name': 'manifest', 'display_width': 80},
-            ],
-        }
-        self.installed_extensions = {'data': results, 'presentation': presentation}
+        # No 'presentation': the Extensions worksheet renders both browsers' extensions.
+        self.installed_extensions = {'data': results}
         return len(results)
 
     # Firefox 'sizemode' -> the Chrome-style window state labels the Sessions sheet uses.
@@ -1260,7 +1284,7 @@ class Firefox(WebBrowser):
                     profile=self.profile_path,
                     url=url,
                     title=title,
-                    timestamp=utils.to_datetime(tab_last_accessed_ms * 1000, self.timezone),
+                    timestamp=utils.with_precision(utils.to_datetime(tab_last_accessed_ms * 1000, self.timezone), 'ms'),
                     session_id=tab_id,
                     nav_index=nav_idx,
                     referrer_url=referrer,
@@ -1273,6 +1297,7 @@ class Firefox(WebBrowser):
                 item.value = ''
                 item.source_item = source_item
                 item.transition_type = 'selected'
+                item.window_id = window_id
                 results.append(item)
 
             if nav_stack and not skip_structure:
@@ -1304,6 +1329,8 @@ class Firefox(WebBrowser):
                     'show_state': self.SESSIONSTORE_SIZEMODES.get(
                         window.get('sizemode'), window.get('sizemode') or '?'),
                     'bounds': bounds,
+                    'rect': ({'x': window.get('screenX', 0), 'y': window.get('screenY', 0),
+                              'width': width, 'height': height} if width and height else None),
                     'selected_tab_index': (window.get('selected') or 0) - 1,
                     'sources': [source_label],
                 }
@@ -1340,7 +1367,7 @@ class Firefox(WebBrowser):
                         profile=self.profile_path,
                         url=url,
                         title=entry.get('title') or '',
-                        timestamp=utils.to_datetime(ts_ms * 1000, self.timezone),
+                        timestamp=utils.with_precision(utils.to_datetime(ts_ms * 1000, self.timezone), 'ms'),
                         session_id=f'{window_id}.closed{c_idx}',
                         nav_index=nav_idx,
                         referrer_url=entry.get('referrer') or '',
@@ -1351,6 +1378,7 @@ class Firefox(WebBrowser):
                     item.value = ''
                     item.source_item = source_item
                     item.transition_type = 'closed'
+                    item.window_id = window_id
                     results.append(item)
 
         for cw_idx, cwin in enumerate(doc.get('_closedWindows', []) or []):
@@ -1367,7 +1395,7 @@ class Firefox(WebBrowser):
                         profile=self.profile_path,
                         url=url,
                         title=entry.get('title') or '',
-                        timestamp=utils.to_datetime(ts_ms * 1000, self.timezone),
+                        timestamp=utils.with_precision(utils.to_datetime(ts_ms * 1000, self.timezone), 'ms'),
                         # No snapshot label: the same closed window recurs across
                         # snapshots, and identical rows are collapsed below.
                         session_id=f'closedwin{cw_idx}.t{t_idx}',
@@ -1380,6 +1408,7 @@ class Firefox(WebBrowser):
                     item.value = ''
                     item.source_item = source_item
                     item.transition_type = 'closed'
+                    item.window_id = f'closedwin{cw_idx}'
                     results.append(item)
 
     def get_sessionstore(self, path):
@@ -1413,6 +1442,7 @@ class Firefox(WebBrowser):
         # Snapshots overlap heavily, so every window is merged into one structure keyed
         # by content; seen_windows maps a layout signature to the window that owns it.
         structure = {
+            'browser': 'Firefox',
             'windows': {}, 'tabs': {}, 'tab_groups': {},
             'active_window': None, 'tab_current_urls': {}, 'tab_nav_stacks': {},
             'entries_seen': 0,
@@ -1428,7 +1458,7 @@ class Firefox(WebBrowser):
             except (json.JSONDecodeError, UnicodeDecodeError) as e:
                 unparsed.source(full_path, f'could not be parsed ({e})')
                 continue
-            source_item = os.path.relpath(full_path, self.profile_path)
+            source_item = utils.relpath(full_path, self.profile_path)
             before = structure['entries_seen']
             windows_before = len(seen_windows)
             self._walk_sessionstore(doc, label, source_item, results, structure,
@@ -1531,7 +1561,7 @@ class Firefox(WebBrowser):
             except (json.JSONDecodeError, OSError) as e:
                 unparsed.source(full, f'could not be parsed ({e})')
                 continue
-            source_item = os.path.relpath(full, self.profile_path)
+            source_item = utils.relpath(full, self.profile_path)
             before = len(results)
             for child in doc.get('children', []) or []:
                 _walk(child, '', name, source_item)
@@ -1564,13 +1594,13 @@ class Firefox(WebBrowser):
                 log.error(f' - Could not query favicons: {e}')
                 return None
 
-            source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+            source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             zero_ts = datetime.datetime.fromtimestamp(0, datetime.timezone.utc)
 
             for row in cursor:
                 expire_ms = row.get('expire_ms') or 0
                 if expire_ms:
-                    expire_dt = utils.to_datetime(expire_ms * 1000, self.timezone)
+                    expire_dt = utils.with_precision(utils.to_datetime(expire_ms * 1000, self.timezone), 'ms')
                 else:
                     expire_dt = zero_ts
 
@@ -1642,7 +1672,7 @@ class Firefox(WebBrowser):
                 log.error(f' - Could not query bounce-tracking state: {e}')
                 return None
 
-            source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+            source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             for row in cursor:
                 ts = utils.to_datetime(row.get('timeStamp'), self.timezone)
                 entry_type = row.get('entryType')
@@ -1689,7 +1719,7 @@ class Firefox(WebBrowser):
                 log.error(f' - Could not query content-blocking events: {e}')
                 return None
 
-            source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+            source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             for row in cursor:
                 # `timestamp` is a TEXT date like '2025-09-15'.
                 ts_raw = row.get('timestamp') or ''
@@ -1777,8 +1807,15 @@ class Firefox(WebBrowser):
 
     @staticmethod
     def _split_response_head(response_head):
+        """The status line, the headers as a dict for lookups, and every header as a
+        (name, value) pair in order. The dict keeps one value per name; the pairs keep
+        a header sent more than once, which is what the output writes.
+
+        The pairs are None when there is no response head: the headers were not
+        recovered, which the output must not show as a response that carried none."""
         status_line = None
         headers = {}
+        pairs = [] if response_head else None
         if response_head:
             lines = response_head.replace('\r\n', '\n').split('\n')
             status_line = lines[0].strip() if lines else None
@@ -1788,7 +1825,8 @@ class Firefox(WebBrowser):
                 name, _, value = line.partition(':')
                 if name.strip():
                     headers[name.strip().lower()] = value.strip()
-        return status_line, headers
+                    pairs.append((name.strip().lower(), value.strip()))
+        return status_line, headers, pairs
 
     # Best-effort regex-based recovery for entries whose metadata block has
     # been zeroed or corrupted by forensic acquisition. We try to pull a URL,
@@ -1943,7 +1981,7 @@ class Firefox(WebBrowser):
                 elements = cls._parse_cache2_elements(elements_blob)
                 response_head = (elements.get('response-head')
                                  or elements.get('original-response-headers') or '')
-                status_line, headers = cls._split_response_head(response_head)
+                status_line, headers, header_pairs = cls._split_response_head(response_head)
                 m = _CACHE2_URL_RE.search(key_bytes)
                 url = m.group(1).decode('utf-8', errors='replace') if m else \
                     key_bytes.decode('utf-8', errors='replace')
@@ -1961,6 +1999,7 @@ class Firefox(WebBrowser):
                     'elements': elements,
                     'status_line': status_line,
                     'headers': headers,
+                    'header_pairs': header_pairs,
                     'recovery_state': 'live',
                 }
 
@@ -1974,11 +2013,13 @@ class Firefox(WebBrowser):
             elements = cls._parse_cache2_elements(elements_blob)
             response_head = (elements.get('response-head')
                              or elements.get('original-response-headers') or '')
-            status_line, headers = cls._split_response_head(response_head)
+            status_line, headers, header_pairs = cls._split_response_head(response_head)
             # Augment with regex-mined headers if the elements blob was wrecked.
             if not headers:
                 regex = cls._cache2_regex_recover(buf)
                 headers = regex.get('headers', {})
+                if headers:
+                    header_pairs = list(headers.items())
             m = _CACHE2_URL_RE.search(key_bytes)
             url = m.group(1).decode('utf-8', errors='replace') if m else \
                 key_bytes.decode('utf-8', errors='replace')
@@ -1996,6 +2037,7 @@ class Firefox(WebBrowser):
                 'elements': elements,
                 'status_line': status_line,
                 'headers': headers,
+                'header_pairs': header_pairs,
                 'recovery_state': 'recovered (relocated metadata)',
             }
 
@@ -2035,6 +2077,9 @@ class Firefox(WebBrowser):
             'status_line': (f'HTTP/1.1 {regex["status"]}'
                             if 'status' in regex else None),
             'headers': headers,
+            # The regex keeps the first value of each name it finds. Finding none is
+            # not a response that carried none, so it stays unrecovered (None).
+            'header_pairs': list(headers.items()) if headers else None,
             'recovery_state': rs,
             'partition_host': part_host,
             'timing': timing,
@@ -2069,6 +2114,9 @@ class Firefox(WebBrowser):
         for redirected in redirected_cache_paths(self.profile_path):
             cand = _entries_under(redirected)
             if cand:
+                # Outside both the profile and --cache, so the report needs telling
+                # how to name it (see WebBrowser.restore_display_paths).
+                self.display_path_aliases.append((cand, utils.short_path(cand)))
                 log.info(f' - Auto-detected Firefox cache at {cand}')
                 return cand
 
@@ -2084,7 +2132,7 @@ class Firefox(WebBrowser):
             log.error(f' - Could not read cache directory: {e}')
             return None
 
-        source_item = os.path.relpath(cache_entries_dir, self.profile_path) \
+        source_item = utils.relpath(cache_entries_dir, self.profile_path) \
             if cache_entries_dir.startswith(self.profile_path) else cache_entries_dir
         skipped = 0
         recovery_counts = {}
@@ -2135,16 +2183,17 @@ class Firefox(WebBrowser):
                 # the bare name reads as a hash rather than as the location it is. The
                 # label says which it is, and matches the Cache API rows below.
                 locations=f'entry: {name}',
-                key=parsed['key'],
-                metadata=None,
-                data=None,
+                cache_key=parsed['key'],
             )
             if recovery_state == 'live':
                 item.row_type = 'cache'
             else:
                 item.row_type = f'cache ({recovery_state})'
             item.data_summary = data_summary
-            item.http_headers_str = str(parsed['headers']) if parsed['headers'] else ''
+            item.http_status = parsed.get('status_line') or None
+            # None when the headers were not recovered (''), [] when the response head
+            # was and held none ('{}').
+            item.http_headers_str = utils.format_http_headers(parsed.get('header_pairs'))
             item.etag = parsed['headers'].get('etag', '') or ''
             item.last_modified = parsed['headers'].get('last-modified', '') or ''
             item.source_item = source_item
@@ -2259,7 +2308,9 @@ class Firefox(WebBrowser):
                                   f'data table unreadable ({e})')
                     continue
 
-                source_path = os.path.relpath(ls_db, self.profile_path)
+                # Absolute, like every other record's source_path; the profile-relative form
+                # is each writer's source_item (see analysis.profile_relative_path).
+                source_path = ls_db
                 got_any = False
                 row_iter = enumerate(cursor)
                 while True:
@@ -2418,7 +2469,13 @@ class Firefox(WebBrowser):
                 return self._string(data)
             if tag == sc._SC_DATE_OBJECT:
                 ms = struct.unpack('<d', self._bytes(8))[0]
-                return f'<Date: {ms} ms>'
+                # The same naive UTC datetime Chrome's V8 reader returns, so a Date
+                # renders the same from either browser. An invalid Date (NaN) or one
+                # past Python's years 1 to 9999 has no datetime and keeps its number.
+                try:
+                    return datetime.datetime(1970, 1, 1) + datetime.timedelta(milliseconds=ms)
+                except (OverflowError, ValueError):
+                    return f'<Date: {ms} ms>'
             if tag == sc._SC_ARRAY_OBJECT:
                 arr = []
                 self.objects.append(arr)
@@ -2469,7 +2526,11 @@ class Firefox(WebBrowser):
                         break
                     k = self._value(t2, d2, p2)
                     t3, d3, p3 = self._pair()
-                    m[str(k)] = self._value(t3, d3, p3)
+                    # A Date key stays a datetime, as Chrome's reader keeps it, so it
+                    # renders as a date and can't merge with a string key that reads
+                    # like str() of it.
+                    m[k if isinstance(k, datetime.datetime) else str(k)] = \
+                        self._value(t3, d3, p3)
                 return m
             if tag == sc._SC_SET_OBJECT:
                 s = []
@@ -2623,16 +2684,6 @@ class Firefox(WebBrowser):
         except Exception:
             return raw.hex()
 
-    @staticmethod
-    def _stringify_idb_value(obj, max_len=2000):
-        try:
-            s = json.dumps(obj, default=str, ensure_ascii=False)
-        except (TypeError, ValueError):
-            s = str(obj)
-        if len(s) > max_len:
-            s = s[:max_len] + f' ...[truncated {len(s) - max_len} chars]'
-        return s
-
     def get_indexeddb(self, path):
         storage_root = os.path.join(path, 'storage', 'default')
         log.info(f'IndexedDB from {storage_root}:')
@@ -2692,8 +2743,9 @@ class Firefox(WebBrowser):
                         unparsed.source(db_filename, f'object_data unreadable ({e})')
                         continue
 
-                    source_path = os.path.relpath(
-                        os.path.join(idb_dir, db_filename), self.profile_path)
+                    # Absolute, like every other record's source_path; the profile-relative form
+                    # is each writer's source_item (see analysis.profile_relative_path).
+                    source_path = os.path.join(idb_dir, db_filename)
                     seq = 0
                     got_any = False
                     for row in cursor:
@@ -2804,6 +2856,10 @@ class Firefox(WebBrowser):
                     pass
 
                 headers_by_entry = {}
+                # Whether the whole table was read: only then does an entry with no
+                # rows in it have no headers, rather than headers that were not read.
+                # Rows read before a failure are used either way.
+                headers_read = False
                 try:
                     cursor.execute(
                         'SELECT entry_id, name, value FROM response_headers')
@@ -2811,6 +2867,7 @@ class Firefox(WebBrowser):
                         eid = row.get('entry_id')
                         headers_by_entry.setdefault(eid, []).append(
                             (row.get('name'), row.get('value')))
+                    headers_read = True
                 except Exception:
                     pass
 
@@ -2828,7 +2885,7 @@ class Firefox(WebBrowser):
                                   f'entries unreadable ({e})')
                     continue
 
-                source_item = os.path.relpath(db_file, self.profile_path)
+                source_item = utils.relpath(db_file, self.profile_path)
                 got_any = False
                 file_mtime = None
                 try:
@@ -2856,14 +2913,20 @@ class Firefox(WebBrowser):
                                 cand = os.path.join(
                                     morgue_dir, str(bucket), f'{body_id}.final')
                                 if os.path.isfile(cand):
-                                    body_path = os.path.relpath(
+                                    body_path = utils.relpath(
                                         cand, self.profile_path)
                                 else:
                                     missing_bodies += 1
                             except ValueError:
                                 pass
 
-                    headers = dict(headers_by_entry.get(eid, []))
+                    # Rows read before a failure are kept. headers_read only decides
+                    # what an entry with no rows has: none ([]) when the whole table
+                    # was read, unread (None) when it was not.
+                    header_pairs = headers_by_entry.get(eid)
+                    if header_pairs is None and headers_read:
+                        header_pairs = []
+                    headers = dict(header_pairs or [])
                     content_type = headers.get('content-type', '')
                     etag = headers.get('etag', '') or ''
                     last_modified = headers.get('last-modified', '') or ''
@@ -2909,13 +2972,15 @@ class Firefox(WebBrowser):
                         title=None,
                         request_time=request_time,
                         locations=locations,
-                        key=body_id,
-                        metadata=None,
-                        data=None,
+                        # The Cache API keys an entry by its request URL, as Chrome's
+                        # does; the body id is in `locations`, in the body file's path.
+                        cache_key=url,
                     )
                     item.row_type = 'cache (Cache API)'
                     item.data_summary = data_summary
-                    item.http_headers_str = str(headers) if headers else ''
+                    item.http_status = f'{status} {status_text}'.strip() \
+                        if status is not None else None
+                    item.http_headers_str = utils.format_http_headers(header_pairs)
                     item.etag = etag
                     item.last_modified = last_modified
                     item.interpretation = interpretation
@@ -2936,7 +3001,7 @@ class Firefox(WebBrowser):
         self.parsed_artifacts.extend(results)
         return unparsed.result(len(results))
 
-    def process(self):
+    def parse_profile(self):
         try:
             input_listing = os.listdir(self.profile_path)
         except OSError as e:
@@ -3102,45 +3167,68 @@ class Firefox(WebBrowser):
         self.parsed_artifacts.sort(key=timeline_sort_key)
 
     class URLItem(WebBrowser.URLItem):
-        pass
+        browser_family = 'Firefox'
 
     class BookmarkItem(WebBrowser.BookmarkItem):
-        pass
+        browser_family = 'Firefox'
 
     class BookmarkFolderItem(WebBrowser.BookmarkFolderItem):
-        pass
+        browser_family = 'Firefox'
 
     class CookieItem(WebBrowser.CookieItem):
-        pass
+        browser_family = 'Firefox'
 
     class DownloadItem(WebBrowser.DownloadItem):
-        pass
+        browser_family = 'Firefox'
 
     class AutofillItem(WebBrowser.AutofillItem):
-        pass
+        browser_family = 'Firefox'
 
     class CacheItem(WebBrowser.CacheItem):
-        pass
+        browser_family = 'Firefox'
 
     class SiteSetting(WebBrowser.SiteSetting):
-        pass
+        browser_family = 'Firefox'
 
     class LoginItem(WebBrowser.LoginItem):
-        pass
+        browser_family = 'Firefox'
 
     class BrowserExtension(WebBrowser.BrowserExtension):
-        pass
+        browser_family = 'Firefox'
+
+        # Only extensions.json is read. Nothing below is looked for, in the XPI or
+        # anywhere else in the profile.
+        not_parsed = ('content scripts', 'dynamic scripts', 'granted and withheld permissions',
+                      'DNR rules', 'extension storage')
+
+        # Fields the base class starts as empty lists or False, for Chrome to fill.
+        # Nothing fills them here, and an empty list in a record says the add-on has
+        # none. None says nothing, and the JSONL encoder leaves None out.
+        _UNREAD_FIELDS = (
+            'content_scripts', 'dynamic_scripts', 'historical_dynamic_scripts',
+            'granted_api', 'withholding_api', 'runtime_granted_api',
+            'granted_scriptable_host', 'withholding_scriptable_host',
+            'runtime_granted_scriptable_host',
+            'granted_explicit_host', 'withholding_explicit_host',
+            'runtime_granted_explicit_host',
+            # Chrome's two places an extension can be found. Neither exists in Firefox.
+            'on_disk', 'in_secure_prefs')
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            for field in self._UNREAD_FIELDS:
+                setattr(self, field, None)
+
+        @property
+        def source(self):
+            # The base class reports Chrome's disk / Secure Preferences presence.
+            return 'extensions.json'
 
     class SessionItem(WebBrowser.SessionItem):
-        pass
+        browser_family = 'Firefox'
 
     class LocalStorageItem(WebBrowser.LocalStorageItem):
-        pass
+        browser_family = 'Firefox'
 
     class IndexedDBItem(WebBrowser.IndexedDBItem):
-        @staticmethod
-        def _render_value(value_obj):
-            # Firefox has always written its IndexedDB values as (truncated) JSON, where
-            # Chrome writes Python's repr. Rendering per browser keeps both outputs
-            # exactly as they were; unifying them is a separate decision.
-            return Firefox._stringify_idb_value(value_obj)
+        browser_family = 'Firefox'

@@ -1,30 +1,40 @@
 {
   "data_types": {
-    "chrome:autofill:entry": 80,
-    "chrome:bookmark:entry": 21,
-    "chrome:bookmark:folder": 13,
-    "chrome:cache:entry": 8952,
-    "chrome:cookie:entry": 2217,
-    "chrome:extension:installed": 56,
+    "chrome:autofill:entry": 52,
+    "chrome:cache:entry": 4293,
+    "chrome:cookie:entry": 1081,
+    "chrome:extension:installed": 34,
     "chrome:file_system:entry": 1,
-    "chrome:history:file_downloaded": 29,
-    "chrome:history:page_visited": 480,
-    "chrome:indexeddb:entry": 126,
+    "chrome:history:file_downloaded": 11,
+    "chrome:history:page_visited": 204,
+    "chrome:indexeddb:entry": 36,
     "chrome:local_storage:entry": 1385,
     "chrome:login_item:entry": 2,
-    "chrome:preferences:entry": 361,
+    "chrome:preferences:entry": 43,
     "chrome:service_worker:cache_entry": 8,
     "chrome:service_worker:registration": 49,
     "chrome:service_worker:resource": 90,
     "chrome:service_worker:script": 2,
-    "chrome:session:navigation": 9,
     "chrome:session_storage:entry": 265,
-    "chrome:site_setting:entry": 135,
-    "chrome:sync_data:entry": 1
+    "chrome:site_setting:entry": 134,
+    "chrome:sync_data:entry": 1,
+    "firefox:autofill:entry": 28,
+    "firefox:bookmark:entry": 21,
+    "firefox:bookmark:folder": 13,
+    "firefox:cache:entry": 4708,
+    "firefox:cookie:entry": 1136,
+    "firefox:extension:installed": 22,
+    "firefox:history:file_downloaded": 18,
+    "firefox:history:page_visited": 276,
+    "firefox:indexeddb:entry": 90,
+    "firefox:preferences:entry": 318,
+    "firefox:session:navigation": 9,
+    "firefox:session:window": 6,
+    "firefox:site_setting:entry": 1
   },
   "generated_by": {
-    "generated_utc": "2026-09-07T18:11:34Z",
-    "hindsight_version": "2026.06"
+    "generated_utc": "2026-12-03T14:42:04Z",
+    "hindsight_version": "2026.11"
   },
   "profiles": {
     "Users/Administrator/AppData/Local/Google/Chrome/User Data/Default": {
@@ -36,9 +46,9 @@
           "unparsed_sources": 0
         },
         "Cache": {
-          "count": null,
-          "status": "failed",
-          "unparsed_records": 0,
+          "count": 49,
+          "status": "partial",
+          "unparsed_records": 8,
           "unparsed_sources": 0
         },
         "Cookies": {
@@ -86,8 +96,8 @@
         "IndexedDB": {
           "count": 0,
           "status": "partial",
-          "unparsed_records": 0,
-          "unparsed_sources": 1
+          "unparsed_records": 1,
+          "unparsed_sources": 0
         },
         "Login Data": {
           "count": 0,
@@ -427,5 +437,5 @@
     }
   },
   "root": "magnet.ctf_2018",
-  "total_records": 14282
+  "total_records": 14337
 }

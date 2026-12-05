@@ -2,13 +2,13 @@
   "data_types": {
     "chrome:autofill:entry": 24,
     "chrome:cache:entry": 21368,
-    "chrome:cookie:entry": 1966,
+    "chrome:cookie:entry": 1967,
     "chrome:extension:installed": 48,
     "chrome:extension_storage:entry": 2,
     "chrome:file_system:entry": 2,
     "chrome:history:file_downloaded": 61,
     "chrome:history:page_visited": 1099,
-    "chrome:indexeddb:entry": 6978,
+    "chrome:indexeddb:entry": 7190,
     "chrome:local_storage:entry": 1014,
     "chrome:login_item:entry": 12,
     "chrome:preferences:entry": 281,
@@ -21,13 +21,14 @@
     "chrome:session:navigation": 812,
     "chrome:session:tab_closed": 5,
     "chrome:session:tab_last_active": 25,
+    "chrome:session:window": 7,
     "chrome:session:window_closed": 1,
     "chrome:session_storage:entry": 756,
     "chrome:site_setting:entry": 665,
     "chrome:sync_data:entry": 1732
   },
   "generated_by": {
-    "generated_utc": "2026-09-06T00:33:09Z",
+    "generated_utc": "2026-10-27T13:57:11Z",
     "hindsight_version": "2026.06"
   },
   "profiles": {
@@ -112,10 +113,10 @@
           "unparsed_sources": 0
         },
         "IndexedDB": {
-          "count": 4751,
+          "count": 4963,
           "status": "partial",
-          "unparsed_records": 0,
-          "unparsed_sources": 1
+          "unparsed_records": 6,
+          "unparsed_sources": 0
         },
         "Local Extension Settings": {
           "count": 1,
@@ -302,7 +303,7 @@
           "unparsed_sources": 0
         },
         "Cookies": {
-          "count": 1197,
+          "count": 1198,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -688,5 +689,5 @@
     }
   },
   "root": "magnet.ctf_2023",
-  "total_records": 38420
+  "total_records": 38640
 }

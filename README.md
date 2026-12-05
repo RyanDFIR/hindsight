@@ -1,52 +1,56 @@
-<img src="https://raw.githubusercontent.com/RyanDFIR/hindsight/main/pyhindsight/static/h.png" height="100px"/> Hindsight
+<img src="https://raw.githubusercontent.com/RyanDFIR/hindsight/main/documentation/clearer-in-hindsight.jpg" alt="Browser history is clearer in Hindsight" width="100%"/>
+
+Hindsight
 =========
 
 Internet history forensics for Google Chrome/Chromium and Mozilla Firefox
 
 Hindsight is a free tool for analyzing web artifacts. It started with the browsing history of the Google Chrome web browser, has expanded to support other Chromium-based applications, and now also parses Mozilla Firefox profiles. Hindsight can parse a number of different types of web artifacts, including URLs, download history, cache records, bookmarks, autofill records, saved passwords, preferences, browser extensions, HTTP cookies, and Local Storage records (HTML5 cookies). Once the data is extracted from each file, it is correlated with data from other history files and placed in a timeline.
 
-For Firefox profiles, Hindsight parses ``places.sqlite`` (history visits, bookmarks, and downloads), ``cookies.sqlite``, and ``formhistory.sqlite``. Select "Firefox" in the GUI or pass ``-b Firefox`` on the command line, pointing at a profile directory such as ``\[userdir]\AppData\Roaming\Mozilla\Firefox\Profiles\<profile>``.
-
 It has a simple web UI - to start it, run "hindsight_gui.py" (or on Windows, the packaged "hindsight_gui.exe") and visit http://localhost:8080 in a browser:  
 
 <img src="https://raw.githubusercontent.com/RyanDFIR/hindsight/main/documentation/interface-v2.gif"/>
 
-The only field you are required to complete is "Profile Path". This is the location of the Chrome profile you want to analyze (the default profile paths for different OSes is listed at the bottom of this page). Click "Run" and you'll be taken to the results page in where you can save the results to a spreadsheet (or other formats). 
+The only field you are required to complete is "Profile Path". This is the location of the browser profile you want to analyze (the default profile paths for different OSes are listed at the bottom of this page). Click "Run" and you'll be taken to the results page in where you can save the results to a spreadsheet (or other formats). 
 
 ## Manual Installation
 
-To install Hindsight (both the command line tool and the web interface), do:
+Hindsight needs Python 3.11 or newer. To install it (both the command line tool and the web interface), do:
 ```sh
 pip install pyhindsight
-pip install git+https://github.com/cclgroupltd/ccl_chromium_reader.git
 ```
 
-If you'd like to use the "View SQLite DB in Browser" feature in the Hindsight web interface, you'll need to run another install command:
+The "View SQLite DB in Browser" feature in the Hindsight web interface is not part of that install. It is only available when running Hindsight from a clone of this repository, and it needs Node.js and npm to build. From the root of the clone, run:
 ```sh
-curl -sSL https://raw.githubusercontent.com/RyanDFIR/hindsight/main/install-js.sh | sh
+sh install-js.sh
 ```
 
 ## Command Line
 
-There also is a command line version of Hindsight - hindsight.py or hindsight.exe. The user guide in the documentation folder covers many topics, but the info below should get you started with the command line version:
+There also is a command line version of Hindsight - hindsight.py or hindsight.exe. After a pip install it is also available as `hindsight`, and the web interface as `hindsight-gui`. The user guide in the documentation folder covers many topics, but the info below should get you started with the command line version:
 
-Example usage:  \> C:\\hindsight.py -i "C:\Users\Ryan\AppData\Local\Google\Chrome\User Data\Default" -o test_case
+Example usage:  \> hindsight.py -i "C:\Users\Ryan\AppData\Local\Google\Chrome\User Data\Default" -o test_case
 
 Command Line Options:
 
 | Option         | Description                                             |
 | -------------- | ------------------------------------------------------- |
-| -i or --input  | Path to the Chrome(ium) "Default" directory |
+| -i or --input  | Path to a browser profile, or a parent directory to search recursively for profiles |
 | -o or --output | Name of the output file (without extension) |
 | -f or --format | Output format (default is XLSX, other options are SQLite and JSONL) |
 | -c or --cache  | Path to the cache directory; only needed if the directory is outside the given "input" directory. Mac systems are setup this way by default. |
-| -b or --browser_type | The type of browser the input files belong to. Supported options are Chrome (default) and Firefox.
+| -b or --browser_type | Force one browser for every profile: Chrome, Edge, Brave, Vivaldi, Firefox or Tor (case-insensitive; Chromium is an alias for Chrome). Omit to auto-detect each profile. |
 | -l or --log	 | Location Hindsight should log to (will append if exists) |
+| --log-level | How much detail to write to the log: debug, info (the default), warning or error. Use debug when reporting a bug |
 | -h or --help   | Shows these options and the default Chrome data locations |
-| -t or --timezone | Display timezone for the timestamps in XLSX output |
+| -t or --timezone | Display timezone for the timestamps in the output (all formats): an IANA name such as `Asia/Kolkata` or `America/New_York`, or an offset from UTC such as `UTC+05:30` |
 | --only or --artifacts | Only parse these artifacts (comma-separated; repeatable) |
 | --skip or --exclude | Parse everything except these artifacts (comma-separated; repeatable) |
 | --list-artifacts | Print the artifact names accepted by `--only` and `--skip`, then exit |
+
+When the input contains profiles from several browsers, omit `--browser_type` to
+let Hindsight detect each profile separately. Use the override only when you intend
+to treat every discovered profile as the specified browser.
 
 ## Selecting Which Artifacts to Parse
 
@@ -84,12 +88,17 @@ not change the detected browser version.
 
 The Chrome default profile folder default locations are:
 * WinXP:   \[userdir\]\Local Settings\Application Data\Google\Chrome\User Data\Default
-* Vista/7/8/10: \[userdir\]\AppData\Local\Google\Chrome\User Data\Default
+* Windows Vista and later: \[userdir\]\AppData\Local\Google\Chrome\User Data\Default
 * Linux:   \[userdir\]/.config/google-chrome/Default
-* OS X:    \[userdir\]/Library/Application Support/Google/Chrome/Default
+* macOS:   \[userdir\]/Library/Application Support/Google/Chrome/Default
 * iOS:   \Applications\com.google.chrome.ios\Library\Application Support\Google\Chrome\Default
 * Android: /userdata/data/com.android.chrome/app_chrome/Default
 * CrOS: \home\user\\<GUID\>
+
+Firefox keeps each profile in its own folder, named with a random prefix (for example `ab12cd34.default-release`). The default locations of those folders are:
+* Windows: \[userdir\]\AppData\Roaming\Mozilla\Firefox\Profiles\\<profile\>
+* Linux:   \[userdir\]/.mozilla/firefox/\<profile\>
+* macOS:   \[userdir\]/Library/Application Support/Firefox/Profiles/\<profile\>
 
 ## Feature Requests
 

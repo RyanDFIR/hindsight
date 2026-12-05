@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
+import hmac
 import os
+import secrets
 import sys
 import logging
 import warnings
@@ -9,13 +11,58 @@ import importlib
 import pyhindsight
 import pyhindsight.plugins
 from pyhindsight.analysis import AnalysisSession
-from pyhindsight.utils import get_rich_banner, make_stdout_resilient
+from pyhindsight.logging_setup import DEFAULT_LOG_LEVEL, configure_logging
+from pyhindsight.utils import default_work_dir, get_rich_banner, make_stdout_resilient
 import rich.align
 import rich.console
 
 # This will be the main pyhindsight.AnalysisSession object that all the work will be done on
 analysis_session = None
 STATIC_PATH = 'static'
+
+HOST = 'localhost'
+PORT = 8080
+
+# The names a browser on this machine can reach the server by. Binding to loopback
+# keeps other machines out, but not the pages open in the operator's own browser:
+# any of them can send requests to localhost. See request_rejection().
+ALLOWED_HOSTS = frozenset(f'{name}:{PORT}' for name in ('localhost', '127.0.0.1', '[::1]'))
+ALLOWED_ORIGINS = frozenset(f'http://{host}' for host in ALLOWED_HOSTS)
+
+# Sent in the run form and required back on /run. New for every launch, and a page on
+# another origin has no way to read it.
+CSRF_TOKEN = secrets.token_urlsafe(32)
+
+
+def request_rejection(method, host, origin=None, token=None):
+    """Why a request should be refused, or None if it may go ahead.
+
+    Host is checked on every request. A DNS rebinding page points its own hostname at
+    127.0.0.1, which makes it same-origin with this server and lets it read the
+    results, but its requests still carry that hostname in Host.
+
+    A POST also needs the form token, and an Origin of ours if the browser sent one.
+    Without those, any site could submit the run form blind, choosing the input,
+    log and temp paths.
+    """
+    if (host or '').lower() not in ALLOWED_HOSTS:
+        return 'unexpected Host header'
+    if method not in ('GET', 'HEAD'):
+        if origin is not None and origin.lower() not in ALLOWED_ORIGINS:
+            return 'request came from another origin'
+        if not hmac.compare_digest((token or '').encode(), CSRF_TOKEN.encode()):
+            return 'missing or wrong form token'
+    return None
+
+
+@bottle.hook('before_request')
+def check_request():
+    request = bottle.request
+    token = request.forms.get('csrf_token') if request.method == 'POST' else None
+    reason = request_rejection(
+        request.method, request.get_header('Host'), request.get_header('Origin'), token)
+    if reason:
+        bottle.abort(403, f'Request refused: {reason}.')
 
 
 def get_plugins_info():
@@ -53,60 +100,33 @@ def get_plugins_info():
             plugin_descriptions.append(description)
             completed_plugins.append(plugin)
 
-    # Useful when Hindsight is run from a different directory than where the file is located
-    real_path = os.path.dirname(os.path.realpath(sys.argv[0]))
-    if real_path not in sys.path:
-        sys.path.insert(0, real_path)
+    # Then the custom plugins. pyhindsight.plugins.custom_plugin_dirs() says where they
+    # are looked for.
+    for plugin, plugin_dir in pyhindsight.plugins.find_custom_plugins():
+        # file_name is what the form sends back as the selection, and run_plugins()
+        # matches it against the plugin's name, so it has no ".py" on it.
+        description = {'file_name': plugin, 'friendly_name': None, 'version': None, 'error': None,
+                       'error_msg': None, 'parent_path': plugin_dir}
 
-    # Loop through all paths, to pick up all potential locations for plugins
-    for potential_path in sys.path:
-        # If a subdirectory exists called 'plugins' at the current path, continue on
-        potential_plugin_path = os.path.join(potential_path, 'plugins')
-        if os.path.isdir(potential_plugin_path):
+        try:
+            module = pyhindsight.plugins.load_custom_plugin(plugin, plugin_dir)
+            description['friendly_name'] = module.friendlyName
+            description['version'] = module.version
             try:
-                # Insert the current plugin location to the system path, so we can import plugin modules by name
-                sys.path.insert(0, potential_plugin_path)
+                module.plugin()
+            except ImportError as e:
+                description['error'] = 'import'
+                description['error_msg'] = e
+                continue
 
-                # Get list of available plugins and run them
-                plugin_listing = os.listdir(potential_plugin_path)
+        except Exception as e:
+            description['error'] = 'other'
+            description['error_msg'] = e
+            continue
 
-                for plugin in plugin_listing:
-                    if plugin[-3:] == ".py" and plugin[0] != '_':
-
-                        description = {'file_name': plugin, 'friendly_name': None, 'version': None, 'error': None,
-                                       'error_msg': None, 'parent_path': potential_plugin_path}
-                        plugin = plugin.replace(".py", "")
-
-                        # Check to see if we've already run this plugin (likely from a different path)
-                        if plugin in completed_plugins:
-                            continue
-
-                        try:
-                            module = __import__(plugin)
-                            description['friendly_name'] = module.friendlyName
-                            description['version'] = module.version
-                            try:
-                                module.plugin()
-                            except ImportError as e:
-                                description['error'] = 'import'
-                                description['error_msg'] = e
-                                continue
-
-                        except Exception as e:
-                            description['error'] = 'other'
-                            description['error_msg'] = e
-                            continue
-
-                        finally:
-                            plugin_descriptions.append(description)
-                            completed_plugins.append(plugin)
-
-            except Exception as e:
-                # log.debug(' - Error loading plugins ({})'.format(e))
-                print('  - Error loading plugins')
-            finally:
-                # Remove the current plugin location from the system path, so we don't loop over it again
-                sys.path.remove(potential_plugin_path)
+        finally:
+            plugin_descriptions.append(description)
+            completed_plugins.append(plugin)
     return plugin_descriptions
 
 
@@ -124,7 +144,7 @@ def main_screen():
     bottle_args = analysis_session.__dict__
     analysis_session.plugin_descriptions = get_plugins_info()
     bottle_args['plugins_info'] = analysis_session.plugin_descriptions
-    return bottle.template(os.path.join('templates', 'run.tpl'), bottle_args)
+    return bottle.template(os.path.join('templates', 'run.tpl'), bottle_args, csrf_token=CSRF_TOKEN)
 
 
 @bottle.route('/run', method='POST')
@@ -138,11 +158,9 @@ def do_run():
     browser_type = bottle.request.forms.get('browser_type')
     analysis_session.browser_type = browser_type if browser_type else None
     analysis_session.timezone = bottle.request.forms.get('timezone')
-    # Get base directory for resolving relative paths (exe dir for frozen apps)
-    if getattr(sys, 'frozen', False):
-        base_dir = os.path.dirname(sys.executable)
-    else:
-        base_dir = os.path.dirname(os.path.realpath(__file__))
+    # A relative path in the form is taken from beside the exe when packaged, and from
+    # the directory the server was started in otherwise. See default_work_dir().
+    base_dir = default_work_dir()
 
     log_path = bottle.request.forms.get('log_path')
     if not os.path.isabs(log_path):
@@ -160,10 +178,10 @@ def do_run():
         temp_dir = os.path.join(base_dir, temp_dir)
     analysis_session.temp_dir = temp_dir
 
-    # Set up logging
-    logging.basicConfig(filename=analysis_session.log_path, level=logging.DEBUG,
-                        format='%(asctime)s.%(msecs).03d | %(levelname).01s | %(message)s',
-                        datefmt='%Y-%m-%d %H:%M:%S')
+    # Set up logging. Shared with the CLI so the two cannot drift; see
+    # pyhindsight.logging_setup.
+    log_level = bottle.request.forms.get('log_level', DEFAULT_LOG_LEVEL)
+    configure_logging(analysis_session.log_path, log_level, extra_loggers=(__name__,))
     log = logging.getLogger(__name__)
     # Suppress ResourceWarning spam from long-running GUI sessions.
     warnings.filterwarnings("ignore", category=ResourceWarning)
@@ -326,7 +344,10 @@ def main():
     # otherwise expose it): combined with running at a higher privilege than the
     # requester, it turns those operator-supplied paths into a genuine
     # arbitrary-file-read (CWE-22). See dismissed code-scanning alert py/path-injection.
-    bottle.run(host='localhost', port=8080, debug=True)
+    #
+    # Loopback alone does not cover the operator's own browser, where any open page
+    # can reach this port. check_request() handles that.
+    bottle.run(host=HOST, port=PORT, debug=True)
 
 
 if __name__ == "__main__":

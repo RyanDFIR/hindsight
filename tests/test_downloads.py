@@ -13,7 +13,7 @@ class TestGetDownloads(unittest.TestCase):
             {'version': [10], 'record_count': 2, 'wikipedia_record': 0, 'wikipedia_timestamp': datetime.datetime(2013, 6, 27, 4, 23, 25, tzinfo=datetime.timezone.utc)},
             {'version': [20], 'record_count': 2, 'wikipedia_record': 0, 'wikipedia_timestamp': datetime.datetime(2013, 6, 30, 21, 26, 5, tzinfo=datetime.timezone.utc)},
             {'version': [30], 'record_count': 2, 'wikipedia_record': 0, 'wikipedia_timestamp': datetime.datetime(2013, 10, 2, 23, 17, 29, 397160, tzinfo=datetime.timezone.utc)},
-            {'version': [60], 'record_count': 2, 'wikipedia_record': 0, 'wikipedia_timestamp': datetime.datetime(2017, 8, 5, 22, 6, 52, 88356, tzinfo=datetime.timezone.utc)}
+            {'version': [60], 'record_count': 2, 'wikipedia_record': 0, 'wikipedia_timestamp': datetime.datetime(2017, 8, 5, 22, 6, 52, 88355, tzinfo=datetime.timezone.utc)}
         ]
 
         for config in test_config:
@@ -38,6 +38,34 @@ class TestGetDownloads(unittest.TestCase):
                               ['C:\\Users\\Ryan\\Downloads\\Hard_disk.jpg',
                                'C:\\Users\\Ryan\\Documents\\Downloads\\Hard_disk.jpg',
                                'C:\\Users\\IEUser\\Downloads\\Hard_disk.jpg'])
+
+
+class TestDownloadCodes(unittest.TestCase):
+    """Codes Chromium added for a download that policy sends to cloud storage.
+
+    From components/download/public/common/download_danger_type.h and
+    download_interrupt_reason_values.h.
+    """
+
+    def decode(self, danger_type, interrupt_reason):
+        item = Chrome.DownloadItem(
+            'Default', 1, 'https://files.example.com/report.xlsx', 10, 100, 4,
+            danger_type=danger_type, interrupt_reason=interrupt_reason)
+        item.decode_danger_type()
+        item.decode_interrupt_reason()
+        return item.danger_type_friendly, item.interrupt_reason_friendly
+
+    def test_forced_save_to_cloud(self):
+        self.assertEqual(self.decode(24, 51), ('Forced Save to Google Drive', 'Local Download Blocked'))
+        self.assertEqual(self.decode(25, 51), ('Forced Save to OneDrive', 'Local Download Blocked'))
+
+    def test_unknown_codes_keep_their_number(self):
+        # XLSX and SQLite write only the label, so an unknown code has to carry its number.
+        self.assertEqual(self.decode(999, 998), ('[Error - Unknown Danger Code: 999]',
+                                                 '[Error - Unknown Interrupt Code: 998]'))
+        item = Chrome.DownloadItem('Default', 1, 'https://files.example.com/report.xlsx', 10, 100, 997)
+        item.decode_download_state()
+        self.assertEqual(item.state_friendly, '[Error - Unknown State: 997]')
 
 
 if __name__ == '__main__':

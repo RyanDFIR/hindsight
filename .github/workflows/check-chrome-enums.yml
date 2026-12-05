@@ -1,0 +1,77 @@
+# Says when Chrome has grown a value that Hindsight doesn't decode.
+#
+# Columns like downloads.danger_type hold a number whose meaning lives in a Chromium enum,
+# and Chrome adds to those enums every few releases. A value pyhindsight/chrome_enums.py
+# doesn't know shows up in a report as an error string, and nothing says so until someone
+# looks at a profile that has one. tools/check_chrome_enum_coverage.py compares those
+# tables against what hindsig.ht reads from the Chromium source at every release.
+#
+# Weekly, on Thursday, a day after the schema version refresh, so a week's new releases
+# have been read into the published data before this looks at it.
+#
+# The job keeps one issue up to date rather than opening one a week. Each run rewrites the
+# body, so the issue always lists everything still missing; when nothing is missing it
+# closes the issue. Nothing is changed in the code: adding a value means deciding what to
+# call it, which is a person's job.
+name: Check Chrome enum coverage
+
+on:
+  schedule:
+    - cron: '17 6 * * 4'
+  workflow_dispatch:
+
+concurrency:
+  group: check-chrome-enums
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  TITLE: New Chrome values to decode
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      # Standard library only, so there is nothing to install.
+      - name: Compare against the Chromium source
+        id: check
+        run: |
+          set +e
+          python tools/check_chrome_enum_coverage.py --markdown body.md
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Open, update or close the issue
+        if: steps.check.outputs.status != '2'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=$(gh issue list --state open --search "$TITLE in:title" \
+            --json number,title --jq ".[] | select(.title == \"$TITLE\") | .number" | head -1)
+          if [ '${{ steps.check.outputs.status }}' = '0' ]; then
+            if [ -n "$number" ]; then
+              gh issue close "$number" \
+                --comment 'Hindsight now decodes every value Chrome defines. Closed by the weekly check.'
+            else
+              echo 'Nothing missing, and no issue open.'
+            fi
+            exit 0
+          fi
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file body.md
+          else
+            gh issue create --title "$TITLE" --body-file body.md
+          fi
+
+      - name: Fail if the data could not be read
+        if: steps.check.outputs.status == '2'
+        run: |
+          echo 'The published Chrome enum data could not be read; see the step above.'
+          exit 1

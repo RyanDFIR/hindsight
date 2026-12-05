@@ -8,19 +8,19 @@ import os
 import sqlite3
 import sys
 import time
-import uuid
 import xlsxwriter
 import xlsxwriter.worksheet
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pyhindsight import __version__
 from pyhindsight.artifact_filter import ArtifactFilter
+from pyhindsight.browsers import chromium_schema_versions
 from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.firefox import Firefox
 from pyhindsight.browsers.webbrowser import (
     ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, WebBrowser, spinner_name,
     timeline_sort_key)
-from pyhindsight.utils import friendly_date
+from pyhindsight.lib import etag
+from pyhindsight.utils import friendly_date, normalize_profile_path, parse_timezone
 import pyhindsight.plugins
 import rich.align
 import rich.console
@@ -45,7 +45,17 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
     flat JSON -- e.g. an extension's DNR rules.json -- have no LevelDB seq or offset.
     Those are absences at the source, so they are written as empty cells instead of
     being coerced to '' or 0, which would invent a value the artifact does not contain.
+
+    It also marks strings cut to fit Excel's 32,767 character-per-cell limit.
+    xlsxwriter truncates an over-length string on its own but says nothing in the
+    cell, so a reader has no way to tell the value is incomplete. Cutting it here
+    and ending it with a suffix makes the truncation visible in the output.
     """
+
+    # Excel's hard per-cell limit; xlsxwriter enforces it itself but truncates
+    # silently (xls_strmax), with no indication in the cell that it happened.
+    MAX_CELL_LENGTH = 32767
+    TRUNCATION_SUFFIX = '<TRUNCATED>'
 
     # convert_cell_args preserves the base class's support for A1 notation.
     @xlsxwriter.worksheet.convert_cell_args
@@ -54,11 +64,144 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
             return self.write_blank(row, col, None, cell_format)
         return super().write_string(row, col, string, cell_format)
 
+    def _write_string(self, row, col, string, cell_format=None):
+        # write_string() and write()'s string branch both funnel through here, so
+        # patching this one spot marks truncation for every string-writing path.
+        if len(string) > self.MAX_CELL_LENGTH:
+            string = string[:self.MAX_CELL_LENGTH - len(self.TRUNCATION_SUFFIX)] + self.TRUNCATION_SUFFIX
+        return super()._write_string(row, col, string, cell_format)
+
     @xlsxwriter.worksheet.convert_cell_args
     def write_number(self, row, col, number=None, cell_format=None):
         if number is None:
             return self.write_blank(row, col, None, cell_format)
         return super().write_number(row, col, number, cell_format)
+
+
+# Rows in one .xlsx worksheet. Past this, xlsxwriter's write methods return -1 and leave
+# the cell out of the file without raising. Module-level so tests can lower it.
+XLSX_MAX_ROWS = 1048576
+
+
+class RolloverWorksheet(object):
+    """A worksheet that continues onto "Name (2)", "Name (3)", ... once it is full.
+
+    xlsxwriter does not raise when a row is past the end of the sheet: the write
+    returns -1 and the cell is simply not in the workbook, so a large Timeline or
+    Storage sheet used to lose its tail with nothing logged (#359). The XLSX writers
+    keep one running row number per collection; this maps that number onto the sheet
+    with room for it. The title bar, column headers, column widths and frozen panes are
+    repeated on every continuation, and each sheet gets its own autofilter.
+
+    Rows before ``header_rows`` are the header and are written to every sheet. A merged
+    range in the data must fit on one sheet, which holds for the single-row group
+    headers these writers use.
+    """
+
+    def __init__(self, workbook, name, continuation_name, header_rows=2):
+        self._workbook = workbook
+        self._name = name
+        self._continuation_name = continuation_name
+        self._header_rows = header_rows
+        self._rows_per_sheet = XLSX_MAX_ROWS - header_rows
+        self._setup = []
+        self.sheets = [workbook.add_worksheet(name)]
+
+    def _locate(self, row, add_sheets=True):
+        """Return the sheet index and the row on that sheet for a running row number."""
+        if row < self._header_rows:
+            return None, row
+        index, offset = divmod(row - self._header_rows, self._rows_per_sheet)
+        while add_sheets and index >= len(self.sheets):
+            self._add_continuation()
+        return index, self._header_rows + offset
+
+    def _add_continuation(self):
+        name = self._continuation_name(self._name)
+        log.warning(f'XLSX sheet "{self.sheets[-1].name}" reached {XLSX_MAX_ROWS:,} rows; '
+                    f'continuing on "{name}"')
+        sheet = self._workbook.add_worksheet(name)
+        for method, args, kwargs in self._setup:
+            getattr(sheet, method)(*args, **kwargs)
+        self.sheets.append(sheet)
+
+    def _on_every_sheet(self, method, args, kwargs=None):
+        kwargs = kwargs or {}
+        self._setup.append((method, args, kwargs))
+        result = 0
+        for sheet in self.sheets:
+            result = getattr(sheet, method)(*args, **kwargs)
+        return result
+
+    def _write(self, method, row, col, args):
+        index, sheet_row = self._locate(row)
+        if index is None:
+            return self._on_every_sheet(method, (row, col) + args)
+        return getattr(self.sheets[index], method)(sheet_row, col, *args)
+
+    @xlsxwriter.worksheet.convert_cell_args
+    def write(self, row, col, *args):
+        return self._write('write', row, col, args)
+
+    @xlsxwriter.worksheet.convert_cell_args
+    def write_string(self, row, col, *args):
+        return self._write('write_string', row, col, args)
+
+    @xlsxwriter.worksheet.convert_cell_args
+    def write_number(self, row, col, *args):
+        return self._write('write_number', row, col, args)
+
+    @xlsxwriter.worksheet.convert_range_args
+    def merge_range(self, first_row, first_col, last_row, last_col, *args):
+        if last_row < self._header_rows:
+            return self._on_every_sheet('merge_range', (first_row, first_col, last_row, last_col) + args)
+        index, sheet_row = self._locate(first_row)
+        return self.sheets[index].merge_range(
+            sheet_row, first_col, sheet_row + last_row - first_row, last_col, *args)
+
+    def set_column(self, *args, **kwargs):
+        return self._on_every_sheet('set_column', args, kwargs)
+
+    def freeze_panes(self, *args, **kwargs):
+        return self._on_every_sheet('freeze_panes', args, kwargs)
+
+    @xlsxwriter.worksheet.convert_range_args
+    def autofilter(self, first_row, first_col, last_row, last_col):
+        """Filter from the header row to ``last_row``, or to the end of each full sheet."""
+        index, sheet_row = self._locate(last_row, add_sheets=False)
+        if index is None:
+            index, sheet_row = 0, last_row
+        result = 0
+        for i, sheet in enumerate(self.sheets):
+            sheet_last = sheet_row if i == index else XLSX_MAX_ROWS - 1
+            result = sheet.autofilter(first_row, first_col, min(sheet_last, XLSX_MAX_ROWS - 1), last_col)
+        return result
+
+
+def profile_relative_path(source, profile):
+    """A record's source path relative to its profile: the record's ``source_item``.
+
+    Profile + source_item together form the full path, the convention the Timeline has
+    always used. Records that carry an absolute ``source_path`` (storage, Service
+    Worker, extension and sync data) get their source_item from it here, so XLSX, SQLite
+    and JSONL all show the same value: the XLSX sheets used to show this relative form
+    while SQLite and JSONL had only the absolute one.
+
+    Falls back to the absolute path when the source is not under the profile (or is on
+    a different drive), and returns None when there is no source path at all.
+    """
+    if not source:
+        return None
+    if profile:
+        try:
+            rel = os.path.relpath(source, profile)
+            # Outside the profile only if the first component is .. itself; a child
+            # whose name merely starts with two dots (..hidden) is inside it.
+            if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
+                return rel
+        except ValueError:
+            pass  # different drives on Windows -> keep absolute path
+    return source
 
 
 class HindsightEncoder(json.JSONEncoder):
@@ -121,6 +264,11 @@ class HindsightEncoder(json.JSONEncoder):
             if value is None:
                 continue
 
+            # A private attribute is the record's own working state (a cache entry's
+            # body and reader metadata), not a field of its output.
+            if isinstance(key, str) and key.startswith('_'):
+                continue
+
             if key == 'interpretation' and value == '':
                 continue
 
@@ -179,7 +327,42 @@ class HindsightEncoder(json.JSONEncoder):
             return [HindsightEncoder.json_safe(value) for value in obj]
         return str(obj)
 
+    @staticmethod
+    def apply_browser_family(item, family):
+        """Name a record's data_type and source_long for the browser that made it.
+
+        The branches below write Chrome's names, which held while Hindsight read
+        only Chrome. A Firefox record keeps the same shape under its own names
+        (`firefox:cookie:entry`, 'Firefox Cookies'), the namespace plaso gives
+        Firefox, so a mixed run can be split by browser. Names are by engine family,
+        not variant: Edge and Brave stay `chrome:`, Tor is `firefox:`.
+        """
+        if not family or family == 'Chrome':
+            return item
+        data_type = item.get('data_type')
+        if isinstance(data_type, str) and data_type.startswith('chrome:'):
+            item['data_type'] = f'{family.lower()}:{data_type[len("chrome:"):]}'
+        source_long = item.get('source_long')
+        if isinstance(source_long, str) and source_long.startswith('Chrome '):
+            item['source_long'] = f'{family} {source_long[len("Chrome "):]}'
+        return item
+
     def default(self, obj):
+        encoded = self.encode_object(obj)
+        # Only records carry a browser_family; a field value passed through here
+        # does not, and keeps whatever it encoded to.
+        family = getattr(obj, 'browser_family', None)
+        if family and isinstance(encoded, dict):
+            HindsightEncoder.apply_browser_family(encoded, family)
+        # A record that names its source by absolute source_path gets the same
+        # profile-relative source_item the XLSX and SQLite outputs carry.
+        if (hasattr(obj, 'row_type') and isinstance(encoded, dict)
+                and encoded.get('source_path') and 'source_item' not in encoded):
+            encoded['source_item'] = profile_relative_path(
+                encoded['source_path'], encoded.get('profile'))
+        return encoded
+
+    def encode_object(self, obj):
         # json calls default() for every value it cannot serialise, not only for
         # record objects, and it has no set type. ccl's CachedMetadata carries one
         # in `_declarations`, which used to reach the object fallback below and take
@@ -331,6 +514,11 @@ class HindsightEncoder(json.JSONEncoder):
             item['url'] = item.get('ext_id')
 
             item['message'] = f'{item.get("name", "")} ({item.get("version", "")})'
+
+            # Firefox leaves the script and permission fields out of the record. Say
+            # that they were not read, so their absence is not taken for "none".
+            if obj.not_parsed:
+                item['not_parsed'] = list(obj.not_parsed)
 
             return item
 
@@ -641,9 +829,6 @@ class HindsightEncoder(json.JSONEncoder):
 
             item['message'] = f'Original URL: {item["original_url"]}'
 
-            if item.get('data'):
-                item.pop('data', None)
-
             item.pop('row_type', None)
             return item
 
@@ -902,9 +1087,10 @@ class AnalysisSession(object):
                     log.info(f'   - {label}: not parsed; {reason}')
                 elif result.is_partial:
                     log.info(f'   - {label}: parsed {result.count}, '
-                             f'{result.describe_unparsed()}; each one is logged above '
-                             f'as "Unparsed source in {result.key}" / '
-                             f'"Unparsed record in {result.key}"')
+                             f'{result.describe_unparsed()}; each unparsed source is '
+                             f'logged above as "Unparsed source in {result.key}", and '
+                             f'each unparsed record as "Unparsed record in {result.key}" '
+                             f'at the debug level (--log-level debug)')
         if anything:
             sources, records, artifacts = self.unparsed_totals()
             if sources or records:
@@ -1146,7 +1332,14 @@ class AnalysisSession(object):
         When nothing is found the input path itself is returned as a last-resort
         profile, and ``self.used_input_path_as_profile`` is set so callers can
         tell that fallback apart from a real single-profile result.
+
+        Every path returned is normalized (see ``utils.normalize_profile_path``).
+        Each profile path becomes the ``profile`` value on all of that profile's
+        records, so it is normalized here, once, before anything is keyed on it.
         """
+        # Before the detection map is filled: it is keyed by these paths, and run()
+        # looks profiles up in it by the paths returned here.
+        base_path = normalize_profile_path(base_path)
         # Reset detection state so a re-run (and the early count in hindsight.py)
         # don't accumulate stale entries.
         self.detected_profile_families = {}
@@ -1193,28 +1386,76 @@ class AnalysisSession(object):
         else:
             self.display_version = "None"
 
+    # Lists folded from each browser analysis into the session, by attribute name.
+    # parsed_extension_data and parsed_sync_data are Chrome-only for now; a browser
+    # that doesn't have one is skipped.
+    BROWSER_COLLECTIONS = (
+        'parsed_artifacts',
+        'parsed_storage',
+        'parsed_extension_data',
+        'parsed_sync_data',
+        'version',
+        'preferences',
+    )
+
+    def absorb_browser_analysis(self, profile_path, browser_analysis):
+        """Fold one finished browser analysis into this session.
+
+        Collections are folded by attribute name rather than by branching on the
+        browser, so a collection one browser doesn't produce is simply skipped.
+
+        installed_extensions carries no 'presentation' (the nested Extensions
+        worksheet renders it), so it is promoted explicitly here rather than by the
+        loop at the end of this method.
+        """
+        for name in self.BROWSER_COLLECTIONS:
+            values = getattr(browser_analysis, name, None)
+            if values:
+                getattr(self, name).extend(values)
+
+        self.record_profile_results(profile_path, browser_analysis)
+        self.display_version = browser_analysis.display_version
+
+        # hasattr, not a truthiness test: an empty structure is still recorded for the
+        # profile it belongs to.
+        if hasattr(browser_analysis, 'session_structure'):
+            if not hasattr(self, 'session_structures'):
+                self.session_structures = []
+            self.session_structures.append({
+                'profile': profile_path,
+                **browser_analysis.session_structure
+            })
+
+        browser_extensions = getattr(browser_analysis, 'installed_extensions', None)
+        if browser_extensions and browser_extensions.get('data'):
+            if not getattr(self, 'installed_extensions', None):
+                self.installed_extensions = {'data': []}
+            self.installed_extensions.setdefault('data', [])
+            self.installed_extensions['data'].extend(browser_extensions['data'])
+
+        for item, value in browser_analysis.__dict__.items():
+            if isinstance(value, dict):
+                try:
+                    # A {'presentation': ..., 'data': ...} attribute is a renderable
+                    # block; promote it so the session carries it into the report.
+                    if value.get('presentation') and value.get('data'):
+                        self.promote_object_to_analysis_session(item, value)
+                except Exception as e:
+                    log.info(f'Exception occurred while analyzing {item} for analysis session promotion: {e}')
+
     def run(self):
         if self.selected_output_format is None:
             self.selected_output_format = self.available_output_formats[-1]
 
         # If the timezone exists as a string, convert it to a tzinfo object
         if self.timezone is not None and isinstance(self.timezone, str):
-            try:
-                self.timezone = ZoneInfo(self.timezone)
-            except ZoneInfoNotFoundError:
+            timezone = parse_timezone(self.timezone)
+            if timezone is None:
                 log.warning("Couldn't understand timezone; using UTC.")
-                self.timezone = datetime.timezone.utc
+                timezone = datetime.timezone.utc
+            self.timezone = timezone
         elif self.timezone is None:
             self.timezone = datetime.timezone.utc
-
-        # Give this run its own subdirectory of the temp directory. Copies inside it are
-        # named only after the database (<temp_dir>/History), and the default temp path is
-        # a fixed location next to the binary, so two Hindsight runs at once would write
-        # to the same <temp_dir>/History and each could end up parsing the other's profile
-        # data -- or delete the directory while the other was still reading from it.
-        # Isolating per run also keeps each run's cleanup from touching another's files.
-        if self.temp_dir:
-            self.temp_dir = os.path.join(self.temp_dir, f'run-{os.getpid()}-{uuid.uuid4().hex[:8]}')
 
         # Redact secret values before dumping the options. Log files are routinely
         # attached to bug reports, so the key names are kept (useful for confirming
@@ -1223,7 +1464,16 @@ class AnalysisSession(object):
         if loggable_options.get('api_keys'):
             loggable_options['api_keys'] = {
                 key_name: '<redacted>' for key_name in loggable_options['api_keys']}
-        log.debug("Options: " + str(loggable_options))
+        # INFO rather than DEBUG: this is the run's own record of what it was asked to
+        # do, so it belongs in a default-level log.
+        log.info("Options: " + str(loggable_options))
+
+        # A separate cache directory (-c) is spelled the way profile paths are (see
+        # find_browser_profiles); otherwise records from it carry the path as typed,
+        # with / and \ mixed once os.path.join extends it. Kept in a local rather
+        # than written back, so self.cache_path stays as configured: a run refused
+        # below, then retried, normalizes the configured path afresh.
+        cache_path = normalize_profile_path(self.cache_path)
 
         # Normalize the optional -b/--browser_type override. When set, it forces a
         # single family for every discovered profile (case-insensitive); when unset,
@@ -1240,6 +1490,12 @@ class AnalysisSession(object):
 
         # Analysis start time
         log.info("Starting analysis")
+        # A Hindsight older than the profile it reads can't place that profile's Chrome
+        # version, so say where this copy's knowledge stops.
+        newest_chrome = max(chromium_schema_versions.RELEASE_TAGS)
+        log.info(f'Chrome version data goes up to Chrome {newest_chrome} (generated '
+                 f'{chromium_schema_versions.GENERATED}); a profile from a newer Chrome is '
+                 f'reported as {newest_chrome} at most.')
         if self.artifact_filter.is_active:
             log.info(f'Artifact selection in effect -- {self.artifact_filter.describe()}')
 
@@ -1251,7 +1507,7 @@ class AnalysisSession(object):
             log.error(fail_message)
             self.fatal_error = fail_message
             return False
-        log.debug("Input directory contents: " + str(input_listing))
+        log.info("Input directory contents: " + str(input_listing))
 
         # Search input directory for browser profiles to analyze
         input_profiles = self.find_browser_profiles(self.input_path)
@@ -1277,81 +1533,108 @@ class AnalysisSession(object):
             if pipeline == "chrome":
                 browser_analysis = Chrome(found_profile_path, browser_name=profile_browser_type,
                                           available_decrypts=self.available_decrypts,
-                                          cache_path=self.cache_path, timezone=self.timezone,
+                                          cache_path=cache_path, timezone=self.timezone,
                                           no_copy=self.no_copy, temp_dir=self.temp_dir,
                                           originator_guids=self.originator_guids,
                                           artifact_filter=self.artifact_filter)
                 browser_analysis.process(api_keys=self.api_keys)
-                self.parsed_artifacts.extend(browser_analysis.parsed_artifacts)
-                self.parsed_storage.extend(browser_analysis.parsed_storage)
-                self.parsed_extension_data.extend(browser_analysis.parsed_extension_data)
-                self.parsed_sync_data.extend(browser_analysis.parsed_sync_data)
-                self.record_profile_results(found_profile_path, browser_analysis)
-                self.version.extend(browser_analysis.version)
-                self.display_version = browser_analysis.display_version
-                self.preferences.extend(browser_analysis.preferences)
-                if hasattr(browser_analysis, 'session_structure'):
-                    if not hasattr(self, 'session_structures'):
-                        self.session_structures = []
-                    self.session_structures.append({
-                        'profile': found_profile_path,
-                        **browser_analysis.session_structure
-                    })
-
-                # installed_extensions no longer carries a 'presentation' (it is rendered by
-                # the dedicated nested Extensions worksheet), so promote it explicitly here
-                # rather than via promote_object_to_analysis_session().
-                browser_extensions = getattr(browser_analysis, 'installed_extensions', None)
-                if browser_extensions and browser_extensions.get('data'):
-                    if not getattr(self, 'installed_extensions', None):
-                        self.installed_extensions = {'data': []}
-                    self.installed_extensions.setdefault('data', [])
-                    self.installed_extensions['data'].extend(browser_extensions['data'])
-
-                for item in browser_analysis.__dict__:
-                    if isinstance(browser_analysis.__dict__[item], dict):
-                        try:
-                            # If the browser_analysis attribute has 'presentation' and 'data' subkeys, promote from
-                            if browser_analysis.__dict__[item].get('presentation') and \
-                                    browser_analysis.__dict__[item].get('data'):
-                                self.promote_object_to_analysis_session(item, browser_analysis.__dict__[item])
-                        except Exception as e:
-                            log.info(f'Exception occurred while analyzing {item} for analysis session promotion: {e}')
+                self.absorb_browser_analysis(found_profile_path, browser_analysis)
 
             elif pipeline == "firefox":
                 browser_analysis = Firefox(found_profile_path, browser_name=profile_browser_type,
-                                           cache_path=self.cache_path,
+                                           cache_path=cache_path,
                                            timezone=self.timezone,
                                            no_copy=self.no_copy, temp_dir=self.temp_dir,
                                            artifact_filter=self.artifact_filter)
                 browser_analysis.process()
-                self.parsed_artifacts.extend(browser_analysis.parsed_artifacts)
-                self.parsed_storage.extend(browser_analysis.parsed_storage)
-                self.record_profile_results(found_profile_path, browser_analysis)
-                self.version.extend(browser_analysis.version)
-                self.display_version = browser_analysis.display_version
-                self.preferences.extend(browser_analysis.preferences)
-                if hasattr(browser_analysis, 'session_structure'):
-                    if not hasattr(self, 'session_structures'):
-                        self.session_structures = []
-                    self.session_structures.append({
-                        'profile': found_profile_path,
-                        **browser_analysis.session_structure
-                    })
-
-                for item in browser_analysis.__dict__:
-                    if isinstance(browser_analysis.__dict__[item], dict):
-                        try:
-                            if browser_analysis.__dict__[item].get('presentation') and \
-                                    browser_analysis.__dict__[item].get('data'):
-                                self.promote_object_to_analysis_session(item, browser_analysis.__dict__[item])
-                        except Exception as e:
-                            log.info(f'Exception occurred while analyzing {item} for analysis session promotion: {e}')
+                self.absorb_browser_analysis(found_profile_path, browser_analysis)
 
         self.apply_originator_visit_sources()
+        self.apply_etag_analysis()
         self.generate_display_version()
         self.log_unparsed_summary()
         return True
+
+    def apply_etag_analysis(self):
+        """Decode the ETag on each download and cache record.
+
+        Most servers build an ETag from the file's modification time and size, so it
+        can say when the file was last changed on the server and how big it was. Each
+        decode is checked against the Last-Modified header and the byte count stored
+        with the same response; see pyhindsight/lib/etag.py for the formats.
+        """
+        decoded_count = 0
+        for item in self.parsed_artifacts:
+            if not getattr(item, 'etag', None):
+                continue
+
+            content_encoding = encoded_size = encoded_md5 = None
+            if isinstance(item, WebBrowser.DownloadItem):
+                size = item.total_bytes
+                reference_time = item.start_time
+                reference_label = 'the download'
+                size_label = 'total bytes'
+                body = None
+            else:
+                # body_sha256 is only set when the cached bytes are the resource itself
+                # rather than a still-encoded copy, which is also the condition for
+                # their length and hash to be comparable with the ETag's.
+                body = getattr(item, 'data', None) if getattr(item, 'body_sha256', None) else None
+                size = len(body) if body else None
+                reference_time = item.timestamp
+                reference_label = 'the request'
+                size_label = 'the cached body size'
+                # A server sending a precompressed file builds its ETag from that file,
+                # so the decoded size can match the compressed Content-Length instead.
+                metadata = getattr(item, 'metadata', None)
+                content_range = None
+                if metadata is not None:
+                    try:
+                        content_range = (metadata.get_attribute('content-range') or [None])[0]
+                    except (AttributeError, TypeError):
+                        pass
+                if content_range:
+                    # A range response (206) holds only part of the file, so its length
+                    # and hash say nothing about the ETag. The total after the slash,
+                    # when the server gave one rather than '*', is the file's size.
+                    body = None
+                    size_label = 'the Content-Range total'
+                    try:
+                        size = int(content_range.rpartition('/')[2])
+                    except (TypeError, ValueError):
+                        size = None
+                elif body and metadata is not None:
+                    try:
+                        content_encoding = (metadata.get_attribute('content-encoding') or [None])[0]
+                        encoded_size = int((metadata.get_attribute('content-length') or [0])[0])
+                    except (AttributeError, TypeError, ValueError):
+                        pass
+                    encoded_md5 = getattr(item, 'encoded_md5', None)
+            if not isinstance(reference_time, datetime.datetime) or reference_time.year < 1971:
+                reference_time = None
+
+            try:
+                result = etag.analyze(
+                    item.etag, last_modified=item.last_modified, size=size,
+                    reference_time=reference_time, reference_label=reference_label,
+                    size_label=size_label, body=body, timezone=self.timezone,
+                    content_encoding=content_encoding, encoded_size=encoded_size,
+                    encoded_md5=encoded_md5)
+            except Exception as e:
+                log.warning(f'Could not analyze ETag {item.etag!r}: {e}')
+                continue
+            if result is None:
+                continue
+
+            item.etag_format = result.format
+            item.etag_modified = result.modified.astimezone(self.timezone) if result.modified else None
+            item.etag_size = result.size
+            item.etag_notes = result.summary or None
+            if result.modified is not None or result.size is not None:
+                decoded_count += 1
+
+        if decoded_count:
+            log.info(f' - Decoded a server-side modification time or size from {decoded_count} ETags')
 
     def apply_originator_visit_sources(self):
         if not self.originator_guids:
@@ -1429,6 +1712,8 @@ class AnalysisSession(object):
         console.rule("Running Plugins", style="green")
         console.print()
 
+        custom_plugins = pyhindsight.plugins.find_custom_plugins()
+
         with rich.live.Live(build_plugin_table(), console=console, refresh_per_second=6) as live:
             for plugin in self.selected_plugins:
 
@@ -1466,59 +1751,51 @@ class AnalysisSession(object):
                             self.plugin_results[plugin] = [module.friendlyName, module.version, 'failed']
                             log.info(f" - Failed; {e}")
 
-                for potential_path in sys.path:
-                    # If a subdirectory exists called 'plugins' at the current path, continue on
-                    potential_plugin_path = os.path.join(potential_path, 'plugins')
-                    if os.path.isdir(potential_plugin_path):
-                        try:
-                            # Insert the current plugin location to the system path, so we can import plugin modules by name
-                            sys.path.insert(0, potential_plugin_path)
+                # Then the custom plugins. pyhindsight.plugins.custom_plugin_dirs() says
+                # where they are looked for.
+                for custom_plugin, plugin_dir in custom_plugins:
+                    if custom_plugin != plugin:
+                        continue
+                    if plugin in completed_plugins:
+                        log.info(f" - Skipping '{plugin}'; a plugin with that name has run already")
+                        continue
 
-                            # Get list of available plugins and run them
-                            plugin_listing = os.listdir(potential_plugin_path)
-
-                            for custom_plugin in plugin_listing:
-                                if custom_plugin.endswith(".py") and custom_plugin[0] != '_':
-                                    custom_plugin = custom_plugin.replace(".py", "")
-
-                                    if custom_plugin == plugin:
-                                        # Check to see if we've already run this plugin (likely from a different path)
-                                        if plugin in completed_plugins:
-                                            log.info(f" - Skipping '{plugin}'; a plugin with that name has run already")
-                                            continue
-
-                                        log.debug(f" - Loading '{plugin}' [custom plugin]")
-                                        try:
-                                            module = __import__(plugin)
-                                        except ImportError as e:
-                                            log.error(f" - Error: {e}")
-                                            plugin_rows.append((format_plugin_name(plugin, "unknown"), rich.text.Text("- import failed -", style="red")))
-                                            update_plugin_table(live)
-                                            continue
-                                        try:
-                                            log.info(f" - Running '{module.friendlyName}' plugin")
-                                            plugin_rows.append((format_plugin_name(module.friendlyName, module.version), running_status()))
-                                            update_plugin_table(live)
-                                            parsed_items = module.plugin(self)
-                                            plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), format_plugin_result(parsed_items))
-                                            update_plugin_table(live)
-                                            self.plugin_results[plugin] = [module.friendlyName, module.version, parsed_items]
-                                            log.info(f" - Completed; {parsed_items}")
-                                            completed_plugins.append(plugin)
-                                        except Exception as e:
-                                            plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), rich.text.Text("- failed -", style="red"))
-                                            update_plugin_table(live)
-                                            self.plugin_results[plugin] = [module.friendlyName, module.version, 'failed']
-                                            log.info(f" - Failed; {e}")
-                        except Exception as e:
-                            log.debug(f' - Error loading plugins ({e})')
-                            console.print('  - Error loading plugins')
-                        finally:
-                            # Remove the current plugin location from the system path, so we don't loop over it again
-                            sys.path.remove(potential_plugin_path)
+                    # The full path, so the log shows which file ran.
+                    log.info(f" - Loading '{plugin}' [custom plugin] from "
+                             f"{os.path.join(plugin_dir, plugin + '.py')}")
+                    try:
+                        module = pyhindsight.plugins.load_custom_plugin(plugin, plugin_dir)
+                    except ImportError as e:
+                        log.error(f" - Error: {e}")
+                        plugin_rows.append((format_plugin_name(plugin, "unknown"), rich.text.Text("- import failed -", style="red")))
+                        update_plugin_table(live)
+                        continue
+                    except Exception as e:
+                        log.error(f" - Exception in {plugin} plugin: {e}")
+                        continue
+                    try:
+                        log.info(f" - Running '{module.friendlyName}' plugin")
+                        plugin_rows.append((format_plugin_name(module.friendlyName, module.version), running_status()))
+                        update_plugin_table(live)
+                        parsed_items = module.plugin(self)
+                        plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), format_plugin_result(parsed_items))
+                        update_plugin_table(live)
+                        self.plugin_results[plugin] = [module.friendlyName, module.version, parsed_items]
+                        log.info(f" - Completed; {parsed_items}")
+                        completed_plugins.append(plugin)
+                    except Exception as e:
+                        plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), rich.text.Text("- failed -", style="red"))
+                        update_plugin_table(live)
+                        self.plugin_results[plugin] = [module.friendlyName, module.version, 'failed']
+                        log.info(f" - Failed; {e}")
 
     def generate_excel(self, output_object):
-        workbook = xlsxwriter.Workbook(output_object, {'in_memory': True, 'strings_to_urls': False})
+        # strings_to_formulas is off because write() otherwise turns any string starting
+        # with "=" into a formula, and these strings come from the evidence: a site can
+        # put one in a header, cookie or storage value. Nothing here writes a formula.
+        workbook = xlsxwriter.Workbook(
+            output_object,
+            {'in_memory': True, 'strings_to_urls': False, 'strings_to_formulas': False})
         # Applies to every add_worksheet() call below (xlsxwriter falls back to this
         # attribute when no explicit worksheet_class is passed), so a None in any column
         # blanks that cell instead of silently dropping the rest of the row.
@@ -1541,22 +1818,7 @@ class AnalysisSession(object):
             used_sheet_names.add(name.lower())
             return name
 
-        def source_item(source, profile):
-            """Render a source path relative to its Profile (Timeline convention),
-            so Profile + this value together form the full path. Falls back to the
-            absolute path when the source isn't under the profile (or on a different
-            drive)."""
-            source = source or ''
-            if source and profile:
-                try:
-                    rel = os.path.relpath(source, profile)
-                    if not rel.startswith('..'):
-                        return rel
-                except ValueError:
-                    pass  # different drives on Windows -> keep absolute path
-            return source
-
-        w = workbook.add_worksheet('Timeline')
+        w = RolloverWorksheet(workbook, 'Timeline', get_unique_sheet_name)
         used_sheet_names.add('timeline')
 
         # Define cell formats
@@ -1601,7 +1863,8 @@ class AnalysisSession(object):
         w.merge_range('A1:I1', f'Hindsight Internet History Forensics (v{__version__}) - Timeline', title_header_format)
         w.merge_range('J1:W1', 'URL Visit Specific', center_header_format)
         w.merge_range('X1:AC1', 'Download Specific', center_header_format)
-        w.merge_range('AD1:AG1', 'Cache Specific', center_header_format)
+        w.merge_range('AD1:AF1', 'Download & Cache Specific', center_header_format)
+        w.merge_range('AG1:AH1', 'Cache Specific', center_header_format)
 
         # Write column headers
         w.write(1, 0, 'Type', header_format)
@@ -1635,8 +1898,9 @@ class AnalysisSession(object):
         w.write(1, 28, 'Tab URL', header_format)
         w.write(1, 29, 'ETag', header_format)
         w.write(1, 30, 'Last Modified', header_format)
-        w.write(1, 31, 'All HTTP Headers', header_format)
-        w.write(1, 32, 'Body SHA256', header_format)
+        w.write(1, 31, f'ETag Decoded ({self.timezone})', header_format)
+        w.write(1, 32, 'All HTTP Headers', header_format)
+        w.write(1, 33, 'Body SHA256', header_format)
 
         # Set column widths
         w.set_column('A:A', 16)  # Type
@@ -1671,10 +1935,28 @@ class AnalysisSession(object):
         # Common between Downloads and Cache
         w.set_column('AD:AD', 12)  # ETag
         w.set_column('AE:AE', 27)  # Last Modified
+        w.set_column('AF:AF', 70)  # ETag Decoded
 
         # Cache Specific
-        w.set_column('AF:AF', 30)  # HTTP Headers
-        w.set_column('AG:AG', 66)  # Body SHA256 (64 hex characters)
+        w.set_column('AG:AG', 30)  # HTTP Headers
+        w.set_column('AH:AH', 66)  # Body SHA256 (64 hex characters)
+
+        def write_etag_analysis(row, item, value_format):
+            # One readable cell here; SQLite and JSONL keep the parts as separate fields
+            # for querying. Set by apply_etag_analysis, so absent on items that never
+            # went through a run. An unrecognized ETag says nothing beyond the ETag
+            # column beside it, so its cell is left empty here.
+            etag_format = getattr(item, 'etag_format', None)
+            if not etag_format or etag_format == 'Unrecognized':
+                return
+            parts = [etag_format]
+            if getattr(item, 'etag_modified', None) is not None:
+                parts.append(f'modified {friendly_date(item.etag_modified)}')
+            if getattr(item, 'etag_size', None) is not None:
+                parts.append(f'{item.etag_size:,} bytes')
+            if getattr(item, 'etag_notes', None):
+                parts.append(item.etag_notes)
+            w.write(row, 31, ' | '.join(parts), value_format)
 
         # Start at the row after the headers and begin writing out the items in parsed_artifacts
         row_number = 2
@@ -1756,9 +2038,10 @@ class AnalysisSession(object):
                     w.write_string(row_number, 25, open_friendly, green_value_format)  # opened
                     w.write(row_number, 29, item.etag, green_value_format)  # ETag
                     w.write(row_number, 30, item.last_modified, green_value_format)  # Last Modified
+                    write_etag_analysis(row_number, item, green_value_format)
                     request_headers = getattr(item, 'request_headers', None)
                     if request_headers:
-                        w.write(row_number, 31, str(request_headers), green_value_format)  # headers
+                        w.write(row_number, 32, str(request_headers), green_value_format)  # headers
 
                 elif item.row_type.startswith("bookmark folder"):
                     w.write_string(row_number, 0, item.row_type, red_type_format)  # record_type
@@ -1801,8 +2084,9 @@ class AnalysisSession(object):
                     w.write(row_number, 7, item.source_item or '', gray_value_format)  # Source Item
                     w.write(row_number, 29, item.etag, gray_value_format)  # ETag
                     w.write(row_number, 30, item.last_modified, gray_value_format)  # Last Modified
-                    w.write(row_number, 31, item.http_headers_str, gray_value_format)  # headers
-                    w.write(row_number, 32, item.body_sha256, gray_value_format)  # Body SHA256
+                    write_etag_analysis(row_number, item, gray_value_format)
+                    w.write(row_number, 32, item.http_headers_str, gray_value_format)  # headers
+                    w.write(row_number, 33, item.body_sha256, gray_value_format)  # Body SHA256
 
                 elif item.row_type.startswith("local storage"):
                     w.write_string(row_number, 0, item.row_type, gray_type_format)  # record_type
@@ -1968,12 +2252,12 @@ class AnalysisSession(object):
         w.freeze_panes(2, 0)  # Freeze top row
         # Items with no usable timestamp are sorted to the end (see timeline_sort_key)
         # rather than dated to the epoch and hidden, so no row filter is applied here.
-        w.autofilter(1, 0, row_number, 32)  # Add autofilter
+        w.autofilter(1, 0, row_number, 33)  # Add autofilter
 
         ##############################
         # Storage worksheet
         ##############################
-        s = workbook.add_worksheet('Storage')
+        s = RolloverWorksheet(workbook, 'Storage', get_unique_sheet_name)
         used_sheet_names.add('storage')
         # Title bar
         s.merge_range('A1:G1', f'Hindsight Internet History Forensics (v{__version__}) - Storage', title_header_format)
@@ -2031,7 +2315,7 @@ class AnalysisSession(object):
                     s.write(row_number, 4, friendly_date(item.last_modified), black_date_format)
                     s.write(row_number, 5, item.interpretation, black_value_format)
                     s.write(row_number, 6, item.profile, black_value_format)
-                    s.write(row_number, 7, source_item(item.source_path, item.profile), black_value_format)
+                    s.write(row_number, 7, (profile_relative_path(item.source_path, item.profile) or ''), black_value_format)
                     s.write_number(row_number, 10, item.seq, black_value_format)
                     s.write_string(row_number, 11, item.state, black_value_format)
                     s.write(row_number, 12, item.file_exists, black_value_format)
@@ -2047,7 +2331,7 @@ class AnalysisSession(object):
                     s.write(row_number, 4, friendly_date(item.last_modified), black_date_format)
                     s.write(row_number, 5, item.interpretation, black_value_format)
                     s.write(row_number, 6, item.profile, black_value_format)
-                    s.write(row_number, 7, source_item(item.source_path, item.profile), black_value_format)
+                    s.write(row_number, 7, (profile_relative_path(item.source_path, item.profile) or ''), black_value_format)
                     s.write_number(row_number, 10, item.seq, black_value_format)
                     s.write_string(row_number, 11, item.state, black_value_format)
 
@@ -2058,7 +2342,7 @@ class AnalysisSession(object):
                     s.write_string(row_number, 3, item.value, black_value_format)
                     s.write(row_number, 5, item.interpretation, black_value_format)
                     s.write(row_number, 6, item.profile, black_value_format)
-                    s.write(row_number, 7, source_item(item.source_path, item.profile), black_value_format)
+                    s.write(row_number, 7, (profile_relative_path(item.source_path, item.profile) or ''), black_value_format)
                     s.write(row_number, 8, item.database, black_value_format)
                     s.write(row_number, 9, item.object_store, black_value_format)
                     s.write_number(row_number, 10, item.seq, black_value_format)
@@ -2071,7 +2355,7 @@ class AnalysisSession(object):
                     s.write_string(row_number, 3, item.value, black_value_format)
                     s.write(row_number, 5, item.interpretation, black_value_format)
                     s.write(row_number, 6, item.profile, black_value_format)
-                    s.write(row_number, 7, source_item(item.source_path, item.profile), black_value_format)
+                    s.write(row_number, 7, (profile_relative_path(item.source_path, item.profile) or ''), black_value_format)
                     # s.write(row_number, 8, item.database, black_value_format)
                     s.write_number(row_number, 10, item.seq, black_value_format)
                     s.write_string(row_number, 11, item.state, black_value_format)
@@ -2090,7 +2374,7 @@ class AnalysisSession(object):
         #########################################
         # Service Workers worksheet
         #########################################
-        sw = workbook.add_worksheet('Service Workers')
+        sw = RolloverWorksheet(workbook, 'Service Workers', get_unique_sheet_name)
         used_sheet_names.add('service workers')
 
         # Title bar
@@ -2278,7 +2562,7 @@ class AnalysisSession(object):
             sw.write(row, 3, item.value or '', body_value_fmt)
             sw.write(row, 4, friendly_date(mod_time), body_date_fmt)
             sw.write_string(row, 5, item.profile or '', body_value_fmt)
-            sw.write_string(row, 6, source_item(item.source_path, item.profile), body_value_fmt)
+            sw.write_string(row, 6, (profile_relative_path(item.source_path, item.profile) or ''), body_value_fmt)
 
             reg_id = _g(item, 'registration_id')
             if reg_id is not None:
@@ -2566,7 +2850,7 @@ class AnalysisSession(object):
         #########################################
         # Extension Data worksheet
         #########################################
-        ext = workbook.add_worksheet('Extension Data')
+        ext = RolloverWorksheet(workbook, 'Extension Data', get_unique_sheet_name)
         used_sheet_names.add('extension data')
         # Title bar
         ext.merge_range('A1:G1', f'Hindsight Internet History Forensics (v{__version__}) - Extension Data', title_header_format)
@@ -2613,7 +2897,7 @@ class AnalysisSession(object):
                     ext.write_string(row_number, 4, item.value, black_value_format)
                     ext.write(row_number, 5, item.interpretation, black_value_format)
                     ext.write(row_number, 6, item.profile, black_value_format)
-                    ext.write(row_number, 7, source_item(item.source_path, item.profile), black_value_format)
+                    ext.write(row_number, 7, (profile_relative_path(item.source_path, item.profile) or ''), black_value_format)
                     ext.write(row_number, 8, item.offset, black_value_format)
                     ext.write_number(row_number, 9, item.seq, black_value_format)
                     ext.write_string(row_number, 10, item.state, black_value_format)
@@ -2631,7 +2915,7 @@ class AnalysisSession(object):
         #########################################
         # Sync Data worksheet
         #########################################
-        sync_ws = workbook.add_worksheet('Sync Data')
+        sync_ws = RolloverWorksheet(workbook, 'Sync Data', get_unique_sheet_name)
         used_sheet_names.add('sync data')
         # Title bar
         sync_ws.merge_range('A1:E1', f'Hindsight Internet History Forensics (v{__version__}) - Sync Data', title_header_format)
@@ -2671,7 +2955,7 @@ class AnalysisSession(object):
                     sync_ws.write_string(row_number, 2, item.value, black_value_format)
                     sync_ws.write(row_number, 3, item.interpretation, black_value_format)
                     sync_ws.write(row_number, 4, item.profile, black_value_format)
-                    sync_ws.write(row_number, 5, source_item(item.source_path, item.profile), black_value_format)
+                    sync_ws.write(row_number, 5, (profile_relative_path(item.source_path, item.profile) or ''), black_value_format)
                     sync_ws.write(row_number, 6, item.offset, black_value_format)
                     sync_ws.write_number(row_number, 7, item.seq, black_value_format)
                     sync_ws.write_string(row_number, 8, item.state, black_value_format)
@@ -2701,7 +2985,7 @@ class AnalysisSession(object):
         def write_presentation_sheet(d, sheet_label):
             """Render one plugin/preferences 'presentation' block as its own worksheet."""
             sheet_name = get_unique_sheet_name(d['presentation']['title'])
-            p = workbook.add_worksheet(sheet_name)
+            p = RolloverWorksheet(workbook, sheet_name, get_unique_sheet_name)
             title = d['presentation']['title']
             if 'version' in d['presentation']:
                 title += f" (v{d['presentation']['version']})"
@@ -2757,7 +3041,7 @@ class AnalysisSession(object):
             WINDOW_TYPES = {0: 'Normal', 1: 'App', 2: 'App Popup', 3: 'DevTools'}
 
             try:
-                sess_ws = workbook.add_worksheet(get_unique_sheet_name('Sessions'))
+                sess_ws = RolloverWorksheet(workbook, get_unique_sheet_name('Sessions'), get_unique_sheet_name)
 
                 # Title bar
                 sess_ws.merge_range('A1:I1', f'Hindsight Internet History Forensics (v{__version__})'
@@ -2832,7 +3116,10 @@ class AnalysisSession(object):
                         row_number += 1
 
                         # Get tabs in this window, sorted by index
-                        window_tabs = [(tid, t) for tid, t in tabs.items() if t.get('window_id') == window_id]
+                        # Closed tabs are kept in the structure for their timeline rows, but
+                        # are no longer in the window.
+                        window_tabs = [(tid, t) for tid, t in tabs.items()
+                                       if t.get('window_id') == window_id and not t.get('closed')]
                         window_tabs.sort(key=lambda x: x[1].get('index', 999))
                         selected_tab_index = win.get('selected_tab_index')
 
@@ -2908,7 +3195,7 @@ class AnalysisSession(object):
         installed_extensions = getattr(self, 'installed_extensions', None)
         if installed_extensions and installed_extensions.get('data'):
             try:
-                ext_ws = workbook.add_worksheet(get_unique_sheet_name('Extensions'))
+                ext_ws = RolloverWorksheet(workbook, get_unique_sheet_name('Extensions'), get_unique_sheet_name)
 
                 # Title bar
                 ext_ws.merge_range('A1:H1', f'Hindsight Internet History Forensics (v{__version__})'
@@ -2999,6 +3286,8 @@ class AnalysisSession(object):
                         # the path into the notation so the lead travels with the row.
                         name = f'<unpacked - {unpacked_path}>' if unpacked_path else ext_id
                     parts = [f'{name} ({ext_id})']
+                    if getattr(ext, 'version', None):
+                        parts.append(f'Version: {ext.version}')
                     if getattr(ext, 'state', None):
                         parts.append(f'State: {ext.state}')
                     # 'source' = which artifacts the extension was found in (presence),
@@ -3012,6 +3301,9 @@ class AnalysisSession(object):
                         parts.append('From Web Store')
                     if getattr(ext, 'was_installed_by_default', None):
                         parts.append('Default-installed')
+                    # Firefox only: addon signing, from extensions.json signedState.
+                    if getattr(ext, 'signed_state', None):
+                        parts.append(f'Signing: {ext.signed_state}')
                     if getattr(ext, 'install_time', None):
                         parts.append(f'Installed: {fmt_date(ext.install_time)}')
                     if getattr(ext, 'update_time', None):
@@ -3087,7 +3379,17 @@ class AnalysisSession(object):
                         write_script_row(f'{base} ({tag})', cs, rec_format, rec_center_format)
                         wrote_child = True
 
-                    if not wrote_child:
+                    # What the parser for this browser never reads. Written even when
+                    # there are rows above, and instead of the placeholder below, which
+                    # would say there are no content scripts when nobody looked.
+                    not_parsed = getattr(ext, 'not_parsed', None)
+                    if not_parsed:
+                        ext_ws.write(row_number, 0, '', none_format)
+                        ext_ws.write_string(row_number, 1, 'not parsed by Hindsight', none_format)
+                        ext_ws.write_string(row_number, 2, ', '.join(not_parsed), none_format)
+                        ext_ws.write_string(row_number, 7, profile, none_format)
+                        row_number += 1
+                    elif not wrote_child:
                         ext_ws.write(row_number, 0, '', none_format)
                         ext_ws.write_string(row_number, 1, '(no declarative content scripts)', none_format)
                         ext_ws.write_string(row_number, 7, profile, none_format)
@@ -3107,7 +3409,8 @@ class AnalysisSession(object):
         # Stable sort preserves insertion order within a group (e.g. multiple per-profile
         # Preferences/Sessions sheets) and sends any unlisted sheet to the end.
         def _tab_order(ws):
-            name = ws.name
+            # A continuation such as "Storage (2)" sorts with the sheet it continues.
+            name = re.sub(r' \(\d+\)$', '', ws.name)
             if name == 'Timeline':
                 return 0
             if name.startswith('Sessions'):
@@ -3149,27 +3452,89 @@ class AnalysisSession(object):
                 # Hindsight over the cached bytes. Separate columns because separate
                 # provenance: one is evidence, the other is a measurement of it.
                 'mime_type TEXT, referrer TEXT, tab_url TEXT, download_source TEXT, hash TEXT, guid TEXT, '
-                'body_sha256 TEXT)')
+                'body_sha256 TEXT, '
+                # Decoded from `etag` by Hindsight (see pyhindsight/lib/etag.py); appended
+                # rather than placed beside it so existing column positions are unchanged.
+                'etag_format TEXT, etag_modified TEXT, etag_size INT, etag_notes TEXT, '
+                # The tab and window a visit (from context_annotations) or session row
+                # belongs to, appended for the same reason. TEXT because Firefox's are
+                # labels Hindsight assigns ('w0', 'w0.t1') where Chrome's are numbers.
+                # session_id is the session row's own tab (or, for a window event, window).
+                'tab_id TEXT, window_id TEXT, session_id TEXT)')
+
+            # The windows open when the browser last saved its session, and their tabs in
+            # order: the structure behind the Sessions sheet, matching the JSONL
+            # :session:window records. window_id matches the timeline's window_id.
+            c.execute(
+                'CREATE TABLE session_windows(profile TEXT, browser TEXT, window_id TEXT, timestamp TEXT, '
+                'window_type TEXT, window_state TEXT, x INT, y INT, width INT, height INT, app_name TEXT, '
+                'active BOOL, selected_tab_index INT, tab_count INT)')
+            c.execute(
+                'CREATE TABLE session_tabs(profile TEXT, window_id TEXT, tab_id TEXT, tab_index INT, '
+                'selected BOOL, pinned BOOL, tab_group TEXT, extension_app_id TEXT, user_agent_override TEXT, '
+                'selected_nav_index INT, navigation_count INT, url TEXT, title TEXT)')
 
             c.execute(
                 'CREATE TABLE storage(type TEXT, origin TEXT, key TEXT, value TEXT, '
                 'modification_time TEXT, interpretation TEXT, profile TEXT, source_path TEXT, '
                 'database TEXT, object_store TEXT, key_type TEXT, key_raw TEXT, '
                 'seq INT, state INT, state_friendly TEXT, file_exists BOOL, file_size INT, '
-                'magic_results TEXT, file_sha256 TEXT)')
+                'magic_results TEXT, file_sha256 TEXT, '
+                # Appended, like the other late columns, so positions are unchanged.
+                # Filled after the inserts; see source_item_tables below.
+                'source_item TEXT)')
+
+            # Service Worker records get their own table, as they get their own XLSX sheet.
+            # In `storage` their registration, resource, script and cache fields could only
+            # be packed into `value`. After the columns every table shares, each column is
+            # named for an item attribute, which is also the record's JSONL key, so a SQL
+            # query and a JSONL filter use the same field names. One row per item; a column
+            # that does not apply to a record's type is NULL.
+            service_worker_columns = (
+                ('scope_url', 'TEXT'), ('script_url', 'TEXT'), ('url', 'TEXT'),
+                ('request_url', 'TEXT'), ('final_url', 'TEXT'), ('storage_key', 'TEXT'),
+                ('origin_hash', 'TEXT'), ('registration_id', 'INT'), ('version_id', 'INT'),
+                ('resource_id', 'INT'), ('resource_state', 'TEXT'), ('is_active', 'BOOL'),
+                ('has_fetch_handler', 'BOOL'), ('script_type', 'TEXT'), ('update_via_cache', 'TEXT'),
+                ('navigation_preload_enabled', 'BOOL'), ('navigation_preload_header', 'TEXT'),
+                ('resources_total_size_bytes', 'INT'), ('http_status', 'TEXT'), ('content_type', 'TEXT'),
+                ('request_method', 'TEXT'), ('response_status', 'INT'), ('response_status_text', 'TEXT'),
+                ('response_type', 'TEXT'), ('response_mime_type', 'TEXT'), ('size_bytes', 'INT'),
+                ('sha256_checksum', 'TEXT'), ('body_size', 'INT'), ('body_sha256', 'TEXT'),
+                ('body_sha256_match', 'BOOL'), ('cache_name', 'TEXT'), ('cache_uuid', 'TEXT'),
+                ('user_data_key', 'TEXT'), ('subsystem', 'TEXT'), ('raw_value_size', 'INT'),
+                ('script_response_time', 'TEXT'), ('response_time', 'TEXT'), ('request_time', 'TEXT'),
+                ('entry_time', 'TEXT'), ('event_time', 'TEXT'), ('source_file', 'TEXT'),
+            )
+            service_worker_time_columns = {
+                'script_response_time', 'response_time', 'request_time', 'entry_time', 'event_time'}
+            service_worker_shared_columns = (
+                'type, origin, key, value, modification_time, interpretation, profile, source_path, '
+                'seq, state, state_friendly')
+            c.execute(
+                'CREATE TABLE service_workers(type TEXT, origin TEXT, key TEXT, value TEXT, '
+                'modification_time TEXT, interpretation TEXT, profile TEXT, source_path TEXT, '
+                'seq INT, state INT, state_friendly TEXT, '
+                + ', '.join(f'{name} {sql_type}' for name, sql_type in service_worker_columns)
+                + ', source_item TEXT)')
+            service_worker_insert = (
+                f'INSERT INTO service_workers ({service_worker_shared_columns}, '
+                + ', '.join(name for name, _ in service_worker_columns) + ') VALUES ('
+                + ', '.join(['?'] * (11 + len(service_worker_columns))) + ')')
 
             c.execute(
                 'CREATE TABLE installed_extensions(name TEXT, description TEXT, version TEXT, ext_id TEXT, '
-                'profile TEXT, permissions TEXT, manifest TEXT)')
+                'profile TEXT, permissions TEXT, manifest TEXT, not_parsed TEXT)')
 
             c.execute(
                 'CREATE TABLE extension_data(type TEXT, name TEXT, extension_id TEXT, key TEXT, value TEXT, '
                 'interpretation TEXT, profile TEXT, source_path TEXT, offset INT, seq INT, state INT, '
-                'state_friendly TEXT, was_compressed BOOL)')
+                'state_friendly TEXT, was_compressed BOOL, source_item TEXT)')
 
             c.execute(
                 'CREATE TABLE sync_data(type TEXT, key TEXT, value TEXT, interpretation TEXT, profile TEXT, '
-                'source_path TEXT, offset INT, seq INT, state INT, state_friendly TEXT, file_type TEXT)')
+                'source_path TEXT, offset INT, seq INT, state INT, state_friendly TEXT, file_type TEXT, '
+                'source_item TEXT)')
 
             c.execute(
                 'CREATE TABLE preferences(group_name TEXT, name TEXT, value TEXT, description TEXT, title TEXT)')
@@ -3183,6 +3548,15 @@ class AnalysisSession(object):
                 if isinstance(pref_item, dict):
                     return pref_item.get(field_name)
                 return getattr(pref_item, field_name, None)
+
+            def preference_cell(value):
+                # Some preference values are dicts or lists (an account's
+                # accountcapability_overrides, a policy object), which sqlite3 cannot bind:
+                # one used to fail the whole SQLite output. Stored as JSON, as the
+                # Preferences sheet renders them.
+                if isinstance(value, (dict, list)):
+                    return json.dumps(value, sort_keys=True, default=str)
+                return value
 
             def is_empty(value):
                 return value is None or value == ''
@@ -3209,17 +3583,24 @@ class AnalysisSession(object):
                     return str(value)
                 return value
 
+            def etag_columns(item):
+                # Set by apply_etag_analysis; absent on items that never went through a run.
+                return (getattr(item, 'etag_format', None),
+                        sql_date(friendly_date(getattr(item, 'etag_modified', None))),
+                        getattr(item, 'etag_size', None), getattr(item, 'etag_notes', None))
+
+            unhandled_timeline = collections.Counter()
             for item in self.parsed_artifacts:
                 if item.row_type.startswith('url'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, interpretation, profile, source_item, '
                         'visit_source, visit_id, from_visit, opener_visit, visit_duration, visit_count, typed_count, '
-                        'url_hidden, transition) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'url_hidden, transition, tab_id, window_id) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.interpretation,
                          item.profile, item.source_item, item.visit_source, item.visit_id, item.from_visit,
                          item.opener_visit, item.visit_duration, item.visit_count, item.typed_count, item.hidden,
-                         item.transition_friendly))
+                         item.transition_friendly, getattr(item, 'tab_id', None), getattr(item, 'window_id', None)))
 
                 elif item.row_type.startswith('media'):
                     if item.source_title:
@@ -3246,15 +3627,17 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item, '
                         'interrupt_reason, danger_type, opened, etag, last_modified, '
-                        'mime_type, referrer, tab_url, download_source, hash, guid, http_headers) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'mime_type, referrer, tab_url, download_source, hash, guid, http_headers, '
+                        'etag_format, etag_modified, etag_size, etag_notes) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.status_friendly, item.value,
                          item.interpretation, item.profile, item.source_item, item.interrupt_reason_friendly,
                          item.danger_type_friendly, item.opened, item.etag, sql_date(item.last_modified),
                          getattr(item, 'mime_type', None), getattr(item, 'referrer', None),
                          getattr(item, 'tab_url', None), getattr(item, 'download_source', None),
                          getattr(item, 'hash', None), getattr(item, 'guid', None),
-                         str(item.request_headers) if getattr(item, 'request_headers', None) else None))
+                         str(item.request_headers) if getattr(item, 'request_headers', None) else None,
+                         *etag_columns(item)))
 
                 elif item.row_type.startswith('bookmark folder'):
                     c.execute(
@@ -3287,12 +3670,13 @@ class AnalysisSession(object):
                 elif item.row_type.startswith('cache'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item, '
-                        'etag, last_modified, http_headers, body_sha256)'
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'etag, last_modified, http_headers, body_sha256, '
+                        'etag_format, etag_modified, etag_size, etag_notes)'
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.data_summary,
                          item.locations, item.interpretation, item.profile, item.source_item,
                          item.etag, sql_date(item.last_modified), item.http_headers_str,
-                         item.body_sha256))
+                         item.body_sha256, *etag_columns(item)))
 
                 elif item.row_type.startswith('login'):
                     c.execute(
@@ -3301,12 +3685,43 @@ class AnalysisSession(object):
                         (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
-                elif item.row_type.startswith(('preference', 'site setting', 'notification', 'session', 'permission action', 'profile creation')):
+                elif item.row_type.startswith('session ('):
+                    c.execute(
+                        'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item, '
+                        'window_id, session_id) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                         item.interpretation, item.profile, item.source_item,
+                         getattr(item, 'window_id', None), getattr(item, 'session_id', None)))
+
+                elif item.row_type.startswith(('preference', 'site setting', 'notification', 'session',
+                                               'permission action', 'profile creation', 'extension')):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                         (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
+
+                else:
+                    # Previously fell through with no branch and no message, the way every
+                    # Service Worker row used to go missing from the storage table. The
+                    # else matters more than any one branch: it is what makes the next
+                    # unhandled row_type a reported number rather than a silent absence.
+                    unhandled_timeline[item.row_type] += 1
+
+            for row_type, count in unhandled_timeline.most_common():
+                log.error(f'{count} "{row_type}" record(s) are MISSING from the SQLite '
+                          f'timeline table; no INSERT branch handles that row_type')
+
+            def service_worker_cell(name, value):
+                # Times go through sql_date like every other date column. Anything else
+                # sqlite3 cannot bind directly is stored as its text form rather than
+                # failing the insert.
+                if name in service_worker_time_columns or isinstance(value, datetime.datetime):
+                    return sql_date(value)
+                if value is None or isinstance(value, (str, int, float, bytes)):
+                    return value
+                return str(value)
 
             unhandled_storage = collections.Counter()
             for item in self.parsed_storage:
@@ -3339,15 +3754,17 @@ class AnalysisSession(object):
                          item.file_exists, item.file_size, item.magic_results, item.file_sha256))
 
                 elif item.row_type.startswith('service worker'):
+                    # Written to service_workers, not storage; see that table's definition.
                     c.execute(
-                        'INSERT INTO storage (type, origin, key, value, modification_time, '
-                        'interpretation, profile, source_path, seq, state, state_friendly) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, getattr(item, 'origin', None), item.key, item.value,
+                        service_worker_insert,
+                        (item.row_type, getattr(item, 'origin', None), item.key,
+                         service_worker_cell('value', item.value),
                          sql_date(getattr(item, 'last_modified', None)),
                          getattr(item, 'interpretation', None), item.profile,
                          item.source_path, getattr(item, 'seq', None),
-                         state_to_int(item.state), item.state))
+                         state_to_int(item.state), item.state,
+                         *(service_worker_cell(name, getattr(item, name, None))
+                           for name, _ in service_worker_columns)))
 
                 elif item.row_type.startswith('indexed'):
                     c.execute(
@@ -3387,6 +3804,15 @@ class AnalysisSession(object):
                         (item.row_type, item.key, item.value, item.interpretation, item.profile, item.source_path,
                          item.offset, item.seq, state_to_int(item.state), item.state, item.file_type))
 
+            # The profile-relative source_item the XLSX sheets show and JSONL carries,
+            # derived by the same function rather than by each INSERT, so the three
+            # outputs cannot drift apart. source_path keeps the absolute path.
+            output_db.create_function('profile_relative_path', 2, profile_relative_path,
+                                      deterministic=True)
+            for source_item_table in ('storage', 'service_workers', 'extension_data', 'sync_data'):
+                c.execute(f'UPDATE {source_item_table} '
+                          f'SET source_item = profile_relative_path(source_path, profile)')
+
             if self.__dict__.get('installed_extensions'):
                 for extension in self.installed_extensions['data']:
                     # permissions is a parsed list on Chrome records (a JSON string on
@@ -3396,10 +3822,12 @@ class AnalysisSession(object):
                         permissions = json.dumps(permissions)
                     c.execute(
                         'INSERT INTO installed_extensions (name, description, version, ext_id, profile, '
-                        'permissions, manifest) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                        'permissions, manifest, not_parsed) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                         (extension.name, extension.description, extension.version, extension.ext_id,
-                         extension.profile, permissions, extension.manifest))
+                         extension.profile, permissions, extension.manifest,
+                         # What this browser's parser does not read; NULL for Chrome.
+                         ', '.join(extension.not_parsed) or None))
 
             for preference_group in self.preferences:
                 title = preference_group.get('presentation', {}).get('title')
@@ -3422,7 +3850,35 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO preferences (group_name, name, value, description, title) '
                         'VALUES (?, ?, ?, ?, ?)',
-                        (group_value, name_value, value_value, description_value, title))
+                        (group_value, name_value, preference_cell(value_value),
+                         preference_cell(description_value), title))
+
+            for window in self.session_window_records():
+                rect = window.get('window_rect') or {}
+                c.execute(
+                    'INSERT INTO session_windows (profile, browser, window_id, timestamp, window_type, '
+                    'window_state, x, y, width, height, app_name, active, selected_tab_index, tab_count) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    (window.get('profile'), window['source_long'].split(' ')[0], window['window_id'],
+                     # Written like the timeline's times; NULL rather than the epoch when no
+                     # navigation dates the window.
+                     sql_date(friendly_date(datetime.datetime.fromisoformat(window['datetime'])))
+                     if window['timestamp_desc'] != 'Not a time' else None,
+                     window.get('window_type'), window.get('window_state'),
+                     rect.get('x'), rect.get('y'), rect.get('width'), rect.get('height'),
+                     window.get('app_name'), window.get('active'), window.get('selected_tab_index'),
+                     window.get('tab_count')))
+                for tab in window.get('tabs', []):
+                    c.execute(
+                        'INSERT INTO session_tabs (profile, window_id, tab_id, tab_index, selected, pinned, '
+                        'tab_group, extension_app_id, user_agent_override, selected_nav_index, '
+                        'navigation_count, url, title) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        (window.get('profile'), window['window_id'], tab['tab_id'], tab.get('index'),
+                         tab.get('selected'), tab.get('pinned'), tab.get('group'),
+                         tab.get('extension_app_id'), tab.get('user_agent_override'),
+                         tab.get('selected_nav_index'), tab.get('navigation_count'),
+                         tab.get('url'), tab.get('title')))
 
         output_db.close()
 
@@ -3492,11 +3948,15 @@ class AnalysisSession(object):
                         'message': f'{name_value or ""}: {value_value or ""}',
                     }
                     preference_record = {k: v for k, v in preference_record.items() if v is not None}
+                    HindsightEncoder.apply_browser_family(
+                        preference_record, preference_group.get('browser'))
                     write_jsonl_record(preference_record)
             installed_extensions = getattr(self, 'installed_extensions', None)
             if installed_extensions and installed_extensions.get('data'):
                 for extension in installed_extensions['data']:
                     write_jsonl_record(extension)
+            for window_record in self.session_window_records():
+                write_jsonl_record(window_record)
             if unparsed_count:
                 log.error(
                     f'{unparsed_count} record(s) could not be written to JSONL and are '
@@ -3504,3 +3964,78 @@ class AnalysisSession(object):
                     f'them, which it should no longer do for any class:')
                 for name, count in unparsed_types.most_common():
                     log.error(f'  - {count} x {name}')
+
+    def session_window_records(self):
+        """One JSONL record per window in each profile's session structure.
+
+        The Sessions sheet is built from this structure, but until now none of it reached
+        JSONL: the windows open when the browser last saved its session, their size,
+        position and state, and which tabs each holds in what order. Session rows carry
+        a window_id that matches these records.
+        """
+        for session in getattr(self, 'session_structures', None) or []:
+            browser = session.get('browser', 'Chrome')
+            prefix = browser.lower()
+            tabs = session.get('tabs', {})
+            tab_groups = session.get('tab_groups', {})
+            tab_current_urls = session.get('tab_current_urls', {})
+            tab_nav_stacks = session.get('tab_nav_stacks', {})
+            active_window = session.get('active_window')
+
+            for window_id, win in session.get('windows', {}).items():
+                window_tabs = sorted(
+                    ((tid, t) for tid, t in tabs.items()
+                     if t.get('window_id') == window_id and not t.get('closed')),
+                    key=lambda x: (x[1].get('index') is None, x[1].get('index') or 0))
+                selected_tab_index = win.get('selected_tab_index')
+
+                tab_records = []
+                latest = None
+                for tab_id, tab in window_tabs:
+                    url, title = tab_current_urls.get(tab_id, ('', ''))
+                    stack = tab_nav_stacks.get(tab_id, {})
+                    for _, _, when in stack.values():
+                        if isinstance(when, datetime.datetime) and (latest is None or when > latest):
+                            latest = when
+                    group = tab_groups.get(tab.get('group_token'), {}).get('title') if tab.get('group_token') else None
+                    tab_record = {
+                        'tab_id': tab_id,
+                        'index': tab.get('index'),
+                        'selected': tab.get('index') is not None and tab.get('index') == selected_tab_index,
+                        'pinned': bool(tab.get('pinned')),
+                        'group': group,
+                        'extension_app_id': tab.get('extension_app_id'),
+                        'user_agent_override': tab.get('user_agent_override'),
+                        'selected_nav_index': tab.get('selected_nav_index'),
+                        'navigation_count': len(stack),
+                        'url': url or None,
+                        'title': title or None,
+                    }
+                    tab_records.append({k: v for k, v in tab_record.items() if v is not None})
+
+                active = window_id == active_window
+                summary = ' | '.join(part for part in (
+                    win.get('type'), win.get('show_state'), win.get('bounds')) if part)
+                record = {
+                    'source_short': 'WEBHIST',
+                    'source_long': f'{browser} Sessions',
+                    'parser': f'hindsight/{__version__}',
+                    'profile': session.get('profile'),
+                    'data_type': f'{prefix}:session:window',
+                    # A window has no time of its own; its latest navigation says when it
+                    # was last known to be in use.
+                    'timestamp_desc': 'Last Navigation Time' if latest else 'Not a time',
+                    'datetime': latest.isoformat() if latest else '1970-01-01T00:00:00.000000+00:00',
+                    'window_id': window_id,
+                    'window_type': win.get('type'),
+                    'window_state': win.get('show_state'),
+                    'window_rect': win.get('rect'),
+                    'app_name': win.get('app_name'),
+                    'active': active,
+                    'selected_tab_index': selected_tab_index,
+                    'tab_count': len(tab_records),
+                    'tabs': tab_records,
+                    'message': f'Window {window_id}: {summary}, {len(tab_records)} '
+                               f'tab{"" if len(tab_records) == 1 else "s"}{" [Active]" if active else ""}',
+                }
+                yield {k: v for k, v in record.items() if v is not None}

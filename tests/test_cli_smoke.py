@@ -44,6 +44,35 @@ class TestCommandLineRuns(unittest.TestCase):
                 records = [json.loads(line) for line in f if line.strip()]
             self.assertTrue(records)
 
+    def _run_from(self, cwd, *args):
+        """Run the CLI from `cwd`, which is not the directory hindsight.py is in."""
+        return subprocess.run(
+            [sys.executable, os.path.join(REPO_ROOT, 'hindsight.py'),
+             '-i', os.path.join(REPO_ROOT, FIXTURE), '-o', 'out', '-f', 'jsonl', *args],
+            cwd=cwd, capture_output=True, text=True, timeout=300)
+
+    def test_relative_log_and_temp_paths_are_relative_to_the_working_directory(self):
+        # They used to be joined to the directory of the script, so this run looked for
+        # a `logs` folder beside hindsight.py and died in the logging setup.
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(os.path.join(tmp, 'logs'))
+            result = self._run_from(tmp, '-l', os.path.join('logs', 'run.log'),
+                                    '--temp_dir', 'scratch')
+            self.assertEqual(0, result.returncode,
+                             f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}')
+            self.assertTrue(os.path.getsize(os.path.join(tmp, 'logs', 'run.log')) > 0)
+            self.assertTrue(os.path.exists(os.path.join(tmp, 'out.jsonl')))
+            self.assertFalse(os.path.exists(os.path.join(REPO_ROOT, 'logs', 'run.log')))
+
+    def test_the_default_log_goes_to_the_working_directory(self):
+        # After a pip install the script's directory is the environment's bin or Scripts
+        # folder, which is not where anyone looks for a log and is not always writable.
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run_from(tmp)
+            self.assertEqual(0, result.returncode,
+                             f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}')
+            self.assertTrue(os.path.getsize(os.path.join(tmp, 'hindsight.log')) > 0)
+
     def test_every_output_format_completes(self):
         for fmt in ('jsonl', 'sqlite', 'xlsx'):
             with self.subTest(fmt=fmt), tempfile.TemporaryDirectory() as tmp:
@@ -75,6 +104,20 @@ class TestCommandLineRuns(unittest.TestCase):
             self.assertTrue(types, 'no records written')
             self.assertTrue(all('history' in t for t in types), types)
 
+    def test_the_default_log_keeps_the_run_record_and_drops_debug(self):
+        # The options and the input listing are the run's own record of what it was
+        # asked to do, so they have to survive the default log level. So does where this
+        # copy's Chrome version data stops, which says whether it can place the profile.
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run_hindsight('-f', 'jsonl', output_dir=tmp)
+            self.assertEqual(0, result.returncode, result.stderr)
+            with open(os.path.join(tmp, 'hindsight.log'), encoding='utf-8') as f:
+                body = f.read()
+        self.assertIn('| I | Options: ', body)
+        self.assertIn('| I | Input directory contents: ', body)
+        self.assertIn('| I | Chrome version data goes up to Chrome ', body)
+        self.assertNotIn('| D | ', body)
+
     def test_list_artifacts_needs_no_input_and_exits_cleanly(self):
         result = subprocess.run(
             [sys.executable, 'hindsight.py', '--list-artifacts'],
@@ -87,6 +130,17 @@ class TestCommandLineRuns(unittest.TestCase):
             result = run_hindsight('--only', 'notanartifact', output_dir=tmp)
             self.assertNotEqual(0, result.returncode)
             self.assertIn('Unknown artifact', result.stdout + result.stderr)
+
+    def test_an_input_path_that_cannot_be_read_fails_without_a_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a_file = os.path.join(tmp, 'not-a-directory')
+            open(a_file, 'w').close()
+            for name, path in (('missing', os.path.join(tmp, 'not-there')), ('a file', a_file)):
+                with self.subTest(name):
+                    result = run_hindsight('-f', 'jsonl', output_dir=tmp, profile=path)
+                    self.assertEqual(2, result.returncode, result.stderr)
+                    self.assertNotIn('Traceback', result.stdout + result.stderr)
+                    self.assertIn(f'cannot read the input directory "{path}"', result.stderr)
 
 
 if __name__ == '__main__':

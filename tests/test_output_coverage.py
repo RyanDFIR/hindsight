@@ -74,7 +74,7 @@ class TestFirefoxHistoryAndDownloads(unittest.TestCase):
         item.timestamp = REF
         item.row_type = 'url'
         encoded = encode(item)
-        self.assertEqual('chrome:history:page_visited', encoded['data_type'])
+        self.assertEqual('firefox:history:page_visited', encoded['data_type'])
         self.assertIn('example.com', encoded['message'])
 
     def test_a_firefox_download_encodes_without_byte_counts(self):
@@ -87,7 +87,7 @@ class TestFirefoxHistoryAndDownloads(unittest.TestCase):
         item.timestamp = REF
         item.row_type = 'download'
         encoded = encode(item)
-        self.assertEqual('chrome:history:file_downloaded', encoded['data_type'])
+        self.assertEqual('firefox:history:file_downloaded', encoded['data_type'])
         self.assertIn('f.zip', encoded['message'])
         self.assertNotIn('bytes', encoded['message'])
 

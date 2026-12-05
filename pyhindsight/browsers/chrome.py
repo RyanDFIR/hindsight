@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import copy
 import hashlib
+import hmac
 from contextlib import contextmanager
 import math
 import os
@@ -12,14 +13,16 @@ import datetime
 import re
 import json
 import logging
-import shutil
 import puremagic
 import base64
-import ccl_chromium_reader
+from pyhindsight.lib import ccl_chromium_reader
+from pyhindsight.lib.ccl_vendored import CCL_CHROMIUM_READER_COMMIT
 
+from pyhindsight.browsers import chromium_schema_versions
 from pyhindsight.browsers.webbrowser import (
     ParseFailures, WebBrowser, timeline_sort_key)
-from pyhindsight import utils
+from pyhindsight import chrome_enums, utils
+from pyhindsight import content_encoding as body_decoder
 
 # Try to import optional modules - do nothing on failure, as status is tracked elsewhere
 try:
@@ -58,6 +61,94 @@ SECONDARY_CACHE_DIRS = [
 # what would make the output quietly wrong.
 SITE_CHARACTERISTICS_SCHEMA_VERSION = b'1'
 
+# Most records kept from one IndexedDB store directory. The limit exists for the XLSX
+# output: a worksheet holds at most 1,048,576 rows, xlsxwriter silently discards writes
+# past that, and every IndexedDB record lands on the one Storage sheet. This replaces a
+# skip hard-coded to one extension's store, which covered exactly that store and nothing
+# else. A store over the cap keeps its first records; the rest are still read, so they
+# can be counted, and reported as unparsed records rather than silently missing. It is
+# per store, so it keeps any one store well clear of the sheet limit but does not bound
+# the sheet's total.
+INDEXEDDB_MAX_RECORDS_PER_STORE = 500_000
+
+
+def chrome_versions_for_schema(database, schema_version, schema_versions=None):
+    """The Chrome versions that leave 'database' with 'schema_version' in its meta table.
+
+    Chrome migrates a database to its own schema version when it opens it and records that
+    version in the database's meta table, so a match is the newest Chrome that opened the
+    file. A version between two releases' versions was written by a pre-release (canary,
+    dev or beta) build of the later release, and maps to that release.
+
+    The data starts at Chrome 3, where Chromium's release tags do, so a version the oldest
+    release writes also maps to Chrome 1 and 2, which may have written it too.
+
+    Returns None when the data can't place the version: a database it doesn't cover, or a
+    version older than it goes back. A version newer than any in the data maps to the
+    newest Chrome version the data has, with a warning that the data is out of date.
+    """
+    if schema_versions is None:
+        schema_versions = chromium_schema_versions.SCHEMA_VERSIONS
+    if schema_version is None:
+        return None
+
+    releases = [(chrome_version, schema_versions[chrome_version][database])
+                for chrome_version in sorted(schema_versions) if database in schema_versions[chrome_version]]
+    if not releases:
+        return None
+
+    matches = []
+    previous = None
+    for chrome_version, release_schema_version in releases:
+        if schema_version == release_schema_version or \
+                (previous is not None and previous < schema_version < release_schema_version):
+            matches.append(chrome_version)
+        previous = release_schema_version
+    if matches:
+        oldest = min(schema_versions)
+        if matches[0] == releases[0][0] == oldest:
+            matches = list(range(1, oldest)) + matches
+        return matches
+
+    newest_version, newest_schema_version = releases[-1]
+    if schema_version > newest_schema_version:
+        log.warning(f'{database} has schema version {schema_version}, newer than any Chrome release this '
+                    f'version of Hindsight knows (Chrome {newest_version}, schema version {newest_schema_version}). '
+                    f'Reporting it as Chrome {newest_version}; a newer Hindsight may place it exactly.')
+        return [newest_version]
+    return None
+
+
+def iterate_cache_entries(profile, decompress=True):
+    """Yield (key, entry, error) for a Chromium cache, one cache key at a time.
+
+    `decompress` is passed to ccl as `iterate_cache`'s is: with it False, each body is
+    left as it was sent, for a caller that decompresses it itself.
+
+    ccl's `iterate_cache` is a single generator over the whole cache, and an entry is
+    decoded inside it: a corrupt date, a short metadata buffer or a truncated data stream
+    raises there and ends the generator, so one bad entry decided how much of the cache
+    directory was read. Walking the keys and reading each through the per-key helper
+    `iterate_cache` itself uses turns that into one failed key, yielded with its error.
+
+    The helper is private to ccl_chromium_reader, but the copy bundled under
+    pyhindsight/lib only changes when tools/vendor_ccl.py is run, and
+    tests/test_cache_entry_isolation.py checks the helpers are still there with the
+    arguments used here.
+    """
+    profile._lazy_load_cache()
+    cache = getattr(profile, '_cache', None)
+    if cache is None:
+        return
+    for key in cache.cache_keys():
+        try:
+            entries = list(profile._yield_cache_record(key, decompress, False))
+        except Exception as e:
+            yield key, None, e
+            continue
+        for entry in entries:
+            yield key, entry, None
+
 
 class Chrome(WebBrowser):
     def __init__(self, profile_path, browser_name=None, cache_path=None, version=None, timezone=None,
@@ -66,11 +157,9 @@ class Chrome(WebBrowser):
         WebBrowser.__init__(
             self, profile_path, browser_name=browser_name, cache_path=cache_path, version=version, timezone=timezone,
             no_copy=no_copy, temp_dir=temp_dir, artifact_filter=artifact_filter)
-        self.profile_path = profile_path
         # Honor a variant passed by the caller (e.g. "Edge", "Brave", "Vivaldi");
         # all Chromium variants currently share this parser and differ only in variant.
         self.browser_name = browser_name or "Chrome"
-        self.cache_path = cache_path
         self.timezone = timezone
         self.installed_extensions = {}
         # Per-extension records keyed by ext_id, merged from the on-disk Extensions/
@@ -85,6 +174,10 @@ class Chrome(WebBrowser):
         self.hsts_hashes = {}
         self.kg_entities = {}
         self.originator_guids = originator_guids
+        # Per-store IndexedDB record cap. An instance attribute rather than a bare
+        # module read, so a caller with a known-good corpus can raise it (or set it to
+        # None to disable the cap) without patching the module.
+        self.indexeddb_max_records_per_store = INDEXEDDB_MAX_RECORDS_PER_STORE
 
         if self.originator_guids is None:
             self.originator_guids = {}
@@ -117,11 +210,12 @@ class Chrome(WebBrowser):
             from Cryptodome.Protocol.KDF import PBKDF2
 
     def determine_version(self):
-        """Determine the version of Chrome databases files by looking for combinations of columns in certain tables.
-        Based on research I did to create "Chrome Evolution" tool - dfir.blog/chrome-evolution
+        """Determine the version of Chrome databases files, from the schema version each one records in its
+        meta table, or failing that by looking for combinations of columns in certain tables.
+        The column checks are based on research I did to create "Chrome Evolution" tool - dfir.blog/chrome-evolution
         """
 
-        possible_versions = list(range(1, 148))
+        possible_versions = list(range(1, max(chromium_schema_versions.RELEASE_TAGS) + 1))
         previous_possible_versions = possible_versions[:]
 
         def update_and_rollback_if_empty(version_list, prev_version_list):
@@ -152,11 +246,39 @@ class Chrome(WebBrowser):
                 else:
                     possible_versions[:] = [x for x in possible_versions if x > version]
 
+        def trim_versions_outside_if(column, table, added, removed):
+            """For a column Chrome added in 'added' and dropped in 'removed': keep versions
+            'added' <= x < 'removed' if 'column' is in 'table', and keep the versions outside
+            that range if it isn't.
+            """
+            if table:
+                if column in table:
+                    possible_versions[:] = [x for x in possible_versions if added <= x < removed]
+                else:
+                    possible_versions[:] = [x for x in possible_versions if x < added or x >= removed]
+
         def trim_lesser_versions(version):
             """Remove version numbers < 'version' from 'possible_versions'"""
             possible_versions[:] = [x for x in possible_versions if x >= version]
 
-        if 'History' in list(self.structure.keys()):
+        def narrow_to_schema_version(database):
+            """Keep the Chrome versions that write 'database's meta.version. Returns False if the schema data
+            can't place that version, so the caller runs its column checks instead.
+            """
+            schema_version = self.schema_versions.get(database)
+            chrome_versions = chrome_versions_for_schema(database, schema_version)
+            if chrome_versions is None:
+                return False
+            # INFO rather than DEBUG: it says which database set the detected version range.
+            log.info(f' - {database} schema version {schema_version}: Chrome '
+                     f'{chrome_versions[0]}-{chrome_versions[-1]}')
+            possible_versions[:] = [x for x in possible_versions if x in chrome_versions]
+            return True
+
+        # A database's meta.version pins it to the Chrome versions that write that schema version (see
+        # chromium_schema_versions). The column checks under each database only run when it can't: no meta
+        # table, or a version the data doesn't cover.
+        if 'History' in list(self.structure.keys()) and not narrow_to_schema_version('History'):
             log.debug('Analyzing \'History\' structure')
             log.debug(f' - Starting possible versions:  {possible_versions}')
             if 'visits' in list(self.structure['History'].keys()):
@@ -199,7 +321,7 @@ class Chrome(WebBrowser):
         possible_versions, previous_possible_versions = \
             update_and_rollback_if_empty(possible_versions, previous_possible_versions)
 
-        if 'Cookies' in list(self.structure.keys()):
+        if 'Cookies' in list(self.structure.keys()) and not narrow_to_schema_version('Cookies'):
             log.debug("Analyzing 'Cookies' structure")
             log.debug(f' - Starting possible versions:  {possible_versions}')
             if 'cookies' in list(self.structure['Cookies'].keys()):
@@ -215,7 +337,7 @@ class Chrome(WebBrowser):
         possible_versions, previous_possible_versions = \
             update_and_rollback_if_empty(possible_versions, previous_possible_versions)
 
-        if 'DIPS' in list(self.structure.keys()):
+        if 'DIPS' in list(self.structure.keys()) and not narrow_to_schema_version('DIPS'):
             log.debug("Analyzing 'DIPS' structure")
             log.debug(f' - Starting possible versions:  {possible_versions}')
             if 'bounces' in list(self.structure['DIPS'].keys()):
@@ -228,7 +350,7 @@ class Chrome(WebBrowser):
         possible_versions, previous_possible_versions = \
             update_and_rollback_if_empty(possible_versions, previous_possible_versions)
 
-        if 'Web Data' in list(self.structure.keys()):
+        if 'Web Data' in list(self.structure.keys()) and not narrow_to_schema_version('Web Data'):
             log.debug("Analyzing 'Web Data' structure")
             log.debug(f' - Starting possible versions:  {possible_versions}')
             if 'autofill' in list(self.structure['Web Data'].keys()):
@@ -236,9 +358,11 @@ class Chrome(WebBrowser):
                 trim_lesser_versions_if('date_created', self.structure['Web Data']['autofill'], 35)
             if 'autofill_profiles' in list(self.structure['Web Data'].keys()):
                 trim_lesser_versions_if('language_code', self.structure['Web Data']['autofill_profiles'], 36)
-                trim_lesser_versions_if('validity_bitfield', self.structure['Web Data']['autofill_profiles'], 63)
-                trim_lesser_versions_if(
-                    'is_client_validity_states_updated', self.structure['Web Data']['autofill_profiles'], 71)
+                # Chrome 100 rebuilt autofill_profiles without these two columns
+                # (Web Data schema migration 100, MigrateToVersion100RemoveProfileValidityBitfieldColumn).
+                trim_versions_outside_if('validity_bitfield', self.structure['Web Data']['autofill_profiles'], 63, 100)
+                trim_versions_outside_if(
+                    'is_client_validity_states_updated', self.structure['Web Data']['autofill_profiles'], 71, 100)
             if 'autofill_profile_addresses' in list(self.structure['Web Data'].keys()):
                 trim_lesser_versions(86)
                 trim_lesser_versions_if('city', self.structure['Web Data']['autofill_profile_addresses'], 87)
@@ -263,7 +387,7 @@ class Chrome(WebBrowser):
         possible_versions, previous_possible_versions = \
             update_and_rollback_if_empty(possible_versions, previous_possible_versions)
 
-        if 'Login Data' in list(self.structure.keys()):
+        if 'Login Data' in list(self.structure.keys()) and not narrow_to_schema_version('Login Data'):
             log.debug("Analyzing 'Login Data' structure")
             log.debug(f' - Starting possible versions:  {possible_versions}')
             if 'logins' in list(self.structure['Login Data'].keys()):
@@ -276,7 +400,9 @@ class Chrome(WebBrowser):
             if 'field_info' in list(self.structure['Login Data'].keys()):
                 trim_lesser_versions(80)
             if 'compromised_credentials' in list(self.structure['Login Data'].keys()):
-                trim_lesser_versions(83)
+                # Created in Chrome 80 (Login Data schema 26). Chrome 89 moved its rows to
+                # insecure_credentials and dropped it.
+                possible_versions[:] = [x for x in possible_versions if 80 <= x < 89]
             if 'insecure_credentials' in list(self.structure['Login Data'].keys()):
                 trim_lesser_versions(89)
             log.debug(f' - Finishing possible versions: {possible_versions}')
@@ -425,7 +551,7 @@ class Chrome(WebBrowser):
                             visits.id as visit_id
                         FROM urls, visits WHERE urls.id = visits.url'''}
 
-        source_item = os.path.relpath(os.path.join(path, history_file), self.profile_path)
+        source_item = utils.relpath(os.path.join(path, history_file), self.profile_path)
         with self._execute_compatible_query(path, history_file, query, version, 'History items') as cursor:
             if cursor is None:
                 return None
@@ -482,10 +608,10 @@ class Chrome(WebBrowser):
                 new_row.cluster_str = row.get('cluster_str')
 
                 # Translate the transition value to human-readable
-                new_row.decode_transition()
+                new_row.decode_transition(self.version)
 
                 # Translate the numeric visit_source.source code to human-readable
-                new_row.decode_source()
+                new_row.decode_source(self.browser_name, self.version)
 
                 new_row.source_item = source_item
                 results.append(new_row)
@@ -505,7 +631,14 @@ class Chrome(WebBrowser):
                         FROM playback LEFT JOIN playbackSession 
                             ON playback.last_updated_time_s = playbackSession.last_updated_time_s'''}
 
-        source_item = os.path.relpath(os.path.join(path, history_file), self.profile_path)
+        def format_ms(ms):
+            # H:MM:SS.mmm. Not str(timedelta)[:-3]: str() leaves the fraction off a whole
+            # number of seconds, and cutting three characters then took the seconds.
+            delta = datetime.timedelta(milliseconds=ms)
+            whole = delta - datetime.timedelta(microseconds=delta.microseconds)
+            return f'{whole}.{delta.microseconds // 1000:03d}'
+
+        source_item = utils.relpath(os.path.join(path, history_file), self.profile_path)
         with self._execute_compatible_query(path, history_file, query, version, 'Media History items') as cursor:
             if cursor is None:
                 return None
@@ -515,11 +648,11 @@ class Chrome(WebBrowser):
                 if row.get('duration_ms'):
                     # Check is duration value is reasonable; some have been equivalent of 300 million years
                     if row.get('duration_ms') < 2600000:
-                        duration = str(datetime.timedelta(milliseconds=row.get('duration_ms')))[:-3]
+                        duration = format_ms(row.get('duration_ms'))
 
                 position = None
                 if row.get('position_ms'):
-                    position = str(datetime.timedelta(milliseconds=row.get('position_ms')))[:-3]
+                    position = format_ms(row.get('position_ms'))
 
                 watch_time = ' 0:00:00'
                 if row.get('watch_time_s'):
@@ -636,7 +769,7 @@ class Chrome(WebBrowser):
                         downloads.state, downloads.full_path, downloads.start_time
                     FROM downloads'''}
 
-        source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
         with self._execute_compatible_query(
                 path, database, query, version, 'Download items') as cursor:
             if cursor is None:
@@ -736,7 +869,7 @@ class Chrome(WebBrowser):
         ldb_path = os.path.join(path, dir_name)
         log.info('Downloads (shared_proto_db):')
         log.info(f' - Reading from {ldb_path}')
-        source_item = os.path.relpath(ldb_path, self.profile_path)
+        source_item = utils.relpath(ldb_path, self.profile_path)
 
         if not os.path.isdir(ldb_path):
             log.error(f' - {ldb_path} is not a directory')
@@ -763,7 +896,7 @@ class Chrome(WebBrowser):
         # rewrites a download's entry as it progresses, so earlier records are partial
         # snapshots (empty target path, no end time, etc.).
         latest_by_guid = {}
-        for record in ldb_records.iterate_records_raw():
+        for record in utils.iterate_leveldb_records(ldb_records, unparsed):
             if record.state.name != 'Live':
                 continue
             if not record.user_key.startswith(b'21_'):
@@ -948,7 +1081,7 @@ class Chrome(WebBrowser):
                             cookies.last_access_utc, cookies.expires_utc, cookies.secure, cookies.httponly
                         FROM cookies'''}
 
-        source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
         with self._execute_compatible_query(path, database, query, version, 'Cookie items') as cursor:
             if cursor is None:
                 return None
@@ -1022,7 +1155,7 @@ class Chrome(WebBrowser):
                  6:  '''SELECT origin_url, action_url, username_element, username_value, password_element,
                             password_value, date_created, blacklisted_by_user FROM logins'''}
 
-        source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
         with self._execute_compatible_query(path, database, query, version, 'Login items') as cursor:
             if cursor is None:
                 return None
@@ -1126,7 +1259,7 @@ class Chrome(WebBrowser):
                  2: '''SELECT autofill_dates.date_created, autofill.name, autofill.value, autofill.count
                         FROM autofill, autofill_dates WHERE autofill.pair_id = autofill_dates.pair_id'''}
 
-        source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
         with self._execute_compatible_query(
                 path, database, query, version, 'Autofill items') as cursor:
             if cursor is None:
@@ -1185,7 +1318,7 @@ class Chrome(WebBrowser):
                    'last_user_interaction_time', 'first_web_authn_assertion_time',
                    'last_web_authn_assertion_time']
 
-        source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
         with self._execute_compatible_query(
                 path, database, query, version, 'DIPS items') as cursor:
             if cursor is None:
@@ -1216,7 +1349,7 @@ class Chrome(WebBrowser):
         query = {117: '''SELECT opener_site, popup_site, last_popup_time FROM popups''',
                  133: '''SELECT opener_site, popup_site, last_popup_time, is_authentication_interaction FROM popups'''}
 
-        source_item = os.path.relpath(os.path.join(path, database), self.profile_path)
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
 
         with self._execute_compatible_query(
                 path, database, query, version, 'DIPS Popup items') as cursor:
@@ -1243,7 +1376,7 @@ class Chrome(WebBrowser):
     def get_bookmarks(self, path, file, version):
         # Set up empty return array
         results = []
-        source_item = os.path.relpath(os.path.join(path, file), self.profile_path)
+        source_item = utils.relpath(os.path.join(path, file), self.profile_path)
 
         log.info(f'Bookmark items from {file}:')
 
@@ -1317,7 +1450,7 @@ class Chrome(WebBrowser):
         if 'leveldb' in local_storage_listing:
             log.debug(' - Found "leveldb" directory; reading Local Storage LevelDB records')
             ls_ldb_path = os.path.join(ls_path, 'leveldb')
-            ls_ldb_records = utils.get_ldb_records(ls_ldb_path)
+            ls_ldb_records = utils.get_ldb_records(ls_ldb_path, unparsed)
             log.debug(f' - Reading {len(ls_ldb_records)} Local Storage raw LevelDB records; beginning parsing')
             for record in ls_ldb_records:
                 ls_item = self.parse_ls_ldb_record(record)
@@ -1423,8 +1556,8 @@ class Chrome(WebBrowser):
         results = []
         unparsed = ParseFailures('Sessions')
 
-        from ccl_chromium_reader.ccl_chromium_snss2 import SnssFile, SnssFileType, NavigationEntry
-        from ccl_chromium_reader.serialization_formats.ccl_easy_chromium_pickle import EasyPickleIterator
+        from pyhindsight.lib.ccl_chromium_reader.ccl_chromium_snss2 import SnssFile, SnssFileType, NavigationEntry
+        from pyhindsight.lib.ccl_chromium_reader.serialization_formats.ccl_easy_chromium_pickle import EasyPickleIterator
         from pyhindsight.lib.page_state import parse_page_state
 
         sessions_path = os.path.join(path, dir_name)
@@ -1482,7 +1615,10 @@ class Chrome(WebBrowser):
                         if cmd_id == 0 and len(p) >= 8:      # SetTabWindow: window_id, tab_id
                             window_id = struct.unpack('<I', p[0:4])[0]
                             tab_id = struct.unpack('<I', p[4:8])[0]
-                            session_tabs.setdefault(tab_id, {})['window_id'] = window_id
+                            tab = session_tabs.setdefault(tab_id, {})
+                            tab['window_id'] = window_id
+                            # A tab placed in a window is open, whatever was said of it before.
+                            tab.pop('closed', None)
                             session_windows.setdefault(window_id, {})
 
                         elif cmd_id == 2 and len(p) >= 8:    # SetTabIndexInWindow: tab_id, index
@@ -1520,6 +1656,7 @@ class Chrome(WebBrowser):
                             x, y, w, h, state = struct.unpack('<iiiii', p[4:24])
                             win = session_windows.setdefault(window_id, {})
                             win['bounds'] = f'{w}x{h} at ({x},{y})'
+                            win['rect'] = {'x': x, 'y': y, 'width': w, 'height': h}
                             win['show_state'] = WINDOW_SHOW_STATES.get(state, str(state))
 
                         elif cmd_id == 15:                    # SetWindowAppName (pickle): window_id, app_name
@@ -1529,6 +1666,16 @@ class Chrome(WebBrowser):
                                     session_windows.setdefault(window_id, {})['app_name'] = pk.read_string()
                             except Exception:
                                 pass
+
+                        elif cmd_id == 16 and len(p) >= 4:    # TabClosed: tab_id, close_time
+                            # The tab is gone from its window. It stays in session_tabs, marked,
+                            # so its "tab closed" and navigation rows can still name the window;
+                            # the window listings leave it out. Chrome does not renumber the
+                            # remaining tabs here, it sends SetTabIndexInWindow for them, so a
+                            # closed tab left in would share an index with an open one.
+                            tab_id = struct.unpack('<I', p[0:4])[0]
+                            if tab_id in session_tabs:
+                                session_tabs[tab_id]['closed'] = True
 
                         elif cmd_id == 20 and len(p) >= 4:    # SetActiveWindow: window_id
                             session_active_window = struct.unpack('<I', p[0:4])[0]
@@ -1569,7 +1716,9 @@ class Chrome(WebBrowser):
             except Exception as e:
                 unparsed.source(filename, f'structural commands unreadable ({e})')
 
-        log.info(f' - Session structure: {len(session_windows)} windows, {len(session_tabs)} tabs, '
+        closed_tabs = sum(1 for t in session_tabs.values() if t.get('closed'))
+        log.info(f' - Session structure: {len(session_windows)} windows, '
+                 f'{len(session_tabs) - closed_tabs} open tabs ({closed_tabs} closed), '
                  f'{len(session_tab_groups)} tab groups')
 
         def get_tab_context(tab_id):
@@ -1583,7 +1732,9 @@ class Chrome(WebBrowser):
             if tab.get('index') is not None:
                 sel = session_windows.get(tab.get('window_id'), {}).get('selected_tab_index')
                 tab_desc = f'Tab Index: {tab["index"]}'
-                if sel is not None and sel == tab['index']:
+                if tab.get('closed'):
+                    tab_desc += ' [Closed]'
+                elif sel is not None and sel == tab['index']:
                     tab_desc += ' [Selected]'
                 parts.append(tab_desc)
 
@@ -1618,7 +1769,7 @@ class Chrome(WebBrowser):
                 continue
 
             file_path = os.path.join(sessions_path, filename)
-            source_item = os.path.relpath(file_path, self.profile_path)
+            source_item = utils.relpath(file_path, self.profile_path)
 
             # Pass 1: Use CCL to parse NavigationEntry commands
             try:
@@ -1720,7 +1871,7 @@ class Chrome(WebBrowser):
                             page_state=parsed_ps)
                         item.row_type = nav_row_type
                         item.value = ' | '.join(value_parts)
-                        item.decode_transition()
+                        item.decode_transition(self.version)
                         item.source_item = source_item
 
                         dedup_key = (
@@ -1875,6 +2026,11 @@ class Chrome(WebBrowser):
                                     item.session_id = window_id
                                     item.row_type = 'session (closed window)'
                                     item.value = ' | '.join(value_parts)
+                                    # The same facts as fields, so JSONL readers need not parse value.
+                                    item.window_rect = {'x': x, 'y': y, 'width': w, 'height': h}
+                                    item.window_state = show_state_str
+                                    item.window_type = win_type_str
+                                    item.window_tab_count = num_tabs
                                     item.source_item = source_item
                                     results.append(item)
                                 except Exception as e:
@@ -1882,6 +2038,17 @@ class Chrome(WebBrowser):
 
             except Exception as e:
                 unparsed.source(filename, f'raw command pass failed ({e})')
+
+        # Give every session row its window. Window rows already carry it in session_id;
+        # tab rows look theirs up, as the Sessions sheet does, so a JSONL reader can place
+        # a tab in its window without the session structure.
+        for item in results:
+            if 'window' in getattr(item, 'row_type', ''):
+                item.window_id = item.session_id
+            elif item.session_id is not None:
+                window_id = session_tabs.get(item.session_id, {}).get('window_id')
+                if window_id is not None:
+                    item.window_id = window_id
 
         # Build tab navigation stacks from NavigationEntry results
         # tab_nav_stacks: tab_id -> {nav_index: (url, title, timestamp)} (latest entry per index)
@@ -1909,6 +2076,7 @@ class Chrome(WebBrowser):
 
         # Store session structure for Excel output
         self.session_structure = {
+            'browser': 'Chrome',
             'windows': session_windows,
             'tabs': session_tabs,
             'tab_groups': session_tab_groups,
@@ -1934,7 +2102,7 @@ class Chrome(WebBrowser):
         ss_path = os.path.join(path, dir_name)
         log.info('Session Storage:')
         log.info(f' - Reading from {ss_path}')
-        log.info(f' - Using ccl_chromium_sessionstorage v{ccl_chromium_reader.ccl_chromium_sessionstorage.__version__}')
+        log.info(f' - Using ccl_chromium_sessionstorage v{ccl_chromium_reader.ccl_chromium_sessionstorage.__version__} (ccl_chromium_reader {CCL_CHROMIUM_READER_COMMIT[:12]})')
 
         if not os.path.isdir(ss_path):
             log.error(f' - {ss_path} is not a directory')
@@ -1944,14 +2112,6 @@ class Chrome(WebBrowser):
         log.debug(f' - {len(session_storage_listing)} files in Session Storage directory')
 
         ss_ldb_records = None
-
-        # The bundled ccl_chromium_sessionstorage overwrites its module-level `log`
-        # with None, so its own `log.warning(...)` calls (e.g. when a record fails to
-        # UTF-16-LE decode) raise AttributeError and abort the whole run instead of
-        # skipping the bad record. Hand it a real logger so it degrades gracefully.
-        if ccl_chromium_reader.ccl_chromium_sessionstorage.log is None:
-            ccl_chromium_reader.ccl_chromium_sessionstorage.log = \
-                logging.getLogger('ccl_chromium_reader.ccl_chromium_sessionstorage')
 
         try:
             ss_ldb_records = ccl_chromium_reader.ccl_chromium_sessionstorage.SessionStoreDb(pathlib.Path(ss_path))
@@ -2031,7 +2191,7 @@ class Chrome(WebBrowser):
         idb_path = os.path.join(path, dir_name)
         log.info('IndexedDB:')
         log.info(f' - Reading from {idb_path}')
-        log.info(f' - Using ccl_chromium_indexeddb v{ccl_chromium_reader.ccl_chromium_indexeddb.__version__}')
+        log.info(f' - Using ccl_chromium_indexeddb v{ccl_chromium_reader.ccl_chromium_indexeddb.__version__} (ccl_chromium_reader {CCL_CHROMIUM_READER_COMMIT[:12]})')
 
         if not os.path.isdir(idb_path):
             log.error(f' - {idb_path} is not a directory')
@@ -2046,19 +2206,18 @@ class Chrome(WebBrowser):
                 continue
             leveldb_dirs_read += 1
 
-            # The Ghostery extension has 1M+ records in it; skip for now. Recorded
-            # as an unparsed source rather than skipped silently -- an examiner needs to
-            # know this origin was never read, not infer it from its absence.
-            if storage_directory == 'chrome-extension_mlomiejdfkolichcflejclcbmpeaniij_0.indexeddb.leveldb':
-                unparsed.source(storage_directory,
-                              'skipped by hard-coded rule (very large store)')
-                continue
-
             origin = storage_directory.split('.indexeddb')[0]
-            blob_directory = None
-            blob_path = os.path.join(idb_path, f'{origin}.indexeddb.blob')
-            if os.path.exists(blob_path):
-                blob_directory = blob_path
+            # Passed even when the directory is absent. With no blob dir ccl raises
+            # "Can't resolve blob if blob dir is not set" from outside its per-record
+            # handler, which ends the object store; with one, a record whose blob is
+            # not on disk is a FileNotFoundError the handler below can skip.
+            blob_directory = os.path.join(idb_path, f'{origin}.indexeddb.blob')
+
+            # Budget for this store directory, not for the run: one huge store must not
+            # eat the allowance of the ones after it.
+            store_budget = self.indexeddb_max_records_per_store
+            store_records = 0
+            store_records_over_cap = 0
 
             origin_idb = None
             try:
@@ -2069,8 +2228,47 @@ class Chrome(WebBrowser):
                     database = origin_idb[database_id.dbid_no]
                     for obj_store_name in database.object_store_names:
                         obj_store = database.get_object_store_by_name(obj_store_name)
+                        # Records this object store yielded, kept or not. `results` spans
+                        # every store read so far, so it cannot say how far this one got.
+                        # A record is counted once it is dealt with, so one whose own
+                        # handling raises is not counted as read before the failure.
+                        obj_store_records = 0
+                        store_label = f'{database}.{obj_store_name}'
+                        skipped_records = []
+
+                        def skip_unreadable_record(key, _raw, store_label=store_label,
+                                                   skipped_records=skipped_records):
+                            # ccl calls this instead of raising for a record it cannot
+                            # read (a missing blob file, a value with no Blink tag, a
+                            # value the deserializer rejects) and then moves on to the
+                            # next record. Without it the first such record ends the
+                            # object store's generator and every later record is lost.
+                            error = sys.exc_info()[1]
+                            reason = utils.describe_exception(error) if error else 'Blink type tag not present'
+                            raw_key = getattr(key, 'raw_key', b'')
+                            skipped_records.append(key)
+                            # The record's position in the store keeps the name unique.
+                            # A store can hold many versions of one key, and ParseFailures
+                            # counts a repeated name once: 106 lost versions of one key
+                            # would otherwise be reported as a single unparsed record.
+                            position = obj_store_records + len(skipped_records)
+                            unparsed.record(
+                                f'{store_label} key {raw_key.hex() if isinstance(raw_key, bytes) else raw_key} '
+                                f'(record {position} in the store)',
+                                f'record could not be read ({reason})')
+
                         try:
-                            for record in obj_store.iterate_records():
+                            for record in obj_store.iterate_records(
+                                    bad_deserializer_data_handler=skip_unreadable_record):
+                                # Past the cap a record is counted, not kept. Reading on to
+                                # the end of the store is what lets the report say exactly
+                                # how many were left out.
+                                if store_budget is not None and store_records >= store_budget:
+                                    store_records_over_cap += 1
+                                    obj_store_records += 1
+                                    continue
+                                store_records += 1
+
                                 record_state = 'Deleted'
                                 if record.is_live:
                                     record_state = 'Live'
@@ -2092,14 +2290,22 @@ class Chrome(WebBrowser):
                                 idb_key = getattr(record, 'key', None)
                                 key_type = getattr(getattr(idb_key, 'key_type', None), 'name', None)
                                 raw_key = getattr(idb_key, 'raw_key', None)
+                                key_value = getattr(idb_key, 'value', None)
+                                # A Date key is a JS time in milliseconds; marking it keeps
+                                # str() from padding it to six digits. (Dates inside values
+                                # are left alone: the value is rendered with repr, which
+                                # would show the marker class's name.)
+                                if key_type == 'Date' and isinstance(key_value, datetime.datetime):
+                                    key_value = utils.with_precision(key_value, 'ms')
 
                                 results.append(Chrome.IndexedDBItem(
-                                    self.profile_path, origin, str(getattr(idb_key, 'value', None)), None,
+                                    self.profile_path, origin, str(key_value), None,
                                     int(record.ldb_seq_no), database=record.database_name,
                                     state=record_state, source_path=record_source_path,
                                     object_store=obj_store_name, key_type=key_type,
                                     key_raw=raw_key.hex() if isinstance(raw_key, (bytes, bytearray)) else None,
                                     value_obj=record_value))
+                                obj_store_records += 1
                         except FileNotFoundError as e:
                             unparsed.source(database, f'file not found ({e})')
 
@@ -2112,19 +2318,31 @@ class Chrome(WebBrowser):
                             # no way to tell which data is missing from the output.
                             unparsed.source(
                                 f'{database}.{obj_store_name}',
-                                f'unexpected exception ({e}); {len(results)} records '
-                                f'parsed before the failure')
+                                f'unexpected exception ({utils.describe_exception(e)}); '
+                                f'{obj_store_records} records read from this object store '
+                                f'before the failure')
             except ValueError as e:
                 unparsed.source(storage_directory, str(e))
                 continue
 
             except Exception as e:
-                unparsed.source(storage_directory, f'unexpected exception ({e})')
+                unparsed.source(storage_directory, f'unexpected exception ({utils.describe_exception(e)})')
                 continue
 
             finally:
                 if origin_idb is not None:
                     origin_idb.close()
+
+            if store_records_over_cap:
+                # Unparsed records, not an unparsed source: the store was read to the end,
+                # so how much is missing is known, and the count shows up in the run's
+                # totals and the Unparsed column instead of being inferred from a
+                # suspiciously round record count.
+                unparsed.record_batch(
+                    storage_directory,
+                    f'{store_records_over_cap} records past the per-store cap of '
+                    f'{store_budget} were not kept',
+                    store_records_over_cap)
 
         # Again, the driver logs the total; this says how many databases it came from,
         # and only mentions the directory listing when it held entries that were not
@@ -2316,7 +2534,7 @@ class Chrome(WebBrowser):
 
         log.info('Extension Settings (Secure Preferences):')
         pref_path = os.path.join(path, preferences_file)
-        source_item = os.path.relpath(pref_path, self.profile_path)
+        source_item = utils.relpath(pref_path, self.profile_path)
         try:
             log.info(f' - Reading from {pref_path}')
             with open(pref_path, encoding='utf-8', errors='replace') as f:
@@ -2652,7 +2870,7 @@ class Chrome(WebBrowser):
 
         # Open 'Preferences' file
         pref_path = os.path.join(path, preferences_file)
-        source_item = os.path.relpath(pref_path, self.profile_path)
+        source_item = utils.relpath(pref_path, self.profile_path)
         try:
             log.info(f' - Reading from {pref_path}')
             with open(pref_path, encoding='utf-8', errors='replace') as f:
@@ -2732,7 +2950,7 @@ class Chrome(WebBrowser):
                     check_and_append_pref(prefs['browser']['clear_data'], 'passwords')
                     check_and_append_pref(prefs['browser']['clear_data'], 'form_data')
                 except Exception as e:
-                    log.exception(f' - Exception parsing Preference item: {e})')
+                    log.exception(f' - Exception parsing Preference item: {e}')
 
         append_group('Per Host Zoom Levels', 'These settings persist even when the history is cleared, and may be '
                                              'useful in some cases.')
@@ -2756,7 +2974,7 @@ class Chrome(WebBrowser):
                         check_and_append_pref(prefs['profile']['per_host_zoom_levels'], zoom,
                                               zoom_level_to_zoom_factor(zoom))
                 except Exception as e:
-                    log.exception(f' - Exception parsing Preference item: {e})')
+                    log.exception(f' - Exception parsing Preference item: {e}')
 
         if prefs.get('partition'):
             if prefs['partition'].get('per_host_zoom_levels'):
@@ -2784,7 +3002,7 @@ class Chrome(WebBrowser):
                                 timestamped_preference_item.source_item = source_item
                                 timestamped_preference_items.append(timestamped_preference_item)
                 except Exception as e:
-                    log.exception(f' - Exception parsing Preference item: {e})')
+                    log.exception(f' - Exception parsing Preference item: {e}')
 
         if prefs.get('password_manager'):
             if prefs['password_manager'].get('profile_store_date_last_used_for_filling'):
@@ -2808,7 +3026,7 @@ class Chrome(WebBrowser):
                             # Adding the space before the domain prevents Excel from freaking out...  idk.
                             append_pref(' '+str(pair), str(prefs['profile']['content_settings']['pattern_pairs'][pair]))
                     except Exception as e:
-                        log.exception(f' - Exception parsing Preference item: {e})')
+                        log.exception(f' - Exception parsing Preference item: {e}')
 
                 if prefs['profile']['content_settings'].get('exceptions'):
 
@@ -2871,7 +3089,7 @@ class Chrome(WebBrowser):
                                         timestamped_preference_items.append(engagement_item)
 
                         except Exception as e:
-                            log.exception(f' - Exception parsing Preference item: {e})')
+                            log.exception(f' - Exception parsing Preference item: {e}')
 
                 if prefs['profile']['content_settings'].get('permission_actions'):
                     permission_action_enum = {
@@ -2938,7 +3156,7 @@ class Chrome(WebBrowser):
                         pref_item.source_item = source_item
                         timestamped_preference_items.append(pref_item)
                 except Exception as e:
-                    log.exception(f' - Exception parsing Preference item: {e})')
+                    log.exception(f' - Exception parsing Preference item: {e}')
 
         if prefs.get('sessions'):
             if prefs['sessions'].get('event_log'):
@@ -2980,7 +3198,7 @@ class Chrome(WebBrowser):
                     pref_item.source_item = source_item
                     timestamped_preference_items.append(pref_item)
                 except Exception as e:
-                    log.exception(f' - Exception parsing Preference item: {e})')
+                    log.exception(f' - Exception parsing Preference item: {e}')
 
         if prefs.get('sync'):
             append_group('Sync Settings')
@@ -3022,7 +3240,7 @@ class Chrome(WebBrowser):
                     pref_item.source_item = source_item
                     timestamped_preference_items.append(pref_item)
             except Exception as e:
-                log.exception(f' - Exception parsing Preference item: {e})')
+                log.exception(f' - Exception parsing Preference item: {e}')
 
         if prefs.get('profile'):
             if prefs['profile'].get('creation_time'):
@@ -3036,7 +3254,7 @@ class Chrome(WebBrowser):
                     pref_item.source_item = source_item
                     timestamped_preference_items.append(pref_item)
                 except Exception as e:
-                    log.exception(f' - Exception parsing Preference item: {e})')
+                    log.exception(f' - Exception parsing Preference item: {e}')
 
         # There are multiple instances of a preference item with the key as a descriptive name
         # and the value as a timestamp. Try to parse these generically (with a timestamp "floor"
@@ -3095,7 +3313,8 @@ class Chrome(WebBrowser):
                              'display_width': 60},
                             ]}
 
-        self.preferences.append({'data': results, 'presentation': presentation})
+        # 'browser' is the engine family, which the JSONL preference records are named by.
+        self.preferences.append({'data': results, 'presentation': presentation, 'browser': 'Chrome'})
         return preference_count
 
     @staticmethod
@@ -3141,7 +3360,7 @@ class Chrome(WebBrowser):
 
     def get_platform_notifications(self, path, dir_name):
         try:
-            from ccl_chromium_reader.ccl_chromium_notifications import NotificationReader
+            from pyhindsight.lib.ccl_chromium_reader.ccl_chromium_notifications import NotificationReader
         except ImportError as e:
             log.exception(f' - Exception importing ccl_chromium_notifications: {e}')
             return None
@@ -3151,7 +3370,7 @@ class Chrome(WebBrowser):
         log.info('Platform Notifications:')
         pn_root_path = os.path.join(path, dir_name)
         log.info(f' - Reading from {pn_root_path}')
-        source_item = os.path.relpath(pn_root_path, self.profile_path)
+        source_item = utils.relpath(pn_root_path, self.profile_path)
 
         try:
             with NotificationReader(pathlib.Path(pn_root_path)) as reader:
@@ -3271,7 +3490,7 @@ class Chrome(WebBrowser):
             log.error(f' - {ldb_path} is not a directory')
             return None
 
-        log.info(f' - Using ccl_leveldb v{ccl_chromium_reader.storage_formats.ccl_leveldb.__version__}')
+        log.info(f' - Using ccl_leveldb v{ccl_chromium_reader.storage_formats.ccl_leveldb.__version__} (ccl_chromium_reader {CCL_CHROMIUM_READER_COMMIT[:12]})')
 
         ldb_records = None
         try:
@@ -3307,7 +3526,7 @@ class Chrome(WebBrowser):
         # fetched from and to verify on-disk bytes against the LDB-recorded hash.
         resource_to_record = {}
 
-        for record in ldb_records.iterate_records_raw():
+        for record in utils.iterate_leveldb_records(ldb_records, unparsed):
             key = record.user_key
             if key.startswith(b'REG:'):
                 nul_pos = key.rfind(b'\x00')
@@ -3364,7 +3583,7 @@ class Chrome(WebBrowser):
         user_data_count = 0
 
         try:
-            for record in ldb_records.iterate_records_raw():
+            for record in utils.iterate_leveldb_records(ldb_records, unparsed):
                 key = record.user_key
 
                 if key.startswith(b'REG:'):
@@ -3770,12 +3989,14 @@ class Chrome(WebBrowser):
                                 # reader that this row reflects a deliberate JS
                                 # cache (which may be old precached content),
                                 # not an automatic HTTP cache fill.
-                                headers_dict = {}
-                                for h in meta.response.headers:
-                                    headers_dict[h.name] = h.value
+                                header_pairs = [(h.name, h.value) for h in meta.response.headers]
                                 etag_val = ''
                                 last_mod_val = ''
-                                for hname, hval in headers_dict.items():
+                                # Chosen from a dict, as before every value was kept for
+                                # output: a name repeated with the same spelling gives its
+                                # last value, so keeping repeats in the headers column
+                                # does not change which ETag or Last-Modified is analysed.
+                                for hname, hval in dict(header_pairs).items():
                                     lname = hname.lower()
                                     if lname == 'etag' and not etag_val:
                                         etag_val = hval
@@ -3791,14 +4012,18 @@ class Chrome(WebBrowser):
                                     url=cache_key,
                                     title=None,
                                     request_time=response_time,
-                                    locations=f'cache: {cache_name!r}; uuid: {cache_uuid}; file: {fname}',
-                                    key=cache_key,
-                                    metadata=None,
-                                    data=None,
+                                    # The same 'label: value; label: value' form every
+                                    # cache row's locations take.
+                                    locations=f'cache: {cache_name}; uuid: {cache_uuid}; file: {fname}',
+                                    cache_key=cache_key,
                                 )
                                 tl_item.row_type = 'cache (service worker)'
                                 tl_item.data_summary = data_summary
-                                tl_item.http_headers_str = str(headers_dict) if headers_dict else ''
+                                tl_item.http_status = f'{meta.response.status_code} ' \
+                                    f'{meta.response.status_text}'.strip()
+                                # The response was read, so an empty list is a response
+                                # with no headers ('{}'), not unrecovered ones ('').
+                                tl_item.http_headers_str = utils.format_http_headers(header_pairs)
                                 tl_item.etag = etag_val
                                 # Same digest already computed for the Storage row above,
                                 # so the Timeline's Body SHA256 column covers every cache
@@ -3814,7 +4039,7 @@ class Chrome(WebBrowser):
                                 # decompresses; all hold readable content.
                                 tl_item.body_sha256 = body_sha
                                 tl_item.last_modified = last_mod_val
-                                tl_item.source_item = os.path.relpath(
+                                tl_item.source_item = utils.relpath(
                                     scf_path, self.profile_path)
                                 self.parsed_artifacts.append(tl_item)
                     finally:
@@ -3827,6 +4052,25 @@ class Chrome(WebBrowser):
         self.parsed_storage.extend(results)
         return unparsed.result(len(results))
 
+    def _describe_cache_response(self, item, metadata):
+        """Copy what a cached response's metadata says about the response onto the item.
+
+        These are the facts the metadata holds and no other field does. The certificates
+        themselves are not kept: written out they were most of a JSONL file, and a
+        fingerprint identifies a certificate as well as its bytes do.
+        """
+        item.http_status = '; '.join(sorted(metadata.http_header_declarations)) or None
+        # ccl keeps the address only under private names, with no accessor.
+        item.server_ip = getattr(metadata, '_host_address', None) or None
+        item.server_port = getattr(metadata, '_host_port', None) or None
+        # A zero time decodes as the Windows epoch, 1601-01-01: not recorded, as the
+        # ScriptCache path also treats it.
+        if metadata.response_time is not None and metadata.response_time.year > 1601:
+            item.response_time = utils.to_datetime(
+                metadata.response_time.replace(tzinfo=datetime.timezone.utc), self.timezone)
+        certs = [hashlib.sha256(cert).hexdigest() for cert in metadata.certs]
+        item.cert_sha256 = certs or None
+
     def get_cache(self, path, dir_name, row_type=None):
         # Set up empty return array
         results = []
@@ -3836,7 +4080,7 @@ class Chrome(WebBrowser):
         log.info(f'Cache items from {cache_path_to_parse}:')
         profile = ccl_chromium_reader.ChromiumProfileFolder(
             path=pathlib.Path(path), cache_folder=cache_path_to_parse, missing_data_ok=True)
-        log.info(f' - Using ccl_chromium_cache v{ccl_chromium_reader.ccl_chromium_cache.__version__}')
+        log.info(f' - Using ccl_chromium_cache v{ccl_chromium_reader.ccl_chromium_cache.__version__} (ccl_chromium_reader {CCL_CHROMIUM_READER_COMMIT[:12]})')
 
         cache_display_name = dir_name
         if dir_name == 'Cache_Data':
@@ -3847,9 +4091,17 @@ class Chrome(WebBrowser):
             log.info(' - Cache path is empty')
             return 0
 
-        cache_items = profile.iterate_cache(url=None, omit_cached_data=False)
-        source_item = os.path.relpath(os.path.join(path, dir_name), self.profile_path)
+        # Decompressed below, to keep the MD5 of the body as sent for ETag checks.
+        cache_items = iterate_cache_entries(profile, decompress=False)
+        source_item = utils.relpath(os.path.join(path, dir_name), self.profile_path)
         unhashed_bodies = 0
+        oversized_bodies = 0
+        # Decoded bodies stay in memory until the run ends, so a limit on each one is
+        # not a limit on all of them: a thousand small entries that each expand to just
+        # under it add up. This is how much larger than their stored size the bodies
+        # of this cache may still become.
+        expansion_left = body_decoder.MAX_CACHE_EXPANSION
+        over_budget_bodies = 0
         untimed_entries = 0
         phantom_locations = 0
 
@@ -3890,7 +4142,11 @@ class Chrome(WebBrowser):
             return '; '.join(described)
 
         try:
-            for cache_item in cache_items:
+            for entry_key, cache_item, read_error in cache_items:
+                if read_error is not None:
+                    unparsed.record(getattr(entry_key, 'url', None) or '<unknown key>',
+                                    f'cache entry could not be read ({utils.describe_exception(read_error)})')
+                    continue
                 cache_key = getattr(cache_item, 'key', None)
                 if cache_key is None:
                     # Without a key there is no URL either, so nothing identifies what
@@ -3908,22 +4164,61 @@ class Chrome(WebBrowser):
                     # is reported as absent instead of being invented or losing the URL.
                     untimed_entries += 1
 
-                parsed_item = WebBrowser.CacheItem(
-                    profile=self.profile_path, url=cache_key.url,
-                    request_time=utils.to_datetime(
-                        metadata.request_time.replace(tzinfo=datetime.timezone.utc),
-                        self.timezone) if metadata else None,
-                    locations=describe_locations(cache_item),
-                    key=cache_key, metadata=metadata, data=cache_item.data, title=None)
+                try:
+                    data, was_decompressed, encoded_md5 = cache_item.data, False, None
+                    if data is not None and metadata is not None:
+                        content_encoding = (metadata.get_attribute('content-encoding') or [''])[0]
+                        # Decoded here and not by ccl, whose decoders put no limit on
+                        # how much a body may expand to. See content_encoding.py.
+                        body_limit = body_decoder.MAX_DECODED_SIZE
+                        allowed = min(body_limit, len(data) + expansion_left)
+                        try:
+                            decoded = body_decoder.decode(data, content_encoding, max_size=allowed)
+                        except body_decoder.NotDecodable:
+                            decoded = None
+                        except body_decoder.DecodedSizeExceeded as e:
+                            decoded = None
+                            if allowed == body_limit:
+                                oversized_bodies += 1
+                                log.warning(f' - Cached body of {cache_key.url} was not decoded: its '
+                                            f'{len(data)} bytes of {e.encoding} expand to more than '
+                                            f'{e.limit} bytes')
+                            else:
+                                # Not named one by one: once the allowance is spent this
+                                # can be every body left in the cache.
+                                over_budget_bodies += 1
+                        if decoded is not None:
+                            expansion_left -= max(0, len(decoded) - len(data))
+                            was_decompressed, data = True, decoded
+                            encoded_md5 = hashlib.md5(cache_item.data, usedforsecurity=False).hexdigest()
 
-                parsed_item.row_type = row_type
-                parsed_item.data_summary = parsed_item.create_data_summary()
-                parsed_item.stringify_http_headers()
-                parsed_item.etag = (metadata.get_attribute("etag") or [""])[0] if metadata else ''
-                parsed_item.last_modified = (metadata.get_attribute("last-modified") or [""])[0] if metadata else ''
-                # The body is already in memory (omit_cached_data=False), so this costs
-                # no extra reads.
-                parsed_item.hash_body(cache_item.was_decompressed)
+                    parsed_item = WebBrowser.CacheItem(
+                        profile=self.profile_path, url=cache_key.url,
+                        request_time=utils.to_datetime(
+                            metadata.request_time.replace(tzinfo=datetime.timezone.utc),
+                            self.timezone) if metadata else None,
+                        locations=describe_locations(cache_item),
+                        cache_key=cache_key.raw_key, metadata=metadata, data=data, title=None)
+                    parsed_item.isolation_key_top_frame_site = getattr(
+                        cache_key, 'isolation_key_top_frame_site', None)
+                    parsed_item.isolation_key_variable_part = getattr(
+                        cache_key, 'isolation_key_variable_part', None)
+                    if metadata:
+                        self._describe_cache_response(parsed_item, metadata)
+                    parsed_item.encoded_md5 = encoded_md5
+
+                    parsed_item.row_type = row_type
+                    parsed_item.data_summary = parsed_item.create_data_summary()
+                    parsed_item.stringify_http_headers()
+                    parsed_item.etag = (metadata.get_attribute("etag") or [""])[0] if metadata else ''
+                    parsed_item.last_modified = (metadata.get_attribute("last-modified") or [""])[0] if metadata else ''
+                    # The body is already in memory (omit_cached_data=False), so this costs
+                    # no extra reads.
+                    parsed_item.hash_body(was_decompressed)
+                except Exception as e:
+                    # One entry's bad value is that entry's problem, not the directory's.
+                    unparsed.record(cache_key.url, f'cache entry could not be parsed ({utils.describe_exception(e)})')
+                    continue
                 if cache_item.data and parsed_item.body_sha256 is None:
                     # Body present but left unhashed because it could not be decoded. An
                     # empty hash cell otherwise reads as "no body", so count them.
@@ -3933,8 +4228,12 @@ class Chrome(WebBrowser):
                 results.append(parsed_item)
 
         except Exception as e:
-            log.error(f' - Exception parsing Cache items: {e})', exc_info=True)
-            return None
+            # Reaching here means the cache itself (its index or key list) could not be
+            # walked, not one entry. Keep whatever was read before it failed.
+            log.error(f' - Exception parsing Cache items: {e}', exc_info=True)
+            if not results:
+                return None
+            unparsed.source(source_item, f'cache stopped being readable part way through ({utils.describe_exception(e)})')
 
         if phantom_locations:
             log.info(f' - {phantom_locations} cache locations named a file not present in '
@@ -3950,17 +4249,29 @@ class Chrome(WebBrowser):
                         f'content-encoding could not be decoded, so the bytes on disk '
                         f'are not the resource')
 
+        if oversized_bodies:
+            log.warning(f' - {oversized_bodies} of those were left encoded because of how '
+                        f'much they expand to; each is named above. A body that small on '
+                        f'disk and that large decoded is unusual')
+
+        if over_budget_bodies:
+            log.warning(f' - {over_budget_bodies} of those were left encoded because the '
+                        f'bodies decoded before them had already grown by '
+                        f'{body_decoder.MAX_CACHE_EXPANSION} bytes in total, the most '
+                        f'allowed for one cache')
+
         self.parsed_artifacts.extend(results)
         return unparsed.result(len(results))
 
     def get_unified_extension_data(self, path, dir_name):
         results = []
+        unparsed = ParseFailures(dir_name)
 
         # Grab file list of input directory
         ldb_path = os.path.join(path, dir_name)
         log.info(f'{dir_name}:')
         log.info(f' - Reading from {ldb_path}')
-        log.info(f' - Using ccl_leveldb v{ccl_chromium_reader.storage_formats.ccl_leveldb.__version__}')
+        log.info(f' - Using ccl_leveldb v{ccl_chromium_reader.storage_formats.ccl_leveldb.__version__} (ccl_chromium_reader {CCL_CHROMIUM_READER_COMMIT[:12]})')
 
         if not os.path.isdir(ldb_path):
             log.error(f' - {ldb_path} is not a directory')
@@ -3987,7 +4298,7 @@ class Chrome(WebBrowser):
         dynamic_scripts_all = []    # [(ext_id, seq, state, value)] -- every recoverable record
 
         if ldb_records:
-            for record in ldb_records.iterate_records_raw():
+            for record in utils.iterate_leveldb_records(ldb_records, unparsed):
                 user_key = record.user_key.decode()
                 ext_id = None
                 ext_name = ""
@@ -4022,7 +4333,7 @@ class Chrome(WebBrowser):
             self._carve_dynamic_scripts(dynamic_scripts_all)
 
         self.parsed_extension_data.extend(results)
-        return len(results)
+        return unparsed.result(len(results))
 
     def get_dnr_extension_rules(self, path, dir_name):
         """Parse declarativeNetRequest DYNAMIC rules from
@@ -4278,7 +4589,7 @@ class Chrome(WebBrowser):
             ldb_path = os.path.join(path, dir_name, ext_id)
             log.info(f'{dir_name}:')
             log.info(f' - Reading from {ldb_path}')
-            log.info(f' - Using ccl_leveldb v{ccl_chromium_reader.storage_formats.ccl_leveldb.__version__}')
+            log.info(f' - Using ccl_leveldb v{ccl_chromium_reader.storage_formats.ccl_leveldb.__version__} (ccl_chromium_reader {CCL_CHROMIUM_READER_COMMIT[:12]})')
 
             if not os.path.isdir(ldb_path):
                 unparsed.source(ldb_path, 'not a directory')
@@ -4295,7 +4606,7 @@ class Chrome(WebBrowser):
                 unparsed.source(ldb_path, f'possible LevelDB corruption ({e})')
 
             if ldb_records:
-                for record in ldb_records.iterate_records_raw():
+                for record in utils.iterate_leveldb_records(ldb_records, unparsed):
                     user_key = record.user_key.decode()
                     parsed = Chrome.ExtensionStorageItem(
                         profile=self.profile_path, extension_id=ext_id, extension_name=self.get_extension_name_from_id(ext_id), key=user_key, value=record.value.decode(),
@@ -4476,7 +4787,7 @@ class Chrome(WebBrowser):
         # web origin (https_www.google.com_0)
         if 'Origins' in fs_root_listing:
             ldb_path = os.path.join(fs_root_path, 'Origins')
-            origins = utils.get_ldb_records(ldb_path, 'ORIGIN:')
+            origins = utils.get_ldb_records(ldb_path, unparsed, 'ORIGIN:')
             for origin in origins:
                 origin_domain = origin['key'].decode()
                 origin_id = origin['value'].decode()
@@ -4517,7 +4828,7 @@ class Chrome(WebBrowser):
                     # // where FileInfo has |parent_id|, |data_path|, |name| and |modification_time|
                     # from cs.chromium.org/chromium/src/storage/browser/file_system/sandbox_directory_database.cc
 
-                    path_items = utils.get_ldb_records(fs_paths_path)
+                    path_items = utils.get_ldb_records(fs_paths_path, unparsed)
 
                     # Loop over records looking for "file_id" records to build backing_files dict. We skip
                     # deleted records here, as deleted "file_id" records aren't useful. We'll loop over this
@@ -4659,6 +4970,7 @@ class Chrome(WebBrowser):
 
     def get_site_characteristics(self, path, dir_name):
         result_list = []
+        unparsed = ParseFailures('Site Characteristics')
 
         self.build_md5_hash_list_of_origins()
 
@@ -4674,9 +4986,9 @@ class Chrome(WebBrowser):
         sc_root_listing = os.listdir(sc_root_path)
         log.debug(f' - {len(sc_root_listing)} files in Site Characteristics directory: {str(sc_root_listing)}')
 
-        source_item = os.path.relpath(sc_root_path, self.profile_path)
+        source_item = utils.relpath(sc_root_path, self.profile_path)
 
-        items = utils.get_ldb_records(sc_root_path)
+        items = utils.get_ldb_records(sc_root_path, unparsed)
         for item in items:
             try:
                 from pyhindsight.lib.proto.components.performance_manager.persistence.site_data.site_data_pb2 import SiteDataProto
@@ -4732,10 +5044,11 @@ class Chrome(WebBrowser):
                 log.exception(f' - Exception parsing SiteDataProto ({item}): {e}')
 
         self.parsed_artifacts.extend(result_list)
-        return len(result_list)
+        return unparsed.result(len(result_list))
 
     def get_sync_data(self, path, dir_name):
         result_list = []
+        unparsed = ParseFailures('Sync Data')
 
         log.info('Sync Data:')
         sync_data_root_path = os.path.join(path, dir_name)
@@ -4754,7 +5067,7 @@ class Chrome(WebBrowser):
 
         log.info(f' - Reading from {sync_data_root_path}')
 
-        items = utils.get_ldb_records(sync_data_root_path)
+        items = utils.get_ldb_records(sync_data_root_path, unparsed)
 
         from pyhindsight.lib.proto.components.sync.protocol.device_info_specifics_pb2 import DeviceInfoSpecifics
         from pyhindsight.lib.proto.components.sync.protocol.session_specifics_pb2 import SessionSpecifics
@@ -4876,7 +5189,7 @@ class Chrome(WebBrowser):
             result_list.append(sync_record)
 
         self.parsed_sync_data.extend(result_list)
-        return len(result_list)
+        return unparsed.result(len(result_list))
 
     def build_hsts_domain_hashes(self):
         domains = self.get_clean_hostnames()
@@ -4928,7 +5241,7 @@ class Chrome(WebBrowser):
         #    trivially reveal a user's browsing history to an attacker reading the
         #    serialized state on disk.
 
-        source_item = os.path.relpath(ts_file_path, self.profile_path)
+        source_item = utils.relpath(ts_file_path, self.profile_path)
 
         with open(ts_file_path, encoding='utf-8', errors='replace') as f:
             ts_json = json.loads(f.read())
@@ -4979,6 +5292,249 @@ class Chrome(WebBrowser):
 
         self.parsed_artifacts.extend(result_list)
         return len(result_list)
+
+    # The Topics API stores hosts and domains as hashes. From
+    # https://chromium.googlesource.com/chromium/src/+/refs/tags/130.0.6723.0/components/browsing_topics/util.cc:
+    #   HashMainFrameHostForStorage: SHA-256 of kMainFrameHostStoragePrefix + host, no key.
+    #   HashContextDomainForStorage: HMAC-SHA256 of kContextDomainStoragePrefix + domain,
+    #     keyed with the profile's own key (hex_encoded_hmac_key in BrowsingTopicsState).
+    # Either way the first 8 bytes of the digest are copied into an int64 in the machine's
+    # byte order, which is little-endian on every platform Chrome runs on.
+    TOPICS_MAIN_FRAME_HOST_PREFIX = 'TopicsV1_MainFrameHostStorage|'
+    TOPICS_CONTEXT_DOMAIN_PREFIX = 'TopicsV1_ContextDomainStorage|'
+
+    @staticmethod
+    def topics_digest_to_int(digest):
+        return int.from_bytes(digest[:8], 'little', signed=True)
+
+    @classmethod
+    def topics_main_frame_host_hash(cls, host):
+        return cls.topics_digest_to_int(
+            hashlib.sha256((cls.TOPICS_MAIN_FRAME_HOST_PREFIX + host).encode('utf-8')).digest())
+
+    @classmethod
+    def topics_context_domain_hash(cls, hmac_key, domain):
+        return cls.topics_digest_to_int(
+            hmac.new(hmac_key, (cls.TOPICS_CONTEXT_DOMAIN_PREFIX + domain).encode('utf-8'),
+                     hashlib.sha256).digest())
+
+    def build_topics_host_hashes(self):
+        """Map Topics main frame host hashes back to hosts seen elsewhere in this profile.
+
+        The main frame host is hashed with no secret, so hashing every host Hindsight has
+        already parsed and looking for the stored value recovers it, the same way
+        build_hsts_domain_hashes recovers HSTS hosts.
+        """
+        return {self.topics_main_frame_host_hash(host): host for host in self.get_clean_hostnames()}
+
+    def build_topics_context_domain_hashes(self, hmac_key):
+        """Map Topics context domain hashes to domains, using the profile's own HMAC key.
+
+        Only needed when BrowsingTopicsSiteData's own hash-to-domain table lacks a row.
+        Context domains are registrable domains (facebook.com), so each host is tried along
+        with every parent domain of it.
+        """
+        hashes = {}
+        for host in self.get_clean_hostnames():
+            parts = host.split('.')
+            for i in range(len(parts) - 1):
+                domain = '.'.join(parts[i:])
+                hashed = self.topics_context_domain_hash(hmac_key, domain)
+                if hashed in hashes:
+                    break
+                hashes[hashed] = domain
+        return hashes
+
+    @staticmethod
+    def read_browsing_topics_state(path):
+        """Return BrowsingTopicsState as a dict, or raise OSError / ValueError."""
+        with open(os.path.join(path, 'BrowsingTopicsState'), encoding='utf-8') as f:
+            state = json.load(f)
+        if not isinstance(state, dict):
+            raise ValueError('top level is not an object')
+        return state
+
+    @staticmethod
+    def topics_hmac_key(state):
+        try:
+            return bytes.fromhex(state.get('hex_encoded_hmac_key') or '') or None
+        except (TypeError, ValueError):
+            return None
+
+    def read_topics_context_domains(self, path):
+        """Return BrowsingTopicsSiteData's hash-to-domain table, or None if it can't be read."""
+        if not os.path.exists(os.path.join(path, 'BrowsingTopicsSiteData')):
+            return None
+        conn = utils.open_sqlite_db(self, path, 'BrowsingTopicsSiteData')
+        if not conn:
+            return None
+        try:
+            return {row['hashed_context_domain']: row['context_domain'] for row in conn.execute(
+                'SELECT hashed_context_domain, context_domain '
+                'FROM browsing_topics_api_hashed_to_unhashed_domain')}
+        except sqlite3.Error as e:
+            log.warning(f' - Could not read Topics context domains: {e}')
+            return None
+        finally:
+            conn.close()
+
+    def get_browsing_topics(self, path, database):
+        """Topics API calls from BrowsingTopicsSiteData, one row per caller and page host.
+
+        Chromium keeps one row per (context domain, main frame host) pair and overwrites
+        last_usage_time on each call, so a row is the most recent time that caller used the
+        Topics API on a page from that host. The host is stored only as a hash, recovered by
+        build_topics_host_hashes.
+        """
+        result_list = []
+        log.info('Browsing Topics:')
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
+
+        conn = utils.open_sqlite_db(self, path, database)
+        if not conn:
+            return None
+        try:
+            usages = conn.execute(
+                'SELECT hashed_context_domain, hashed_main_frame_host, last_usage_time '
+                'FROM browsing_topics_api_usages').fetchall()
+            context_domains = {row['hashed_context_domain']: row['context_domain'] for row in conn.execute(
+                'SELECT hashed_context_domain, context_domain '
+                'FROM browsing_topics_api_hashed_to_unhashed_domain')}
+        except sqlite3.Error as e:
+            log.error(f' - Could not read {database}: {e}')
+            utils.note_open_failure(self, path, database, f'could not be queried ({e})')
+            return None
+        finally:
+            conn.close()
+
+        host_hashes = self.build_topics_host_hashes() if usages else {}
+
+        # Fall back to the profile's HMAC key only if the database's own table is missing a
+        # caller, which it should not be; this keeps the key out of the common path.
+        fallback_domains = {}
+        if any(row['hashed_context_domain'] not in context_domains for row in usages):
+            try:
+                hmac_key = self.topics_hmac_key(self.read_browsing_topics_state(path))
+            except (OSError, ValueError):
+                hmac_key = None
+            if hmac_key:
+                fallback_domains = self.build_topics_context_domain_hashes(hmac_key)
+
+        for row in usages:
+            hashed_host = row['hashed_main_frame_host']
+            hashed_domain = row['hashed_context_domain']
+            context_domain = context_domains.get(hashed_domain) or fallback_domains.get(hashed_domain)
+
+            url = host_hashes.get(hashed_host, f'Hashed main frame host: {hashed_host}')
+            if context_domain:
+                value = f'Called by {context_domain}; main frame host hash {hashed_host}'
+            else:
+                value = f'Called by unresolved context domain (hash {hashed_domain}); ' \
+                        f'main frame host hash {hashed_host}'
+
+            usage = Chrome.SiteSetting(
+                self.profile_path, url=url,
+                timestamp=utils.to_datetime(row['last_usage_time'], self.timezone),
+                key='Topics API call', value=value, interpretation='')
+            usage.row_type += ' (browsing topics)'
+            usage.source_item = source_item
+            result_list.append(usage)
+
+        self.parsed_artifacts.extend(result_list)
+        return len(result_list)
+
+    def get_browsing_topics_epochs(self, path, file_name):
+        """The topics Chrome calculated for this profile, from BrowsingTopicsState.
+
+        One row per topic per epoch (one epoch per weekly calculation), at the epoch's
+        calculation time. Topics at or after padded_top_topics_start_index were chosen at
+        random to pad the list, not calculated from browsing
+        (components/browsing_topics/epoch_topics.h); the row says which. An epoch with no
+        topics (a failed calculation, too little history, or history deleted) gets one row
+        so its absence is visible.
+        """
+        from pyhindsight.browsers.browsing_topics_taxonomy import TOPIC_NAMES
+
+        result_list = []
+        unparsed = ParseFailures('Browsing Topics Epochs')
+        log.info('Browsing Topics Epochs:')
+        source_item = utils.relpath(os.path.join(path, file_name), self.profile_path)
+
+        try:
+            state = self.read_browsing_topics_state(path)
+        except (OSError, ValueError) as e:
+            log.error(f' - Could not read {file_name}: {e}')
+            utils.note_open_failure(self, path, file_name, str(e))
+            return None
+
+        context_domains = self.read_topics_context_domains(path) or {}
+        hmac_key = self.topics_hmac_key(state)
+        fallback_domains = None
+
+        def domain_name(hashed):
+            nonlocal fallback_domains
+            if hashed in context_domains:
+                return context_domains[hashed]
+            if hmac_key:
+                if fallback_domains is None:
+                    fallback_domains = self.build_topics_context_domain_hashes(hmac_key)
+                if hashed in fallback_domains:
+                    return fallback_domains[hashed]
+            return f'hash {hashed}'
+
+        epochs = state.get('epochs') or []
+        for epoch_index, epoch in enumerate(epochs):
+            if not isinstance(epoch, dict):
+                unparsed.record(f'epochs[{epoch_index}]', 'not an object')
+                continue
+
+            try:
+                calculation_time = utils.to_datetime(int(epoch.get('calculation_time')), self.timezone)
+            except (TypeError, ValueError):
+                calculation_time = utils.to_datetime(0, self.timezone)
+
+            versions = f'taxonomy v{epoch.get("taxonomy_version")}, model v{epoch.get("model_version")}'
+            topics = epoch.get('top_topics_and_observing_domains') or []
+
+            if not topics:
+                empty = Chrome.SiteSetting(
+                    self.profile_path, url='', timestamp=calculation_time,
+                    key='No topics calculated', value=versions, interpretation='')
+                empty.row_type += ' (browsing topics epoch)'
+                empty.source_item = source_item
+                result_list.append(empty)
+                continue
+
+            padded_start = epoch.get('padded_top_topics_start_index')
+            if not isinstance(padded_start, int):
+                padded_start = len(topics)
+
+            for topic_index, entry in enumerate(topics):
+                try:
+                    topic_id = int(entry['topic'])
+                    hashed_domains = [int(h) for h in entry.get('hashed_domains') or []]
+                except (KeyError, TypeError, ValueError) as e:
+                    unparsed.record(f'epochs[{epoch_index}] topic {topic_index}', f'could not be read ({e})')
+                    continue
+
+                topic_name = TOPIC_NAMES.get(topic_id)
+                key = f'Topic {topic_id}: {topic_name}' if topic_name else f'Topic {topic_id}'
+
+                if topic_index >= padded_start:
+                    value = f'Random padding, not calculated from browsing; {versions}'
+                else:
+                    observers = ', '.join(domain_name(h) for h in hashed_domains) or 'none recorded'
+                    value = f'Calculated from browsing; observed by: {observers}; {versions}'
+
+                topic_row = Chrome.SiteSetting(
+                    self.profile_path, url='', timestamp=calculation_time,
+                    key=key, value=value, interpretation='')
+                topic_row.row_type += ' (browsing topics epoch)'
+                topic_row.source_item = source_item
+                result_list.append(topic_row)
+
+        self.parsed_artifacts.extend(result_list)
+        return unparsed.result(len(result_list))
 
     def resolve_kg_entities(self, api_key):
         """Resolve Knowledge Graph entity/category IDs to human-readable names via Google's KG API."""
@@ -5032,32 +5588,35 @@ class Chrome(WebBrowser):
         resolved_count = sum(1 for v in self.kg_entities.values() if v is not None)
         log.info(f'Resolved {resolved_count}/{len(self.kg_entities)} Knowledge Graph entity ID(s)')
 
-    def process(self, api_keys=None):
-        supported_databases = ['History', 'Archived History', 'Media History', 'Web Data', 'Cookies',
-                               'Login Data', 'Login Data For Account'
-                               'Extension Cookies', 'Network Action Predictor', 'DIPS']
+    def parse_profile(self, api_keys=None):
+        # Databases whose table/column layout is read (build_structure) so determine_version can
+        # narrow down the Chrome version. Parsing doesn't use this list; each parser checks the
+        # directory listing itself.
+        version_probe_databases = ['History', 'Archived History', 'Media History', 'Web Data', 'Cookies',
+                                   'Login Data', 'Login Data For Account',
+                                   'Extension Cookies', 'Network Action Predictor', 'DIPS']
         supported_subdirs = ['Local Storage', 'Extensions', 'File System', 'Platform Notifications', 'Network', 'Sessions', 'Service Worker', 'shared_proto_db']
         supported_jsons = ['Bookmarks', 'TransportSecurity']  # , 'Preferences']
-        supported_items = supported_databases + supported_subdirs + supported_jsons
+        supported_items = version_probe_databases + supported_subdirs + supported_jsons
         log.debug(f'Supported items: {supported_items}')
 
         input_listing = os.listdir(self.profile_path)
-        for input_file in input_listing:
-            # If input_file is in our supported db list, or if the input_file name starts with a
-            # value in supported_databases followed by '__' (used to add in dbs from additional sources)
-            if input_file in supported_databases or \
-                    input_file.startswith(tuple([db + '__' for db in supported_databases])):
-                # Process structure from Chrome database files
-                self.build_structure(self.profile_path, input_file)
 
+        # Probe Network/ first: build_structure keeps the first copy of a database it sees,
+        # and the parsers prefer Network/Cookies over a top-level Cookies when both exist.
         network_listing = None
         if 'Network' in input_listing:
-            network_listing = os.listdir(os.path.join(self.profile_path, 'Network'))
+            network_path = os.path.join(self.profile_path, 'Network')
+            network_listing = os.listdir(network_path)
             for input_file in network_listing:
-                if input_file in supported_databases or \
-                        input_file.startswith(tuple([db + '__' for db in supported_databases])):
+                if input_file in version_probe_databases:
                     # Process structure from Chrome database files
-                    self.build_structure(self.profile_path, input_file)
+                    self.build_structure(network_path, input_file)
+
+        for input_file in input_listing:
+            if input_file in version_probe_databases:
+                # Process structure from Chrome database files
+                self.build_structure(self.profile_path, input_file)
 
         # Use the structure of the input files to determine possible Chrome versions
         self.determine_version()
@@ -5350,6 +5909,22 @@ class Chrome(WebBrowser):
                     display_value='DIPS records',
                     artifact='dips')
 
+            # Hosts are recovered by hashing hosts from the artifacts parsed above (like
+            # HSTS), so these stay after them.
+            if 'BrowsingTopicsSiteData' in input_listing:
+                driver.run(
+                    'Browsing Topics', 'Browsing Topics', self.get_browsing_topics,
+                    self.profile_path, 'BrowsingTopicsSiteData',
+                    display_value='Browsing Topics records',
+                    artifact='browsing-topics')
+
+            if 'BrowsingTopicsState' in input_listing:
+                driver.run(
+                    'Browsing Topics Epochs', 'Browsing Topics Epochs', self.get_browsing_topics_epochs,
+                    self.profile_path, 'BrowsingTopicsState',
+                    display_value='Browsing Topics Epoch records',
+                    artifact='browsing-topics')
+
         # Destroy the cached key so that JSON serialization doesn't
         # have a cardiac arrest on the non-unicode binary data.
         self.cached_key = None
@@ -5382,39 +5957,29 @@ class Chrome(WebBrowser):
         self.parsed_artifacts.sort(key=timeline_sort_key)
         self.parsed_storage.sort()
 
-        # Clean temp directory after processing profile
-        if not self.no_copy:
-            # The directory is only created when a database is actually copied into it,
-            # so its absence is normal rather than an error worth reporting.
-            if os.path.isdir(self.temp_dir):
-                log.info(f'Deleting temporary directory {self.temp_dir}')
-                try:
-                    shutil.rmtree(self.temp_dir)
-                except Exception as e:
-                    log.error(f'Exception deleting temporary directory: {e}')
-
     class URLItem(WebBrowser.URLItem):
-        def decode_transition(self):
-            self.transition_friendly = utils.decode_page_transition(self.transition)
+        def decode_transition(self, versions=None):
+            self.transition_friendly = utils.decode_page_transition(self.transition, versions)
 
-        def decode_source(self):
-            # https://source.chromium.org/chromium/chromium/src/+/main:components/history/core/browser/history_types.h
-            source_friendly = {
-                0:    'Synced',               # Synchronized from somewhere else.
-                1:    'Local',                # User browsed. In my experience, this value isn't written; it will be
-                                              # null. See https://cs.chromium.org/chromium/src/components/history/
-                None: 'Local',                #  core/browser/visit_database.cc
-                2:    'Added by Extension',   # Added by an extension.
-                3:    'Firefox (Imported)',
-                4:    'IE (Imported)',
-                5:    'Safari (Imported)',
-                6:    'Chrome/Edge (Imported)',                
-                7:    'EdgeHTML (Imported)'}
+        def decode_source(self, browser_name=None, versions=None):
+            """Replace the visit_source number with its label.
 
+            Visit sources 6 and 7 mean different things in Edge before Chrome 140 and in
+            Chromium from 140 on, so browser_name and the profile's possible Chrome
+            versions decide which applies. When they can't (an Edge profile that could be
+            140+, or no version), the label gives both meanings with the number.
+            """
             raw = self.visit_source
 
-            if raw in list(source_friendly.keys()):
-                self.visit_source = source_friendly[raw]
+            if browser_name == 'Edge' and raw in chrome_enums.EDGE_VISIT_SOURCE:
+                edge_label = chrome_enums.EDGE_VISIT_SOURCE[raw]
+                if versions and max(versions) < chrome_enums.CHROMIUM_VISIT_SOURCE_6_7_VERSION:
+                    self.visit_source = edge_label
+                else:
+                    self.visit_source = (f'[Ambiguous {raw}: {edge_label} (Edge before 140) or '
+                                         f'{chrome_enums.VISIT_SOURCE[raw]} (Chromium 140+)]')
+            elif raw in chrome_enums.VISIT_SOURCE:
+                self.visit_source = chrome_enums.VISIT_SOURCE[raw]
 
     class DownloadItem(WebBrowser.DownloadItem):
         def __init__(
@@ -5431,254 +5996,36 @@ class Chrome(WebBrowser):
                 state_friendly=state_friendly, status_friendly=status_friendly, **extra_fields)
 
         def decode_interrupt_reason(self):
-            interrupts = {
-                # Success
-                0:  'No Interrupt',
-                # from download_interrupt_reason_values.h on Chromium site
-                # File errors
-
-                # Generic file operation failure.
-                1:  'File Error',
-
-                # The file cannot be accessed due to security restrictions.
-                2:  'Access Denied',
-
-                # There is not enough room on the drive.
-                3:  'Disk Full',
-
-                # The directory or file name is too long.
-                5:  'Path Too Long',
-
-                # The file is too large for the file system to handle.
-                6:  'File Too Large',
-
-                # The file contains a virus.
-                7:  'Virus',
-
-                # The file was in use. Too many files are opened at once. We have run out of memory.
-                10: 'Temporary Problem',
-
-                # The file was blocked due to local policy.
-                11: 'Blocked',
-
-                # An attempt to check the safety of the download failed due to unexpected reasons.
-                # See http://crbug.com/153212.
-                12: 'Security Check Failed',
-
-                # An attempt was made to seek past the end of a file in opening a
-                # file (as part of resuming a previously interrupted download).
-                13: 'Resume Error',
-
-                # The partial file didn't match the expected hash.
-                14: 'File Hash Mismatch',
-
-                # The source and the target of the download were the same.
-                15: 'File Same as Source',
-
-                # Network errors
-                # Generic network failure.
-                20: 'Network Error',
-
-                # The network operation timed out.
-                21: 'Operation Timed Out',
-
-                # The network connection has been lost.
-                22: 'Connection Lost',
-
-                # The server has gone down.
-                23: 'Server Down',
-
-                # The network request was invalid. This may be due to the original
-                # URL or a redirected URL having an unsupported scheme, being an
-                # invalid URL, or being disallowed by policy.
-                24: 'Invalid Request',
-
-                # Server responses
-                # The server indicates that the operation has failed (generic).
-                30: 'Server Error',
-
-                # The server does not support range requests.
-                31: 'Range Request Error',
-
-                # Obsolete. The download request does not meet the specified precondition.
-                # Internal use only: the file has changed on the server.
-                32: 'Server Precondition Error',
-
-                # The server does not have the requested data.
-                33: 'Unable to get file',
-
-                # Server didn't authorize access to resource.
-                34: 'Server Unauthorized',
-
-                # Server certificate problem.
-                35: 'Server Certificate Problem',
-
-                # Server access forbidden.
-                36: 'Server Access Forbidden',
-
-                # Unexpected server response. This might indicate that the responding
-                # server may not be the intended server.
-                37: 'Server Unreachable',
-
-                # The server sent fewer bytes than the content-length header. It may
-                # indicate that the connection was closed prematurely, or the
-                # Content-Length header was invalid. The download is only
-                # interrupted if strong validators are present. Otherwise, it is
-                # treated as finished.
-                38: 'Content Length Mismatch',
-
-                # An unexpected cross-origin redirect happened.
-                39: 'Cross Origin Redirect',
-
-                # User input
-                # The user canceled the download.
-                40: 'Canceled',
-
-                # The user shut down the browser.
-                41: 'Browser Shutdown',
-
-                # Crash
-                # The browser crashed.
-                50: 'Browser Crashed'
-            }
+            interrupts = chrome_enums.DOWNLOAD_INTERRUPT_REASON
 
             if self.interrupt_reason in list(interrupts.keys()):
                 self.interrupt_reason_friendly = interrupts[self.interrupt_reason]
             elif self.interrupt_reason is None:
                 self.interrupt_reason_friendly = None
             else:
-                self.interrupt_reason_friendly = '[Error - Unknown Interrupt Code]'
-                log.error(f' - Error decoding interrupt code for download "{self.url}"')
+                # Keep the number so the value can still be looked up in Chromium's source.
+                self.interrupt_reason_friendly = f'[Error - Unknown Interrupt Code: {self.interrupt_reason}]'
+                log.error(f' - Error decoding interrupt code {self.interrupt_reason} for download "{self.url}"')
 
         def decode_danger_type(self):
-            # from download_danger_type.h on Chromium site
-            dangers = {
-                # The download is safe.
-                0: 'Not Dangerous',
-
-                # A dangerous file to the system (eg: a pdf or extension from places
-                # other than gallery).
-                1: 'Dangerous',
-
-                # Safe Browsing download service shows this URL leads to malicious
-                # file download.
-                2: 'Dangerous URL',
-
-                # SafeBrowsing download service shows this file content as being
-                # malicious.
-                3: 'Dangerous Content',
-
-                # The content of this download may be malicious (eg: extension is
-                # exe but Safe Browsing has not finished checking the content).
-                4: 'Content May Be Malicious',
-
-                # Safe Browsing download service checked the contents of the
-                # download, but didn't have enough data to determine whether
-                # it was malicious.
-                5: 'Uncommon Content',
-
-                # The download was evaluated to be one of the other types of danger,
-                # but the user told us to go ahead anyway.
-                6: 'Dangerous But User Validated',
-
-                # Safe Browsing download service checked the contents of the
-                # download and didn't have data on this specific file,
-                # but the file was served from a host known to serve mostly malicious content.
-                7: 'Dangerous Host',
-
-                # Applications and extensions that modify browser and/or computer
-                # settings.
-                8: 'Potentially Unwanted',
-
-                # Download URL allowed by enterprise policy.
-                9: 'Allowlisted by Policy',
-
-                # Download is pending a more detailed verdict.
-                10: 'Pending Scan',
-
-                # Download is password protected, and should be blocked according
-                # to policy.
-                11: 'Blocked - Password Protected',
-
-                # Download is too large, and should be blocked according to policy.
-                12: 'Blocked - Too Large',
-
-                # Download deep scanning identified sensitive content, and
-                # recommended warning the user.
-                13: 'Warning - Sensitive Content',
-
-                # Download deep scanning identified sensitive content, and
-                # recommended blocking the file.
-                14: 'Blocked - Sensitive Content',
-
-                # Download deep scanning identified no problems.
-                15: 'Safe - Deep Scanned',
-
-                # Download deep scanning identified a problem, but the file has
-                # already been opened by the user.
-                16: 'Dangerous, but user opened',
-
-                # The user is enrolled in the Advanced Protection Program, and
-                # the server has recommended this file be deep scanned.
-                17: 'Prompt for Scanning',
-
-                # Deprecated: The download has a file type that is unsupported for
-                # deep scanning, and should be blocked according to policy.
-                18: 'Blocked - Unsupported Type',
-
-                # SafeBrowsing download service has classified this file as
-                # being associated with account compromise through stealing cookies.
-                19: 'Dangerous - Account Compromise',
-
-                # The user has chosen to deep scan this file, but the scan has
-                # failed. The safety of this download is unknown.
-                20: 'Deep Scan Failed',
-
-                # The server has recommended this encrypted archive prompt the user
-                # for a password to use locally for further scanning.
-                21: 'Encrypted - Prompt User for Password for Local Scanning',
-
-                # Download is pending a more detailed verdict after a prompt to use
-                # the password locally for further scanning.
-                22: 'Encrypted - Pending Detailed Verdict after Local Scanning',
-
-                # Download scan is unsuccessful, and should be blocked according to
-                # the policy.
-                23: 'Blocked - Scan Failed'
-            }
+            dangers = chrome_enums.DOWNLOAD_DANGER_TYPE
 
             if self.danger_type in list(dangers.keys()):
                 self.danger_type_friendly = dangers[self.danger_type]
             elif self.danger_type is None:
                 self.danger_type_friendly = None
             else:
-                self.danger_type_friendly = '[Error - Unknown Danger Code]'
-                log.error(f' - Error decoding danger code for download "{self.url}"')
+                self.danger_type_friendly = f'[Error - Unknown Danger Code: {self.danger_type}]'
+                log.error(f' - Error decoding danger code {self.danger_type} for download "{self.url}"')
 
         def decode_download_state(self):
-            # from download_item.h on Chromium site
-            states = {
-                # Download is actively progressing.
-                0: 'In Progress',
-
-                # Download is completely finished.
-                1: 'Complete',
-
-                # Download has been canceled.
-                2: 'Canceled',
-
-                # '3' was the old 'Interrupted' code until a bugfix in Chrome v22. 22+ it's '4'
-                3: 'Interrupted',
-
-                # This state indicates that the download has been interrupted.
-                4: 'Interrupted'
-            }
+            states = chrome_enums.DOWNLOAD_STATE
 
             if self.state in list(states.keys()):
                 self.state_friendly = states[self.state]
             else:
-                self.state_friendly = '[Error - Unknown State]'
-                log.error(f' - Error decoding download state for download "{self.url}"')
+                self.state_friendly = f'[Error - Unknown State: {self.state}]'
+                log.error(f' - Error decoding download state {self.state} for download "{self.url}"')
 
         def create_friendly_status(self):
             try:

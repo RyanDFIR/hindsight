@@ -1,19 +1,87 @@
+import dataclasses
 import datetime
+import enum
+import functools
 import hashlib
 import json
 import logging
+import math
 import os
+import re
 import shutil
 import sqlite3
 import struct
 import sys
-from pyhindsight import __version__
-from pathlib import Path
+import zoneinfo
+from pyhindsight import __version__, chrome_enums
 
 log = logging.getLogger(__name__)
 
 # Seconds between the Windows/Webkit epoch (1601-01-01) and the Unix epoch.
 WEBKIT_EPOCH_OFFSET_SECONDS = 11644473600
+
+WEBKIT_EPOCH = datetime.datetime(1601, 1, 1, tzinfo=datetime.UTC)
+UNIX_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+
+
+# A datetime doesn't record how precise its source was, so a millisecond value and a
+# microsecond one that happens to end in 000 look the same. These subclasses carry the
+# source's precision in their type, which (unlike an instance attribute) survives
+# astimezone(), replace(), arithmetic, copy and pickle. They compare and hash as plain
+# datetimes; only formatting reads the precision. A plain datetime means it's unknown.
+_TIMESPECS = ('seconds', 'milliseconds', 'microseconds')
+
+
+class _PreciseDatetime(datetime.datetime):
+    timespec = None
+
+    def isoformat(self, sep='T', timespec='auto'):
+        if timespec == 'auto':
+            timespec = output_timespec(self)
+        return super().isoformat(sep, timespec)
+
+
+class SecondsDatetime(_PreciseDatetime):
+    timespec = 'seconds'
+
+
+class MillisecondsDatetime(_PreciseDatetime):
+    timespec = 'milliseconds'
+
+
+class MicrosecondsDatetime(_PreciseDatetime):
+    timespec = 'microseconds'
+
+
+_PRECISION_CLASSES = {'s': SecondsDatetime, 'ms': MillisecondsDatetime, 'us': MicrosecondsDatetime}
+
+
+def with_precision(dt, precision):
+    """Return dt marked with its source's precision: 's', 'ms' or 'us'."""
+    if dt is None or dt in (datetime.datetime.max, datetime.datetime.min):
+        return dt
+    return _PRECISION_CLASSES[precision](
+        dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond,
+        dt.tzinfo, fold=dt.fold)
+
+
+def output_timespec(dt):
+    """How many fraction digits to write for dt, never dropping any it has.
+
+    A marked datetime gets its source's precision, widened if the value holds finer
+    digits than that (arithmetic on it, or a fractional input). An unmarked one gets the
+    isoformat() rule: no fraction when the microsecond is 0, otherwise all six digits.
+    """
+    if dt.microsecond == 0:
+        needed = 'seconds'
+    elif dt.microsecond % 1000 == 0:
+        needed = 'milliseconds'
+    else:
+        needed = 'microseconds'
+    declared = getattr(dt, 'timespec', None)
+    if declared is None:
+        return 'seconds' if needed == 'seconds' else 'microseconds'
+    return max(declared, needed, key=_TIMESPECS.index)
 
 # Above this, a Webkit microsecond value is past datetime.max even after the epoch
 # offset is applied, so there is no date to convert it to and it gets clamped.
@@ -60,6 +128,117 @@ def sha256_file(file_path, chunk_size=1024 * 1024):
     return digest.hexdigest()
 
 
+def long_path(path):
+    """`path` in the form Windows will open past MAX_PATH; unchanged elsewhere.
+
+    Unless long paths are enabled machine-wide (they are off by default), Windows
+    refuses any path of 260 characters or more, and a browser profile reaches that
+    easily: Service Worker CacheStorage files sit five directories below the profile,
+    so evidence kept at an ordinary depth is enough. The extended-length form,
+    \\\\?\\C:\\..., is exempt. It has to be absolute and use backslashes, which
+    abspath() provides; Windows does no further normalization on it.
+    """
+    if os.name != 'nt' or not path:
+        return path
+    path = os.fspath(path)
+    if path.startswith('\\\\?\\'):
+        return path
+    path = os.path.abspath(path)
+    if path.startswith('\\\\.\\'):
+        # A device path (\\.\C:\..., or \\.\GLOBALROOT\Device\HarddiskVolumeShadowCopy1\...
+        # for a shadow copy) only needs its prefix changed. Taken for UNC, it would name a
+        # server called ".", and nothing under it would open.
+        return '\\\\?\\' + path[4:]
+    if path.startswith('\\\\'):
+        return '\\\\?\\UNC\\' + path[2:]  # \\server\share\... -> \\?\UNC\server\share\...
+    return '\\\\?\\' + path
+
+
+def short_path(path):
+    """The ordinary form of an extended-length path (see long_path); others unchanged.
+
+    Only a drive or UNC path has an ordinary form. One such as \\\\?\\GLOBALROOT\\... or
+    \\\\?\\Volume{...}\\... has none, and is left as it is.
+    """
+    if isinstance(path, str):
+        if path.startswith('\\\\?\\UNC\\'):
+            return '\\\\' + path[8:]
+        drive = path[4:5]
+        if (path.startswith('\\\\?\\') and drive.isascii() and drive.isalpha()
+                and path[5:6] == ':' and path[6:7] in ('', '\\')):
+            return path[4:]
+    return path
+
+
+def normalize_profile_path(path):
+    """One spelling for a path Hindsight was pointed at: absolute, normalized, native.
+
+    The profile value on every record is this path, and it used to be the input exactly
+    as typed, so D:\\path, D:/path, d:/path/ and a relative path gave four different
+    strings for one profile, and a forward-slashed argument came out mixed with the
+    backslashes os.path.join adds. abspath() makes it absolute, resolves . and .., drops
+    a trailing separator and uses the platform's separator; the drive letter is
+    upper-cased, as Windows itself writes it. Letter case elsewhere is left alone,
+    because it is how the examiner named the evidence.
+
+    An extended-length or device path (\\\\?\\..., \\\\.\\...) is left as given: it is
+    already exact, and abspath() is not meant for it.
+
+    The normalized path must name the directory the input names, since the input is
+    what was checked and the normalized path is what is parsed. On Windows, which
+    collapses .. lexically itself, abspath() does exactly that. On POSIX a .. after a
+    symbolic link goes up from the link's target, so collapsing it lexically could pick
+    a different directory (/cases/link/../Default is not /cases/Default when link
+    points elsewhere). There, the part up to the last .. is resolved through the
+    filesystem, and only the rest, which has no .. left, is normalized lexically; a
+    symlink named after the last .. keeps the name it was given.
+
+    That resolution is strict. If part of it does not exist, or is not a directory, the
+    path does not resolve for the OS either (/x/missing/../cache and /x/file/../cache
+    are not /x/cache), so it is returned absolute but otherwise as given, and every
+    later check fails on it as it would have on the input. A non-strict resolution would
+    drop the missing part and could name some other directory that does exist.
+    """
+    if not path:
+        return path
+    path = os.fspath(path)
+    if os.name == 'nt' and path.startswith(('\\\\?\\', '\\\\.\\')):
+        return path
+    if os.name != 'nt':
+        # Only a relative path needs the working directory. Asking for it regardless
+        # fails when that directory has been deleted, which would refuse a valid
+        # absolute evidence path for a reason that has nothing to do with it.
+        if not os.path.isabs(path):
+            path = os.path.join(os.getcwd(), path)
+        parts = path.split(os.sep)
+        if os.pardir in parts:
+            last = len(parts) - 1 - parts[::-1].index(os.pardir)
+            head = os.sep.join(parts[:last + 1]) or os.sep
+            try:
+                # The OS resolves the head first: realpath(strict=True) applies .. by
+                # dropping the previous name, so it accepts /x/file/.. where the OS
+                # refuses to go up from a regular file (ENOTDIR).
+                os.stat(head)
+                head = os.path.realpath(head, strict=True)
+            except OSError:
+                return path
+            path = os.path.join(head, *parts[last + 1:])
+    path = os.path.abspath(path)
+    if os.name == 'nt' and path[1:2] == ':':
+        path = path[0].upper() + path[1:]
+    return path
+
+
+def relpath(path, start):
+    """os.path.relpath() for two paths that may differ in being extended-length.
+
+    Windows treats \\\\?\\C: and C: as different drives, so relpath() raises when only
+    one of the two went through long_path(), as when a caller hands a parser its own
+    path rather than the browser's.
+    """
+    return os.path.relpath(long_path(path), long_path(start))
+
+
 def note_open_failure(browser, database_path, database_name, reason):
     """Remember why a database could not be opened, for the caller to report.
 
@@ -70,7 +249,7 @@ def note_open_failure(browser, database_path, database_name, reason):
     """
     try:
         browser.last_open_failure = (
-            os.path.join(database_path, database_name), str(reason))
+            short_path(os.path.join(database_path, database_name)), str(reason))
     except AttributeError:
         pass
 
@@ -88,11 +267,8 @@ def open_sqlite_db(chrome, database_path, database_name):
 
     else:
         try:
-            # Create 'temp' directory if it doesn't exist
-            Path(chrome.temp_dir).mkdir(parents=True, exist_ok=True)
-
-            # Copy database and any WAL/SHM files to temp directory
-            db_path_to_open = os.path.join(chrome.temp_dir, database_name)
+            # Copy database and any WAL/SHM files to this browser's own temp directory
+            db_path_to_open = os.path.join(chrome.copy_dir(), database_name)
             for suffix in ['', '-wal', '-shm']:
                 src = os.path.join(database_path, database_name + suffix)
                 if os.path.exists(src):
@@ -139,6 +315,144 @@ def format_meta_output(name, content):
     return pretty_name
 
 
+def format_http_headers(pairs):
+    """HTTP headers as JSON text: {"name": ["value", ...], ...}, or '' for none.
+
+    Every cache parser writes its headers through this, so the column parses the same
+    way whichever browser or cache it came from (#337). It used to be a Python dict's
+    repr, which nothing could parse, and a dict holds one value per name: a header sent
+    twice (Vary, Accept-CH, Content-Security-Policy) kept only one of its values. Each
+    name keeps every value here, in the order given; names are kept as given.
+
+    `pairs` is None when the headers were not recovered, which renders '', and an
+    empty iterable when the response carried none, which renders '{}'.
+    """
+    if pairs is None:
+        return ''
+    headers = {}
+    for name, value in pairs:
+        headers.setdefault(str(name), []).append('' if value is None else str(value))
+    return json.dumps(headers, ensure_ascii=False)
+
+
+def render_indexeddb_value(value):
+    """Render a deserialized IndexedDB value as one line of strict JSON.
+
+    Chrome and Firefox both render through this, so an IndexedDB Value is parseable
+    whichever browser it came from (#328). Chrome used to write Python's repr and Firefox
+    JSON cut at 2,000 characters. Nothing is truncated here: SQLite and JSONL keep the
+    whole value, and the XLSX writer already cuts cells at Excel's limit and marks the cut.
+
+    JSON has no form for some values the readers return. Each one gets a defined one
+    instead of Python's text inside the JSON:
+
+    - bytes: lowercase hex, as key_raw already is.
+    - set: a list, sorted so the same value always renders the same.
+    - datetime: ISO 8601. A plain datetime here is a JavaScript Date, which holds
+      milliseconds, so it gets exactly three fraction digits; isoformat() alone would
+      write six, or none for a whole second.
+    - NaN and the infinities: the strings "NaN", "Infinity" and "-Infinity", their
+      JavaScript names, since strict JSON has no number for them.
+    - enum members: their name.
+    - dataclasses (a CryptoKey, a blob reference): an object of their fields.
+    - a regular expression: "/pattern/".
+    - an object that contains itself: "<circular reference>" where it repeats. V8 and
+      Firefox's structured clone both keep back-references, so a value can be cyclic.
+    - a map whose keys collide once made strings (a JS Map holding both 1 and "1"):
+      {"<map entries>": [[key, value], ...]}, each key keeping its own JSON type, since
+      an object would keep only one of the colliding entries.
+    - anything else, JavaScript's undefined among them: its str() as a JSON string.
+
+    A value nested too deeply for Python's recursion limit renders as the JSON string
+    "<too deeply nested to render>". Raising instead would abort the whole SQLite or
+    JSONL export, not just this record. The old repr hit the same limit.
+    """
+    try:
+        return json.dumps(_jsonable(value, set()), ensure_ascii=False, allow_nan=False)
+    except RecursionError:
+        log.warning(' - An IndexedDB value was too deeply nested to render')
+        return json.dumps('<too deeply nested to render>')
+
+
+def _jsonable(value, active):
+    """A copy of value made of JSON types only. `active` holds the ids of the containers
+    being rendered on the current path, to catch cycles; a container referenced twice
+    without a cycle renders in full both times.
+
+    The containers use loops, not comprehensions: before Python 3.12 each comprehension
+    is a frame of its own, which would halve the nesting depth this can render."""
+    # Before the str check: a str-backed enum member is a str too, and renders by name.
+    if isinstance(value, enum.Enum):
+        return value.name if value.name is not None else _jsonable(value.value, active)
+    if value is None or isinstance(value, (str, bool)):
+        return value
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        if math.isnan(value):
+            return 'NaN'
+        if math.isinf(value):
+            return 'Infinity' if value > 0 else '-Infinity'
+        return value
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).hex()
+    if isinstance(value, datetime.datetime) and not isinstance(value, _PreciseDatetime):
+        # Both readers return a JS Date as a plain datetime; Dates are milliseconds.
+        # Not with_precision(): it leaves datetime.min unmarked, and a Date can be that.
+        timespec = 'milliseconds' if value.microsecond % 1000 == 0 else 'microseconds'
+        return value.isoformat(timespec=timespec)
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, re.Pattern):
+        return f'/{value.pattern}/'
+
+    if isinstance(value, (dict, list, tuple, set, frozenset)) or (
+            dataclasses.is_dataclass(value) and not isinstance(value, type)):
+        if id(value) in active:
+            return '<circular reference>'
+        active.add(id(value))
+        try:
+            if isinstance(value, dict):
+                # Keys become strings: a str key is kept, any other becomes the JSON
+                # text of its rendering, so the number 1 becomes "1". If two keys come
+                # out the same that way, an object would keep only one of them, so the
+                # map is written as typed [key, value] pairs instead.
+                entries = []
+                names = set()
+                collided = False
+                for key, item in value.items():
+                    rendered_key = _jsonable(key, active)
+                    name = rendered_key if isinstance(rendered_key, str) else json.dumps(
+                        rendered_key, ensure_ascii=False)
+                    collided = collided or name in names
+                    names.add(name)
+                    entries.append((rendered_key, name, _jsonable(item, active)))
+                if collided:
+                    pairs = []
+                    for rendered_key, _, item in entries:
+                        pairs.append([rendered_key, item])
+                    return {'<map entries>': pairs}
+                result = {}
+                for _, name, item in entries:
+                    result[name] = item
+                return result
+            if isinstance(value, (list, tuple, set, frozenset)):
+                items = []
+                for item in value:
+                    items.append(_jsonable(item, active))
+                if isinstance(value, (set, frozenset)):
+                    items.sort(key=lambda v: json.dumps(v, ensure_ascii=False))
+                return items
+            fields = {}
+            for field in dataclasses.fields(value):
+                fields[field.name] = _jsonable(getattr(value, field.name), active)
+            return fields
+        finally:
+            active.discard(id(value))
+
+    return str(value)
+
+
 class MyEncoder(json.JSONEncoder):
     def default(self, obj):
         if isinstance(obj, datetime.datetime):
@@ -181,48 +495,69 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
             if timezone is not None:
                 return timestamp.astimezone(timezone)
             return timestamp
+
+        # Keep an integer as an integer. A WebKit microsecond value of today's size has
+        # more digits than a double holds (float(13363303391354559) is ...560), and
+        # dividing down to float seconds loses more, so a float conversion lands a
+        # microsecond or two off the stored value. A float input (some Preferences values
+        # are fractional seconds) has no more precision to keep and is used as-is.
+        value = None
+        if isinstance(timestamp, (int, str, bytes)):
+            try:
+                value = int(timestamp)
+            except ValueError:
+                pass  # e.g. '1.5'; falls back to the float below
+
         try:
             timestamp = float(timestamp)
         except Exception as e:
             if not quiet:
                 log.warning(f'Exception parsing {timestamp} to datetime: {e}')
             return unconvertible()
+        if value is None:
+            value = timestamp
+
+        # The sub-second units below are added to their epoch as a timedelta, which takes
+        # an int exactly (and rounds a float to the nearest microsecond), rather than
+        # divided down to float seconds first.
+
+        # Each branch marks the result with its unit's precision (see with_precision).
 
         # Very big Webkit microseconds (18 digits), most often cookie expiry dates.
         if timestamp >= MAX_CONVERTIBLE_WEBKIT_MICROSECONDS and not quiet:
             new_timestamp = datetime.datetime.max
             log.warning(f'Timestamp value {timestamp} is too large to convert; replaced with {datetime.datetime.max}')
 
-        # Microsecond timestamps past 2038 can be problematic with datetime.fromtimestamp(timestamp).
-        elif timestamp > 13700000000000000:
-            new_timestamp = datetime.datetime.fromtimestamp(0, datetime.UTC) \
-                            + datetime.timedelta(seconds=(timestamp / 1000000)
-                                                 - WEBKIT_EPOCH_OFFSET_SECONDS)
-
         # Webkit microseconds (17 digits)
         elif timestamp > 12000000000000000:  # ts > 1981
-            new_timestamp = datetime.datetime.fromtimestamp((timestamp / 1000000) - 11644473600, datetime.UTC)
+            new_timestamp = with_precision(
+                WEBKIT_EPOCH + datetime.timedelta(microseconds=value), 'us')
 
         # Epoch microseconds (16 digits)
         elif 2500000000000000 > timestamp > 1280000000000000:  # 2049 > ts > 2010
-            new_timestamp = datetime.datetime.fromtimestamp(timestamp / 1000000, datetime.UTC)
+            new_timestamp = with_precision(
+                UNIX_EPOCH + datetime.timedelta(microseconds=value), 'us')
 
         # Epoch milliseconds (13 digits)
         elif 2500000000000 > timestamp > 1280000000000:  # 2049 > ts > 2010
-            new_timestamp = datetime.datetime.fromtimestamp(timestamp / 1000, datetime.UTC)
+            new_timestamp = with_precision(
+                UNIX_EPOCH + datetime.timedelta(milliseconds=value), 'ms')
 
         # Webkit milliseconds (14 digits)
         elif 15000000000000 > timestamp > 12906777600000:  # 2076 > ts > 2009
-            new_timestamp = datetime.datetime.fromtimestamp((timestamp / 1000) - 11644473600, datetime.UTC)
+            new_timestamp = with_precision(
+                WEBKIT_EPOCH + datetime.timedelta(milliseconds=value), 'ms')
 
         # Webkit seconds (11 digits)
         elif 15000000000 > timestamp >= 12900000000:  # 2076 > ts > 2009
-            new_timestamp = datetime.datetime.fromtimestamp(timestamp - 11644473600, datetime.UTC)
+            new_timestamp = with_precision(
+                datetime.datetime.fromtimestamp(timestamp - 11644473600, datetime.UTC), 's')
 
         # Epoch seconds (10 digits typically, but could be less)
         else:
             try:
-                new_timestamp = datetime.datetime.fromtimestamp(timestamp, datetime.UTC)
+                new_timestamp = with_precision(
+                    datetime.datetime.fromtimestamp(timestamp, datetime.UTC), 's')
             except OSError as e:
                 log.warning(f'Exception parsing {timestamp} to datetime: {e}; '
                             f'common issue is value is too big for the OS to convert it')
@@ -241,14 +576,19 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
         return unconvertible()
 
 
-def decode_page_transition(raw):
+def decode_page_transition(raw, versions=None):
     """Decode a Chrome page transition integer into a human-readable string.
 
     Args:
         raw: Integer transition value (core type in lower 8 bits, qualifiers in upper bits).
+        versions: The profile's possible Chrome versions. Core type 6 meant START_PAGE
+            before Chrome 23 and AUTO_TOPLEVEL after; when the versions don't settle which,
+            or aren't given, the label gives both meanings with the number.
 
     Returns:
-        String like 'typed; From Address Bar; ' or None if raw is None.
+        String like 'typed; From Address Bar; ' or None if raw is None. A core type or
+        qualifier bits Hindsight doesn't know are written with their number, since the
+        output keeps only this string.
     """
     if raw is None:
         return None
@@ -257,108 +597,151 @@ def decode_page_transition(raw):
     if isinstance(raw, str):
         return raw
 
-    # Source: https://source.chromium.org/chromium/chromium/src/+/main:ui/base/page_transition_types.h
-    transition_friendly = {
-        0: 'link',                 # User got to this page by clicking a link on another page.
-        1: 'typed',                # User got this page by typing the URL in the URL bar.  This should not be
-                                   #  used for cases where the user selected a choice that didn't look at all
-                                   #  like a URL; see GENERATED below.
-                                   # We also use this for other 'explicit' navigation actions.
-        2: 'auto bookmark',        # User got to this page through a suggestion in the UI, for example
-                                   #  through the destinations page.
-        3: 'auto subframe',        # This is a subframe navigation. This is any content that is automatically
-                                   #  loaded in a non-toplevel frame. For example, if a page consists of
-                                   #  several frames containing ads, those ad URLs will have this transition
-                                   #  type. The user may not even realize the content in these pages is a
-                                   #  separate frame, so may not care about the URL (see MANUAL below).
-        4: 'manual subframe',      # For subframe navigations that are explicitly requested by the user and
-                                   #  generate new navigation entries in the back/forward list. These are
-                                   #  probably more important than frames that were automatically loaded in
-                                   #  the background because the user probably cares about the fact that this
-                                   #  link was loaded.
-        5: 'generated',            # User got to this page by typing in the URL bar and selecting an entry
-                                   #  that did not look like a URL.  For example, a match might have the URL
-                                   #  of a Google search result page, but appear like 'Search Google for ...'.
-                                   #  These are not quite the same as TYPED navigations because the user
-                                   #  didn't type or see the destination URL.
-                                   #  See also KEYWORD.
-        6: 'start page',           # This is a toplevel navigation. This is any content that is automatically
-                                   #  loaded in a toplevel frame.  For example, opening a tab to show the ASH
-                                   #  screen saver, opening the devtools window, opening the NTP after the safe
-                                   #  browsing warning, opening web-based dialog boxes are examples of
-                                   #  AUTO_TOPLEVEL navigations.
-        7: 'form submit',          # The user filled out values in a form and submitted it. NOTE that in
-                                   #  some situations submitting a form does not result in this transition
-                                   #  type. This can happen if the form uses script to submit the contents.
-        8: 'reload',               # The user 'reloaded' the page, either by hitting the reload button or by
-                                   #  hitting enter in the address bar.  NOTE: This is distinct from the
-                                   #  concept of whether a particular load uses 'reload semantics' (i.e.
-                                   #  bypasses cached data).  For this reason, lots of code needs to pass
-                                   #  around the concept of whether a load should be treated as a 'reload'
-                                   #  separately from their tracking of this transition type, which is mainly
-                                   #  used for proper scoring for consumers who care about how frequently a
-                                   #  user typed/visited a particular URL.
-                                   #  SessionRestore and undo tab close use this transition type too.
-        9: 'keyword',              # The url was generated from a replaceable keyword other than the default
-                                   #  search provider. If the user types a keyword (which also applies to
-                                   #  tab-to-search) in the omnibox this qualifier is applied to the transition
-                                   #  type of the generated url. TemplateURLModel then may generate an
-                                   #  additional visit with a transition type of KEYWORD_GENERATED against the
-                                   #  url 'http://' + keyword. For example, if you do a tab-to-search against
-                                   #  wikipedia the generated url has a transition qualifer of KEYWORD, and
-                                   #  TemplateURLModel generates a visit for 'wikipedia.org' with a transition
-                                   #  type of KEYWORD_GENERATED.
-        10: 'keyword generated'    # Corresponds to a visit generated for a keyword. See description of
-                                   #  KEYWORD for more details.
-    }
-
-    qualifiers_friendly = {
-        0x00800000: 'Blocked',                # A managed user attempted to visit a URL but was blocked.
-        0x01000000: 'Forward or Back',        # User used the Forward or Back button to navigate among browsing
-                                              #  history.
-        0x02000000: 'From Address Bar',       # User used the address bar to trigger this navigation.
-        0x04000000: 'Home Page',              # User is navigating to the home page.
-        0x08000000: 'From API',               # The transition originated from an external application; the
-                                              #  exact definition of this is embedder dependent.
-        0x10000000: 'Navigation Chain Start', # The beginning of a navigation chain.
-        0x20000000: 'Navigation Chain End',   # The last transition in a redirect chain.
-        0x40000000: 'Client Redirect',        # Redirects caused by JavaScript or a meta refresh tag on the page
-        0x80000000: 'Server Redirect'         # Redirects sent from the server by HTTP headers. It might be nice
-                                              #  to break this out into 2 types in the future, permanent or
-                                              #  temporary, if we can get that information from WebKit.
-    }
-
     core_mask = 0xff
+    qualifier_mask = 0xFFFFFF00
     code = raw & core_mask
 
-    result = None
-    if code in list(transition_friendly.keys()):
-        result = transition_friendly[code] + '; '
+    if code in chrome_enums.PAGE_TRANSITION_CORE_BEFORE_23:
+        old_label = chrome_enums.PAGE_TRANSITION_CORE_BEFORE_23[code]
+        new_label = chrome_enums.PAGE_TRANSITION_CORE[code]
+        changed = chrome_enums.PAGE_TRANSITION_CORE_CHANGED_VERSION
+        if versions and max(versions) < changed:
+            result = old_label + '; '
+        elif versions and min(versions) >= changed:
+            result = new_label + '; '
+        else:
+            result = (f'[Ambiguous {code}: {old_label} (Chrome {changed - 1} and earlier) or '
+                      f'{new_label} (Chrome {changed}+)]; ')
+    elif code in chrome_enums.PAGE_TRANSITION_CORE:
+        result = chrome_enums.PAGE_TRANSITION_CORE[code] + '; '
+    else:
+        result = f'[Error - Unknown Transition: {code}]; '
 
-    for qualifier in qualifiers_friendly:
+    known_bits = 0
+    for qualifier in chrome_enums.PAGE_TRANSITION_QUALIFIER:
+        known_bits |= qualifier
         if raw & qualifier == qualifier:
-            if not result:
-                result = ""
-            result += qualifiers_friendly[qualifier] + '; '
+            result += chrome_enums.PAGE_TRANSITION_QUALIFIER[qualifier] + '; '
+
+    # Older Chrome versions store the column as a signed 32-bit integer, so a value with the
+    # top bit set reads as negative. Masking with qualifier_mask gives the unsigned bits.
+    unknown_bits = raw & qualifier_mask & ~known_bits
+    if unknown_bits:
+        result += f'[Error - Unknown Qualifier Bits: {unknown_bits:#010x}]; '
 
     return result
 
 
+@functools.lru_cache(maxsize=None)
+def _zone_names():
+    """Map each IANA zone name, lowercased, to its proper spelling."""
+    return {name.lower(): name for name in zoneinfo.available_timezones()}
+
+
+def parse_timezone(value):
+    """Return the tzinfo a timezone setting names, or None if it names none.
+
+    Accepts an IANA name ("Asia/Kolkata", "America/New_York", "UTC") or a fixed offset
+    from UTC ("UTC+5:30", "UTC+05:30", "+0530", "GMT-3"). IANA has fixed-offset zones
+    only for whole hours (Etc/GMT-5, and nothing for +5:30), so without the second form
+    the only way to ask for a half- or quarter-hour offset was to know a city in it.
+
+    The sign means what it says: "GMT-3" is three hours behind UTC. IANA's Etc zones
+    invert it ("Etc/GMT-3" is three hours ahead), and that form still goes to zoneinfo
+    and keeps its IANA meaning.
+    """
+    if isinstance(value, datetime.tzinfo):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return None
+
+    match = re.fullmatch(r'(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?',
+                         value.replace(' ', ''), re.IGNORECASE)
+    if match:
+        sign, hours, minutes = match.groups()
+        offset = datetime.timedelta(hours=int(hours), minutes=int(minutes or 0))
+        # Offsets in use run from -12:00 to +14:00. Accept up to 14 hours either way;
+        # anything past that is a typo.
+        if int(minutes or 0) > 59 or offset > datetime.timedelta(hours=14):
+            return None
+        return datetime.timezone(-offset if sign == '-' else offset)
+
+    # Names are matched without regard to case. Otherwise "asia/kolkata" works only on a
+    # case-insensitive filesystem, and when it does the header says "asia/kolkata".
+    name = value.strip()
+    name = _zone_names().get(name.lower(), name)
+    try:
+        return zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+        # OSError: on Windows, a name with a character no path can hold (a tab, say)
+        # fails in the file lookup rather than as "not found".
+        return None
+
+
 def friendly_date(timestamp):
+    """Format a time for XLSX and SQLite with as many fraction digits as its source has.
+
+    See output_timespec. The offset is left off; the report's timezone covers it.
+    """
     if isinstance(timestamp, (str, int)):
-        return to_datetime(timestamp).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        timestamp = to_datetime(timestamp)
     elif timestamp is None:
         return ''
-    else:
-        return timestamp.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    timespec = output_timespec(timestamp)
+    text = timestamp.strftime('%Y-%m-%d %H:%M:%S')
+    if timespec == 'milliseconds':
+        text += f'.{timestamp.microsecond // 1000:03d}'
+    elif timespec == 'microseconds':
+        text += f'.{timestamp.microsecond:06d}'
+    return text
 
 
-def get_ldb_records(ldb_path, prefix=''):
+def describe_exception(e):
+    """Name an exception for a failure reason: 'TypeName: message', or 'TypeName'.
+
+    `str(e)` alone is blank for a bare `raise ValueError()`, which ccl does, and which
+    would leave a reason reading 'unexpected exception ()'.
+    """
+    message = str(e)
+    return f'{type(e).__name__}: {message}' if message else type(e).__name__
+
+
+def iterate_leveldb_records(ldb_records, unparsed):
+    """Yield the raw records of a RawLevelDb, one file at a time, reporting damage.
+
+    ccl_leveldb skips damage in a .log file and reads on, as LevelDB does, listing
+    each skip in the file's `damage`; a file with any is reported as an unparsed
+    source after its readable records are yielded. Zero-filled space, which Chrome
+    leaves at the end of a .log file after an abrupt shutdown, holds no records and
+    is not damage. A table (.ldb) file can still raise, and raised from
+    RawLevelDb.iterate_records_raw() that would end the run; instead the records
+    read before it are kept, the file is reported, and the remaining files are read.
+    """
+    # Same order as RawLevelDb.iterate_records_raw(), which offers no per-file hook.
+    for ldb_file in sorted(ldb_records._files, key=lambda f: f.file_no):
+        try:
+            yield from ldb_file
+        except (ValueError, IndexError, struct.error) as e:
+            unparsed.source(ldb_file.path, f'damaged LevelDB data ({describe_exception(e)})')
+            continue
+        damage = getattr(ldb_file, 'damage', None)
+        if damage:
+            skipped = sum(d.length for d in damage)
+            unparsed.source(ldb_file.path, f'damaged LevelDB data ({skipped} bytes skipped in '
+                                           f'{len(damage)} place{"s" if len(damage) > 1 else ""}; '
+                                           f'first at offset {damage[0].offset}: {damage[0].reason})')
+
+
+def get_ldb_records(ldb_path, unparsed, prefix=''):
     """Open a LevelDB at given path and return a list of records, optionally
-    filtered by a prefix string. Key and value are kept as byte strings."""
+    filtered by a prefix string. Key and value are kept as byte strings.
+
+    A LevelDB that cannot be opened, and a file in it that is damaged, is reported to
+    `unparsed` (a ParseFailures), so the artifact shows as partial rather than as a
+    clean read of fewer records."""
 
     try:
-        from ccl_chromium_reader.storage_formats import ccl_leveldb
+        from pyhindsight.lib.ccl_chromium_reader.storage_formats import ccl_leveldb
     except ImportError:
         log.warning(f' - Failed to import ccl_leveldb; unable to process {ldb_path}')
         return []
@@ -371,13 +754,13 @@ def get_ldb_records(ldb_path, prefix=''):
     try:
         db = ccl_leveldb.RawLevelDb(ldb_path)
     except Exception as e:
-        log.warning(f' - Could not open {ldb_path} as LevelDB; {e}')
+        unparsed.source(ldb_path, f'could not open as LevelDB ({e})')
         return []
 
     cleaned_records = []
 
     try:
-        for record in db.iterate_records_raw():
+        for record in iterate_leveldb_records(db, unparsed):
             cleaned_record = record.__dict__
 
             if record.file_type.name == 'Ldb':
@@ -390,11 +773,8 @@ def get_ldb_records(ldb_path, prefix=''):
 
                 cleaned_records.append(cleaned_record)
 
-    except ValueError:
-        log.warning(' - Exception reading LevelDB: ValueError')
-
     except Exception as e:
-        log.warning(f' - Exception reading LevelDB: {e}')
+        unparsed.source(ldb_path, f'error reading LevelDB ({describe_exception(e)})')
 
     db.close()
     return cleaned_records
@@ -458,6 +838,20 @@ def _supports_unicode():
         return False
 
 
+def default_work_dir():
+    """Where the log and the temp directory go when no path is given for them.
+
+    A packaged exe keeps them beside itself: it is often started by double-clicking,
+    and the working directory is then wherever the shell happened to be. Run any other
+    way, it is the working directory. It used to be the directory of the script, which
+    after a pip install is the environment's bin or Scripts folder, or site-packages:
+    not where anyone looks for a log, and not always writable.
+    """
+    if getattr(sys, 'frozen', False):
+        return os.path.dirname(sys.executable)
+    return os.getcwd()
+
+
 def make_stdout_resilient():
     """Degrade unencodable characters on stdout instead of raising.
 
@@ -480,13 +874,16 @@ def get_rich_banner():
     Returns a colored version of the banner using Rich Text.
     - Dim for outline characters
     - White for attribution text
-    - Green for ▼ (or • if Unicode not supported) and . characters
+    - Green for ▼ (or * if the output encoding cannot take it) and . characters
     """
     import rich.text
     import re
 
-    # Use cp1252-safe '•' if the console doesn't support Unicode
-    triangle_char = '▼' if _supports_unicode() else '•'
+    # Fall back to plain ASCII. This happens when stdout is redirected on Windows and
+    # is cp1252, and whatever reads those bytes next may assume another encoding: a
+    # cp1252 bullet came out as a different character in a PowerShell pipe and as an
+    # invalid byte to anything expecting UTF-8. ASCII reads the same in all of them.
+    triangle_char = '▼' if _supports_unicode() else '*'
     current_banner = _get_banner(triangle_char)
 
     banner_lines = current_banner.rstrip('\n').split('\n')[1:]  # [1:] to skip first empty line from triple quote
@@ -510,7 +907,7 @@ def get_rich_banner():
                 colored_text.append(line, style="dim")
         else:
             for char in line:
-                if char in ('▼', '•'):
+                if char in ('▼', '*'):
                     colored_text.append(char, style="green")
                 else:
                     colored_text.append(char, style="dim")
