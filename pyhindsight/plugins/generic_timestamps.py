@@ -7,6 +7,8 @@
 #
 ###################################################################################################
 
+import re
+
 # Config
 friendlyName = "Generic Timestamp Decoder"
 description = "Attempts to detect and decode potential epoch second, epoch millisecond, and Webkit timestamps"
@@ -17,6 +19,31 @@ browserVersion = 1
 version = "20260905"
 parsedItems = 0
 
+_TEN_DIGITS_RE = re.compile(r'\d{10}')
+_TIMESTAMP_DIGITS_RE = re.compile(r'\d{10,17}')
+
+
+def find_labelled_timestamp(value):
+    """The digits re.search(r'timestamp.*?(\\d{10,17})', value) would capture, or None.
+
+    Found in linear time. The regex is quadratic: each "timestamp" with no ten-digit run
+    after it on its line scans to the end of the line, so a long value holding many of
+    them took minutes (540,000 characters: six). IndexedDB and Local Storage values are
+    not truncated.
+
+    Same result: '.' stops at a newline, so a match lies within one line, and in a line
+    the first "timestamp" reaches every digit run a later one does. Its lazy gap stops at
+    the first position from which ten digits follow, and the group takes up to 17.
+    """
+    for line in value.split('\n'):
+        start = line.find('timestamp')
+        if start < 0:
+            continue
+        digits = _TEN_DIGITS_RE.search(line, start + len('timestamp'))
+        if digits:
+            return _TIMESTAMP_DIGITS_RE.match(line, digits.start()).group(0)
+    return None
+
 
 def plugin(analysis_session=None):
     from pyhindsight.utils import friendly_date
@@ -25,7 +52,6 @@ def plugin(analysis_session=None):
         return
 
     timestamp_re = re.compile(r'^(1(\d{9}|\d{12}|\d{16}))$')
-    ls_timestamp_re = re.compile(r'timestamp.*?(\d{10,17})')
     global parsedItems
     parsedItems = 0
 
@@ -35,9 +61,9 @@ def plugin(analysis_session=None):
         if m:
             item.interpretation = friendly_date(int(m.group(0))) + ' [potential timestamp]'
             return 1
-        ls_m = re.search(ls_timestamp_re, value)
-        if ls_m:
-            item.interpretation = friendly_date(int(ls_m.group(1))) + ' [potential timestamp]'
+        ls_digits = find_labelled_timestamp(value)
+        if ls_digits:
+            item.interpretation = friendly_date(int(ls_digits)) + ' [potential timestamp]'
             return 1
         return 0
 

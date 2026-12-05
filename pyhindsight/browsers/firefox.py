@@ -2658,16 +2658,6 @@ class Firefox(WebBrowser):
         except Exception:
             return raw.hex()
 
-    @staticmethod
-    def _stringify_idb_value(obj, max_len=2000):
-        try:
-            s = json.dumps(obj, default=str, ensure_ascii=False)
-        except (TypeError, ValueError):
-            s = str(obj)
-        if len(s) > max_len:
-            s = s[:max_len] + f' ...[truncated {len(s) - max_len} chars]'
-        return s
-
     def get_indexeddb(self, path):
         storage_root = os.path.join(path, 'storage', 'default')
         log.info(f'IndexedDB from {storage_root}:')
@@ -3203,10 +3193,3 @@ class Firefox(WebBrowser):
 
     class IndexedDBItem(WebBrowser.IndexedDBItem):
         browser_family = 'Firefox'
-
-        @staticmethod
-        def _render_value(value_obj):
-            # Firefox has always written its IndexedDB values as (truncated) JSON, where
-            # Chrome writes Python's repr. Rendering per browser keeps both outputs
-            # exactly as they were; unifying them is a separate decision.
-            return Firefox._stringify_idb_value(value_obj)

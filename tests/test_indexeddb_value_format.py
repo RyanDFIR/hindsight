@@ -1,0 +1,176 @@
+import datetime
+import enum
+import json
+import re
+import sys
+import unittest
+
+from pyhindsight.browsers.chrome import Chrome
+from pyhindsight.browsers.firefox import Firefox
+from pyhindsight.lib.ccl_chromium_reader.serialization_formats import (
+    ccl_blink_value_deserializer as blink,
+    ccl_v8_value_deserializer as v8,
+)
+from pyhindsight.utils import render_indexeddb_value
+
+
+def item(cls, value_obj):
+    return cls.IndexedDBItem('profile', 'https://example.com', 'k', None, 1, 'Live', 'db',
+                             'source', object_store='store', value_obj=value_obj)
+
+
+class TestBothBrowsersRenderTheSameJson(unittest.TestCase):
+    """Chrome wrote an IndexedDB value as Python's repr, Firefox as JSON cut at 2,000
+    characters, so the same column could not be read the same way across browsers (#328).
+    """
+
+    VALUE = {'name': 'Ada', 'tags': ['a', 'b'], 'n': 3, 'ok': True, 'none': None}
+
+    def test_chrome_and_firefox_render_one_value_identically(self):
+        self.assertEqual(item(Chrome, self.VALUE).value, item(Firefox, self.VALUE).value)
+
+    def test_the_rendering_is_json(self):
+        self.assertEqual(self.VALUE, json.loads(item(Chrome, self.VALUE).value))
+
+    def test_a_string_value_is_a_json_string(self):
+        # Quoted, so a stored "null" or "3" is not mistaken for a null or a number.
+        self.assertEqual('"null"', item(Chrome, 'null').value)
+
+    def test_non_ascii_is_written_as_is(self):
+        self.assertEqual('"café ☕"', item(Firefox, 'café ☕').value)
+
+    def test_a_long_value_is_not_truncated(self):
+        # Firefox cut at 2,000 characters. The XLSX writer still cuts cells at Excel's
+        # 32,767 and marks the cut; SQLite and JSONL keep everything.
+        big = 'x' * 100_000
+        for cls in (Chrome, Firefox):
+            with self.subTest(browser=cls.__name__):
+                self.assertEqual(big, json.loads(item(cls, big).value))
+
+    def test_no_value_and_null_still_render_blank(self):
+        for cls in (Chrome, Firefox):
+            with self.subTest(browser=cls.__name__):
+                self.assertEqual('', item(cls, None).value)
+                self.assertEqual('', cls.IndexedDBItem(
+                    'p', 'o', 'k', None, 1, 'Live', 'db', 's').value)
+
+    def test_a_pre_rendered_string_is_kept_as_given(self):
+        failed = Firefox.IndexedDBItem('p', 'o', 'k', '<decode failed: x>', 1, 'Live',
+                                       'db', 's')
+        self.assertEqual('<decode failed: x>', failed.value)
+
+
+class TestTypesJsonCannotHold(unittest.TestCase):
+
+    def render(self, value):
+        rendered = render_indexeddb_value(value)
+        return json.loads(rendered)
+
+    def test_bytes_are_hex(self):
+        self.assertEqual('00016162', self.render(b'\x00\x01ab'))
+        self.assertEqual({'buf': 'ff'}, self.render({'buf': bytearray(b'\xff')}))
+
+    def test_a_set_is_a_sorted_list(self):
+        self.assertEqual(['a', 'b', 'c'], self.render({'c', 'a', 'b'}))
+
+    def test_a_set_renders_the_same_every_time(self):
+        mixed = {3, 'a', 1.5, None}
+        self.assertEqual(render_indexeddb_value(mixed),
+                         render_indexeddb_value(set(reversed(list(mixed)))))
+
+    def test_a_datetime_is_iso_8601(self):
+        # V8 dates come back naive, holding UTC.
+        self.assertEqual('2023-01-02T03:04:05',
+                         self.render(datetime.datetime(2023, 1, 2, 3, 4, 5)))
+
+    def test_nan_and_infinities_use_their_javascript_names(self):
+        # Strict JSON has no number for them; json.dumps would write a bare NaN token.
+        self.assertEqual(['NaN', 'Infinity', '-Infinity', 1.5],
+                         self.render([float('nan'), float('inf'), float('-inf'), 1.5]))
+
+    def test_undefined_is_a_marker_distinct_from_null(self):
+        self.assertEqual({'a': '<Undefined>', 'b': None},
+                         self.render({'a': v8._Undefined(), 'b': None}))
+
+    def test_a_crypto_key_is_an_object_of_its_fields(self):
+        key = blink.CryptoKey(
+            sub_type=blink.V8CryptoKeySubType.AesKey,
+            algorithm_type=blink.V8CryptoKeyAlgorithm.AesGcmTag,
+            hash_type=None, asymmetric_key_type=None, byte_length=16,
+            public_exponent=None, named_curve_type=None,
+            key_usage=blink.V8CryptoKeyUsage.kEncryptUsage | blink.V8CryptoKeyUsage.kDecryptUsage,
+            key_data=b'\x01\x02')
+        rendered = self.render({'key': key})['key']
+        self.assertEqual('AesKey', rendered['sub_type'])
+        self.assertEqual('AesGcmTag', rendered['algorithm_type'])
+        self.assertIsNone(rendered['hash_type'])
+        self.assertEqual(16, rendered['byte_length'])
+        self.assertEqual('0102', rendered['key_data'])
+        self.assertEqual({'kEncryptUsage', 'kDecryptUsage'},
+                         set(rendered['key_usage'].split('|')))
+
+    def test_a_regular_expression(self):
+        self.assertEqual('/ab+c/', self.render(re.compile('ab+c')))
+
+    def test_a_typed_array_tuple_is_a_list(self):
+        self.assertEqual([1, 2, 3], self.render((1, 2, 3)))
+
+    def test_non_string_keys_become_strings(self):
+        self.assertEqual({'1': 'a', '2.5': 'b', 'null': 'c'},
+                         self.render({1: 'a', 2.5: 'b', None: 'c'}))
+        self.assertEqual({'false': 'a'}, self.render({False: 'a'}))
+        self.assertEqual({'00ff': 'a'}, self.render({b'\x00\xff': 'a'}))
+
+    def test_keys_that_collide_as_strings_keep_every_entry(self):
+        # A JS Map can hold both 1 and "1"; as object names they would be one key, and
+        # the object would silently keep only the later entry.
+        self.assertEqual({'<map entries>': [[1, 'number'], ['1', 'string']]},
+                         self.render({1: 'number', '1': 'string'}))
+        self.assertEqual({'<map entries>': [[None, 'a'], ['null', 'b']]},
+                         self.render({None: 'a', 'null': 'b'}))
+
+    def test_a_str_backed_enum_renders_by_name(self):
+        class Colour(str, enum.Enum):
+            RED = 'r'
+        self.assertEqual({'c': 'RED'}, self.render({'c': Colour.RED}))
+
+    def test_deep_nesting_renders(self):
+        deep = 'leaf'
+        for _ in range(300):
+            deep = {'d': [deep]}
+        self.assertEqual(json.loads(json.dumps(deep)), self.render(deep))
+
+    def test_nesting_past_the_recursion_limit_does_not_raise(self):
+        # Raising here would abort the whole SQLite or JSONL export, not one record.
+        deep = []
+        for _ in range(sys.getrecursionlimit() * 2):
+            deep = [deep]
+        with self.assertLogs('pyhindsight.utils', 'WARNING'):
+            self.assertEqual('"<too deeply nested to render>"', item(Chrome, deep).value)
+
+    def test_big_integers_are_exact(self):
+        # A JS BigInt can exceed any float.
+        self.assertEqual('123456789012345678901234567890',
+                         render_indexeddb_value(123456789012345678901234567890))
+
+    def test_a_cyclic_value_renders(self):
+        # V8 and Firefox's structured clone keep back-references, so a value can contain
+        # itself. json.dumps raises on that.
+        node = {'name': 'root'}
+        node['self'] = node
+        self.assertEqual({'name': 'root', 'self': '<circular reference>'}, self.render(node))
+
+    def test_a_shared_reference_without_a_cycle_renders_in_full(self):
+        shared = {'x': 1}
+        self.assertEqual({'a': {'x': 1}, 'b': {'x': 1}},
+                         self.render({'a': shared, 'b': shared}))
+
+    def test_another_object_renders_as_its_string(self):
+        self.assertEqual('<SharedObject; id: 7>', self.render(v8.SharedObject(7)))
+
+    def test_the_output_is_one_line(self):
+        self.assertNotIn('\n', render_indexeddb_value({'a': 'line\nbreak', 'b': [1, 2]}))
+
+
+if __name__ == '__main__':
+    unittest.main()
