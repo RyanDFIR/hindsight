@@ -430,6 +430,15 @@ class Chrome(WebBrowser):
 
         self.version = possible_versions
 
+    @staticmethod
+    def _session_id_or_none(value):
+        """Return a tab or window ID from History's context_annotations, or None if unset.
+
+        Chrome writes -1 to tab_id and window_id when there was no valid SessionID, and -1
+        is also the column default for rows written before the column existed.
+        """
+        return None if value == -1 else value
+
     @contextmanager
     def _execute_compatible_query(self, path, database, query, version, artifact_name):
         """Open *database*, find the highest compatible query version, execute it with schema fallback, yield cursor.
@@ -581,8 +590,8 @@ class Chrome(WebBrowser):
                     originator_cache_guid=row.get('originator_cache_guid'),
                     opener_visit=row.get('opener_visit'),
                     response_code=row.get('response_code'),
-                    tab_id=row.get('tab_id'),
-                    window_id=row.get('window_id'),
+                    tab_id=self._session_id_or_none(row.get('tab_id')),
+                    window_id=self._session_id_or_none(row.get('window_id')),
                 )
 
                 # Set the row type as determined earlier
