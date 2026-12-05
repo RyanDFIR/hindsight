@@ -167,6 +167,61 @@ def short_path(path):
     return path
 
 
+def normalize_profile_path(path):
+    """One spelling for a path Hindsight was pointed at: absolute, normalized, native.
+
+    The profile value on every record is this path, and it used to be the input exactly
+    as typed, so D:\\path, D:/path, d:/path/ and a relative path gave four different
+    strings for one profile, and a forward-slashed argument came out mixed with the
+    backslashes os.path.join adds. abspath() makes it absolute, resolves . and .., drops
+    a trailing separator and uses the platform's separator; the drive letter is
+    upper-cased, as Windows itself writes it. Letter case elsewhere is left alone,
+    because it is how the examiner named the evidence.
+
+    An extended-length or device path (\\\\?\\..., \\\\.\\...) is left as given: it is
+    already exact, and abspath() is not meant for it.
+
+    The normalized path must name the directory the input names, since the input is
+    what was checked and the normalized path is what is parsed. On Windows, which
+    collapses .. lexically itself, abspath() does exactly that. On POSIX a .. after a
+    symbolic link goes up from the link's target, so collapsing it lexically could pick
+    a different directory (/cases/link/../Default is not /cases/Default when link
+    points elsewhere). There, the part up to the last .. is resolved through the
+    filesystem, and only the rest, which has no .. left, is normalized lexically; a
+    symlink named after the last .. keeps the name it was given.
+
+    That resolution is strict. If part of it does not exist, or is not a directory, the
+    path does not resolve for the OS either (/x/missing/../cache and /x/file/../cache
+    are not /x/cache), so it is returned absolute but otherwise as given, and every
+    later check fails on it as it would have on the input. A non-strict resolution would
+    drop the missing part and could name some other directory that does exist.
+    """
+    if not path:
+        return path
+    path = os.fspath(path)
+    if os.name == 'nt' and path.startswith(('\\\\?\\', '\\\\.\\')):
+        return path
+    if os.name != 'nt':
+        path = os.path.join(os.getcwd(), path)  # unchanged if already absolute
+        parts = path.split(os.sep)
+        if os.pardir in parts:
+            last = len(parts) - 1 - parts[::-1].index(os.pardir)
+            head = os.sep.join(parts[:last + 1]) or os.sep
+            try:
+                # The OS resolves the head first: realpath(strict=True) applies .. by
+                # dropping the previous name, so it accepts /x/file/.. where the OS
+                # refuses to go up from a regular file (ENOTDIR).
+                os.stat(head)
+                head = os.path.realpath(head, strict=True)
+            except OSError:
+                return path
+            path = os.path.join(head, *parts[last + 1:])
+    path = os.path.abspath(path)
+    if os.name == 'nt' and path[1:2] == ':':
+        path = path[0].upper() + path[1:]
+    return path
+
+
 def relpath(path, start):
     """os.path.relpath() for two paths that may differ in being extended-length.
 
