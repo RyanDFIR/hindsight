@@ -378,7 +378,9 @@ def _jsonable(value, active):
         return bytes(value).hex()
     if isinstance(value, datetime.datetime) and not isinstance(value, _PreciseDatetime):
         # Both readers return a JS Date as a plain datetime; Dates are milliseconds.
-        return with_precision(value, 'ms').isoformat()
+        # Not with_precision(): it leaves datetime.min unmarked, and a Date can be that.
+        timespec = 'milliseconds' if value.microsecond % 1000 == 0 else 'microseconds'
+        return value.isoformat(timespec=timespec)
     if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
         return value.isoformat()
     if isinstance(value, re.Pattern):

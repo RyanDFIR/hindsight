@@ -62,6 +62,27 @@ class TestJavaScriptDates(unittest.TestCase):
         self.assertEqual('<Date: nan ms>', firefox_date(float('nan')))
         self.assertEqual('<Date: 8640000000000000.0 ms>', firefox_date(8.64e15))
 
+    def test_the_earliest_date_python_holds_still_gets_three_digits(self):
+        # new Date(-62135596800000) is datetime.min, which with_precision leaves unmarked.
+        self.assertEqual('0001-01-01T00:00:00.000', self.render(firefox_date(-62135596800000)))
+
+    def test_a_firefox_map_keeps_a_date_key_apart_from_a_string_key(self):
+        # new Map([[new Date(0), 'date'], ['1970-01-01 00:00:00', 'string']]): the Date key
+        # used to become str(datetime), which is that string, and one entry was lost.
+        def string(text):
+            body = text.encode('latin-1')
+            return (struct.pack('<Q', Firefox._SC_STRING << 32 | 0x80000000 | len(body)) +
+                    body + b'\x00' * (-len(body) % 8))
+        raw = (struct.pack('<Q', Firefox._SC_HEADER << 32 | 8) +
+               struct.pack('<Q', Firefox._SC_MAP_OBJECT << 32) +
+               struct.pack('<Q', Firefox._SC_DATE_OBJECT << 32) + struct.pack('<d', 0) +
+               string('date') +
+               string('1970-01-01 00:00:00') + string('string') +
+               struct.pack('<Q', Firefox._SC_END_OF_KEYS << 32))
+        value = Firefox._StructuredCloneReader(Firefox, raw).read()
+        self.assertEqual({'1970-01-01T00:00:00.000': 'date', '1970-01-01 00:00:00': 'string'},
+                         json.loads(render_indexeddb_value(value)))
+
     def test_a_datetime_already_marked_keeps_its_precision(self):
         dt = with_precision(datetime.datetime(2023, 1, 2, 3, 4, 5), 's')
         self.assertEqual('2023-01-02T03:04:05', self.render(dt))

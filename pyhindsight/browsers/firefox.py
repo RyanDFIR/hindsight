@@ -2510,7 +2510,11 @@ class Firefox(WebBrowser):
                         break
                     k = self._value(t2, d2, p2)
                     t3, d3, p3 = self._pair()
-                    m[str(k)] = self._value(t3, d3, p3)
+                    # A Date key stays a datetime, as Chrome's reader keeps it, so it
+                    # renders as a date and can't merge with a string key that reads
+                    # like str() of it.
+                    m[k if isinstance(k, datetime.datetime) else str(k)] = \
+                        self._value(t3, d3, p3)
                 return m
             if tag == sc._SC_SET_OBJECT:
                 s = []
