@@ -65,6 +65,18 @@ class CopyTestCase(unittest.TestCase):
             self.assertTrue(any(os.path.samefile(path, other) for other in read),
                             f'{path} was not read through a copy; read: {read}')
 
+    @staticmethod
+    def fail_copy_of(ff, failing_name):
+        """Make ff's copy of any file named failing_name fail, as a full temp volume would."""
+        real_open_copy = ff.open_copy
+
+        def open_copy(path, *args, **kwargs):
+            if os.path.basename(path) == failing_name:
+                raise OSError(28, 'No space left on device')
+            return real_open_copy(path, *args, **kwargs)
+
+        ff.open_copy = open_copy
+
     def assert_no_copies_left(self, ff):
         if ff._copy_dir is not None:
             self.assertEqual([], os.listdir(ff._copy_dir))
@@ -160,12 +172,13 @@ class TestFirefoxReadsThroughCopies(CopyTestCase):
         self.assert_read_through_copies('extensions.json')
 
     def test_sessionstore(self):
-        self.assertIsNotNone(self.ff.get_sessionstore(self.ff.profile_path))
+        self.assertEqual(0, self.ff.get_sessionstore(self.ff.profile_path).unparsed_sources)
         self.assert_read_through_copies(
             'sessionstore.jsonlz4', os.path.join('sessionstore-backups', 'recovery.jsonlz4'))
 
     def test_bookmark_backups(self):
-        self.assertTrue(self.ff.get_bookmark_backups(self.ff.profile_path))
+        result = self.ff.get_bookmark_backups(self.ff.profile_path)
+        self.assertEqual((2, 0), (result.count, result.unparsed_sources))
         self.assert_read_through_copies(
             os.path.join('bookmarkbackups', 'bookmarks-2024-01-01.jsonlz4'),
             os.path.join('bookmarkbackups', 'bookmarks-2024-01-02.json'))
@@ -187,6 +200,21 @@ class TestFirefoxReadsThroughCopies(CopyTestCase):
         self.assertIsNone(self.ff.get_logins(self.ff.profile_path))
         self.assert_no_copies_left(self.ff)
 
+    def test_a_sessionstore_snapshot_that_cannot_be_copied_is_an_unparsed_source(self):
+        self.fail_copy_of(self.ff, 'recovery.jsonlz4')
+        result = self.ff.get_sessionstore(self.ff.profile_path)
+        # The current snapshot is still read; the failed one is reported, not dropped.
+        self.assertEqual(1, result.unparsed_sources)
+        self.assert_no_copies_left(self.ff)
+
+    def test_a_bookmark_backup_that_cannot_be_copied_is_an_unparsed_source(self):
+        self.fail_copy_of(self.ff, 'bookmarks-2024-01-01.jsonlz4')
+        result = self.ff.get_bookmark_backups(self.ff.profile_path)
+        self.assertEqual(1, result.unparsed_sources)
+        # The other backup is still parsed.
+        self.assertEqual(1, result.count)
+        self.assert_no_copies_left(self.ff)
+
 
 class TestCacheReadsThroughCopies(CopyTestCase):
     def test_a_cache_outside_the_profile_is_read_through_copies(self):
@@ -203,8 +231,23 @@ class TestCacheReadsThroughCopies(CopyTestCase):
         resolved = ff._resolve_cache_dir()
         self.assertTrue(os.path.samefile(entries, resolved))
 
-        self.assertEqual(1, ff.get_cache(resolved))
+        result = ff.get_cache(resolved)
+        self.assertEqual((1, 0), (result.count, result.unparsed_sources))
         self.assert_same_files([os.path.join(entries, CACHE_ENTRY)], read)
+        self.assert_no_copies_left(ff)
+
+    def test_an_entry_that_cannot_be_copied_is_an_unparsed_source_not_a_skipped_one(self):
+        profile = os.path.join(self.root, 'profile')
+        entries = os.path.join(profile, 'cache2', 'entries')
+        os.makedirs(entries)
+        source = os.path.join(FIXTURE_DIR, 'cache2', 'entries', CACHE_ENTRY)
+        shutil.copyfile(source, os.path.join(entries, CACHE_ENTRY))
+        shutil.copyfile(source, os.path.join(entries, 'SECOND' + CACHE_ENTRY[6:]))
+
+        ff = self.make_firefox(profile)
+        self.fail_copy_of(ff, CACHE_ENTRY)
+        result = ff.get_cache(ff._resolve_cache_dir())
+        self.assertEqual((1, 1), (result.count, result.unparsed_sources))
         self.assert_no_copies_left(ff)
 
 

@@ -1067,24 +1067,22 @@ class Firefox(WebBrowser):
     @classmethod
     def _decompress_jsonlz4(cls, path, opener=open):
         # opener: open() by default; a browser passes its open_copy to read through a copy.
-        try:
-            with opener(path, 'rb') as fh:
-                magic = fh.read(8)
-                if magic != cls._MOZLZ4_MAGIC:
-                    log.warning(f' - {path}: not a mozLz40 file (magic={magic!r})')
-                    return None
-                size_bytes = fh.read(4)
-                if len(size_bytes) != 4:
-                    return None
-                dest_size = struct.unpack('<I', size_bytes)[0]
-                if dest_size > cls._MOZLZ4_MAX_SIZE:
-                    log.warning(f' - {path}: not decompressed, it declares a decoded size of '
-                                f'{dest_size} bytes and the most accepted is {cls._MOZLZ4_MAX_SIZE}')
-                    return None
-                payload = fh.read()
-        except OSError as e:
-            log.warning(f' - Could not read {path}: {e}')
-            return None
+        # A file that cannot be read (or copied) raises OSError, for the caller to record
+        # as an unparsed source; None means it was read and is not a usable mozLz4 file.
+        with opener(path, 'rb') as fh:
+            magic = fh.read(8)
+            if magic != cls._MOZLZ4_MAGIC:
+                log.warning(f' - {path}: not a mozLz40 file (magic={magic!r})')
+                return None
+            size_bytes = fh.read(4)
+            if len(size_bytes) != 4:
+                return None
+            dest_size = struct.unpack('<I', size_bytes)[0]
+            if dest_size > cls._MOZLZ4_MAX_SIZE:
+                log.warning(f' - {path}: not decompressed, it declares a decoded size of '
+                            f'{dest_size} bytes and the most accepted is {cls._MOZLZ4_MAX_SIZE}')
+                return None
+            payload = fh.read()
         try:
             return cls._lz4_block_decompress(payload, dest_size)
         except Exception as e:
@@ -1456,6 +1454,9 @@ class Firefox(WebBrowser):
                 if raw is None:
                     continue
                 doc = json.loads(raw)
+            except OSError as e:
+                unparsed.source(full_path, f'could not be read ({e})')
+                continue
             except (json.JSONDecodeError, UnicodeDecodeError) as e:
                 unparsed.source(full_path, f'could not be parsed ({e})')
                 continue
@@ -1559,7 +1560,10 @@ class Firefox(WebBrowser):
                 else:
                     with self.open_copy(full, 'r', encoding='utf-8', errors='replace') as fh:
                         doc = json.load(fh)
-            except (json.JSONDecodeError, OSError) as e:
+            except OSError as e:
+                unparsed.source(full, f'could not be read ({e})')
+                continue
+            except json.JSONDecodeError as e:
                 unparsed.source(full, f'could not be parsed ({e})')
                 continue
             source_item = utils.relpath(full, self.profile_path)
@@ -1942,6 +1946,9 @@ class Firefox(WebBrowser):
 
         try:
             # opener: open() by default; get_cache passes open_copy to read through a copy.
+            # A file that cannot be read (or copied) raises OSError, for get_cache to
+            # record as an unparsed source; None means it was read and is not a usable
+            # cache2 entry.
             with opener(path, 'rb') as fh:
                 # Multi-MB entries: seek to the metadata block instead of slurping
                 # gigabytes of cached video into memory. The strict-parse path
@@ -1968,7 +1975,7 @@ class Firefox(WebBrowser):
                         return None
                     fh.seek(meta_start)
                     meta_block = fh.read(meta_len)
-        except (OSError, struct.error):
+        except struct.error:
             return None
 
         # ---- Tier A: strict parse ----
@@ -2137,12 +2144,19 @@ class Firefox(WebBrowser):
         source_item = utils.relpath(cache_entries_dir, self.profile_path) \
             if cache_entries_dir.startswith(self.profile_path) else cache_entries_dir
         skipped = 0
+        unparsed = ParseFailures('Cache')
         recovery_counts = {}
         for name in names:
             path = os.path.join(cache_entries_dir, name)
             if not os.path.isfile(path):
                 continue
-            parsed = self._parse_cache2_entry(path, opener=self.open_copy)
+            try:
+                parsed = self._parse_cache2_entry(path, opener=self.open_copy)
+            except OSError as e:
+                # Not counted with the skipped entries: those were read and are not
+                # cache2 entries, while this one may be and was not read at all.
+                unparsed.source(path, f'could not be read ({e})')
+                continue
             if parsed is None:
                 skipped += 1
                 continue
@@ -2231,7 +2245,7 @@ class Firefox(WebBrowser):
                 log.info(f'   - Recovery breakdown: {breakdown}')
 
         self.parsed_artifacts.extend(results)
-        return len(results)
+        return unparsed.result(len(results))
 
     @staticmethod
     def _decode_origin_folder(name):
