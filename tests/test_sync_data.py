@@ -62,9 +62,14 @@ class TestProtoToText(unittest.TestCase):
         message = PersistedEntityData.FromString(PersistedEntityData(name='x').SerializeToString() + b'\x18\x01')
         self.assertEqual(utils.proto_to_text(message), 'name: "x"\n3: 1')
 
-    def test_a_value_nested_past_the_recursion_limit_is_written_as_hex(self):
-        value = _deeply_nested()
-        self.assertEqual(utils.proto_to_text(utils.schemaless_proto(value)), f'Raw value: {value.hex()}')
+    def test_values_nested_past_the_depth_limit_are_written_as_bytes(self):
+        # 3,000 levels crashed Python 3.11 outright (native stack overflow), so the depth is
+        # bounded before that rather than caught after.
+        lines = utils.proto_to_text(utils.schemaless_proto(_deeply_nested())).splitlines()
+        self.assertEqual(sum(line.endswith('{') for line in lines), utils.MAX_PROTO_NESTING)
+        innermost = [line for line in lines if not line.strip().endswith(('{', '}'))]
+        self.assertEqual(len(innermost), 1)
+        self.assertTrue(innermost[0].strip().startswith('1: "\\n'))
 
 
 def _deeply_nested(depth=3000):
@@ -106,12 +111,12 @@ class TestSyncDataRecords(unittest.TestCase):
         self.assertEqual(rows['collection-dt-ROOT'].row_type, 'collection')
         self.assertEqual(rows['collection-dt-ROOT'].value, '1: "ROOT"\n3: 1')
 
-    def test_a_record_that_cannot_be_rendered_does_not_lose_the_others(self):
+    def test_a_deeply_nested_record_does_not_lose_the_others(self):
         rows = self._parse([
             (b'collection-dt-deep', _deeply_nested()),
             (b'collection-dt-ROOT', b'\x0a\x04ROOT\x18\x01'),
         ])
-        self.assertTrue(rows['collection-dt-deep'].value.startswith('Raw value: '))
+        self.assertTrue(rows['collection-dt-deep'].value.startswith('1 {'))
         self.assertEqual(rows['collection-dt-ROOT'].value, '1: "ROOT"\n3: 1')
 
     def test_account_storage_keys_decode_like_local_ones(self):

@@ -805,7 +805,14 @@ def is_printable_text(data):
     return all(c.isprintable() or c in '\t\n\r' for c in text)
 
 
-def _unknown_fields_to_lines(fields, indent):
+# How many levels of nested values proto_to_text decodes; the same limit protobuf applies when
+# parsing. Each level is a Python and a native stack frame, and on Python 3.11 a few thousand of
+# them overflow the native stack (a crash no except clause can catch) before RecursionError is
+# raised. Past this depth a value is written as escaped bytes, so nothing is lost.
+MAX_PROTO_NESTING = 100
+
+
+def _unknown_fields_to_lines(fields, indent, depth=0):
     from google.protobuf.internal import wire_format
     from google.protobuf import text_encoding
 
@@ -815,22 +822,22 @@ def _unknown_fields_to_lines(fields, indent):
         name = field.field_number
         if field.wire_type == wire_format.WIRETYPE_START_GROUP:
             lines.append(f'{pad}{name} {{')
-            lines.extend(_unknown_fields_to_lines(field.data, indent + 2))
+            lines.extend(_unknown_fields_to_lines(field.data, indent + 2, depth + 1))
             lines.append(f'{pad}}}')
         elif field.wire_type != wire_format.WIRETYPE_LENGTH_DELIMITED:
             lines.append(f'{pad}{name}: {field.data}')
         elif is_printable_text(field.data):
             lines.append(f'{pad}{name}: "{text_encoding.CEscape(field.data, as_utf8=True)}"')
-        elif (nested := schemaless_proto(field.data)) is not None:
+        elif depth < MAX_PROTO_NESTING and (nested := schemaless_proto(field.data)) is not None:
             lines.append(f'{pad}{name} {{')
-            lines.extend(_message_to_lines(nested, indent + 2))
+            lines.extend(_message_to_lines(nested, indent + 2, depth + 1))
             lines.append(f'{pad}}}')
         else:
             lines.append(f'{pad}{name}: "{text_encoding.CEscape(field.data, as_utf8=False)}"')
     return lines
 
 
-def _message_to_lines(message, indent):
+def _message_to_lines(message, indent, depth=0):
     import io
     from google.protobuf import message_factory, text_format, unknown_fields
 
@@ -853,13 +860,13 @@ def _message_to_lines(message, indent):
         for v in values:
             if field.message_type is not None:
                 lines.append(f'{pad}{field.name} {{')
-                lines.extend(_message_to_lines(v, indent + 2))
+                lines.extend(_message_to_lines(v, indent + 2, depth + 1))
                 lines.append(f'{pad}}}')
             else:
                 out = io.StringIO()
                 text_format.PrintField(field, v, out, indent=indent, as_utf8=True)
                 lines.append(out.getvalue().rstrip('\n'))
-    lines.extend(_unknown_fields_to_lines(unknown_fields.UnknownFieldSet(message), indent))
+    lines.extend(_unknown_fields_to_lines(unknown_fields.UnknownFieldSet(message), indent, depth))
     return lines
 
 
@@ -872,9 +879,9 @@ def proto_to_text(message):
     text if it is printable UTF-8, as a nested message if schemaless_proto accepts it, and as
     escaped bytes otherwise.
 
-    Nested values are decoded as they are written, so how deep this goes depends on the data. A
-    value nested past Python's recursion limit (or one that fails to render for any other reason)
-    is written as hex instead, so one odd record can't cost its caller every other record."""
+    Nested values are decoded as they are written, to MAX_PROTO_NESTING levels; deeper ones are
+    written as escaped bytes. A message that fails to render for any other reason is written as
+    hex, so one odd record can't cost its caller every other record."""
     try:
         return '\n'.join(_message_to_lines(message, 0))
     except Exception as e:
