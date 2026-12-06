@@ -894,7 +894,9 @@ class WebBrowser(object):
     def get_clean_hostnames(self):
         hostnames = set()
         for artifact in self.parsed_artifacts:
-            if not isinstance(artifact, self.HistoryItem) or not artifact.url:
+            # A URL read from SQLite can be bytes (not valid UTF-8) or a number in a
+            # damaged database; it has no hostname to read.
+            if not isinstance(artifact, self.HistoryItem) or not isinstance(artifact.url, str) or not artifact.url:
                 continue
 
             # Some artifact "URLs", often parsed from Preferences, are two

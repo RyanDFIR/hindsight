@@ -1553,7 +1553,13 @@ class Chrome(WebBrowser):
         # An unreadable time stays empty rather than becoming the 1970 epoch, and the
         # stored value is kept so it is not lost.
         raw_time = row.get('last_updated')
-        last_updated = utils.to_datetime(
+        # to_datetime turns a value too large to convert into datetime.max (year 9999)
+        # rather than failing, which would read as a real time here.
+        try:
+            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
+        except (TypeError, ValueError, OverflowError):
+            too_large = False
+        last_updated = None if too_large else utils.to_datetime(
             raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
         unreadable_time = None
         if last_updated is None and raw_time not in (None, 0, 0xffffffffffffffff):
@@ -1617,22 +1623,34 @@ class Chrome(WebBrowser):
         def as_text(value):
             # A URL or title of another JSON type is shown as its JSON text, so the row
             # is kept and every output can write it.
-            return value if value is None or isinstance(value, str) else json.dumps(value)
+            if value is None:
+                return None
+            if not isinstance(value, str):
+                return json.dumps(value)
+            # A \ud800-style escape for half a surrogate pair decodes to a string that
+            # UTF-8 cannot encode, which would fail the XLSX and SQLite outputs. It is
+            # shown as the escape written in the file instead.
+            try:
+                value.encode('utf-8')
+            except UnicodeEncodeError:
+                return value.encode('utf-8', 'backslashreplace').decode('utf-8')
+            return value
 
         unparsed = ParseFailures('NTP Custom Links')
         ntp = prefs.get('ntp') if isinstance(prefs.get('ntp'), dict) else {}
 
         for group, key in self.NTP_CUSTOM_LINK_PREFS:
             # A wrong type at any level costs only that list.
-            container = prefs.get(group)
-            if container is None:
+            # A missing pref is skipped; one present as null is the wrong type.
+            if group not in prefs:
                 continue
+            container = prefs[group]
             if not isinstance(container, dict):
                 unparsed.source(group, f'not an object ({type(container).__name__})')
                 continue
-            links = container.get(key)
-            if links is None:
+            if key not in container:
                 continue
+            links = container[key]
             if not isinstance(links, list):
                 unparsed.source(f'{group}.{key}', f'not a list ({type(links).__name__})')
                 continue

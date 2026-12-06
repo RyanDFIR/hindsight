@@ -136,6 +136,26 @@ class TestTopSites(TopSitesTests):
         self.assertEqual('rank=2', rows['https://c.example/'].value)
         self.assertIsNotNone(rows['https://c.example/'].timestamp)
 
+    def test_time_too_large_to_convert_is_unreadable(self):
+        # to_datetime would give datetime.max (year 9999) for this rather than failing.
+        self.make_db(SCHEMA_V3, 3, 'INSERT INTO thumbnails (url, url_rank, title, last_updated) VALUES (?, ?, ?, ?)',
+                     [('https://a.example/', 0, 'A', 9223372036854775807)])
+        _, rows = self.parse()
+        a = rows['https://a.example/']
+        self.assertIsNone(a.timestamp)
+        self.assertEqual(9223372036854775807, a.unreadable_last_updated)
+        self.assertEqual('rank=0, unreadable_last_updated=9223372036854775807', a.value)
+        self.assertEqual('Not a time', json.loads(json.dumps(a, cls=HindsightEncoder))['timestamp_desc'])
+
+    def test_non_text_url_keeps_the_row(self):
+        # Invalid UTF-8 comes back from SQLite as bytes; it must not stop the hostname pass.
+        self.make_db(SCHEMA_V5, 5, 'INSERT INTO top_sites VALUES (?, ?, ?)',
+                     [(b'https://a.example/\xff', 0, 'A'), ('https://c.example/', 1, 'C')])
+        count, rows = self.parse()
+        self.assertEqual(2, count)
+        self.assertIn(b'https://a.example/\xff', rows)
+        self.assertEqual({'c.example'}, set(self.chrome.get_clean_hostnames()))
+
     def test_rows_read_before_an_error_are_delivered(self):
         self.make_db(SCHEMA_V5, 5, 'INSERT INTO top_sites VALUES (?, ?, ?)',
                      [('https://mail.google.com/', 0, 'Inbox'), ('https://news.google.com/', 1, 'Google News')])
@@ -267,6 +287,17 @@ class TestCustomLinks(unittest.TestCase):
         self.assertEqual(2, third.list_index)
         # A non-string URL or title is shown as its JSON text, so the outputs can write it.
         self.assertEqual(('123', '["x"]'), (third.url, third.name))
+
+    def test_null_list_is_unparsed(self):
+        # A pref present as null is the wrong type; only a missing one is skipped.
+        self.assertEqual(ParseResult(count=0, unparsed_sources=2),
+                         self.parse({'custom_links': {'list': None}, 'custom_links_mobile': None})[0])
+
+    def test_half_surrogate_escape_is_shown_as_written(self):
+        # \ud800 decodes to a string UTF-8 cannot encode, which would fail XLSX and SQLite.
+        _, rows = self.parse('{"custom_links": {"list": [{"url": "https://a.example/\\ud800", '
+                             '"title": "x\\udc00y", "isMostVisited": false}]}}')
+        self.assertEqual(('https://a.example/\\ud800', 'x\\udc00y'), (rows[0].url, rows[0].name))
 
     def test_preferences_that_are_not_an_object_is_a_failed_artifact(self):
         self.assertIsNone(self.parse('[1, 2]')[0])
