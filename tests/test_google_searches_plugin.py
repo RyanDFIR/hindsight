@@ -37,6 +37,15 @@ class TestGoogleSearchesPlugin(unittest.TestCase):
         self.assertIsNone(no_url.interpretation)
         self.assertIsNone(other_site.interpretation)
 
+    def test_suggestion_index_past_the_ordinals_does_not_stop_the_plugin(self):
+        # aq=9 would be a tenth suggestion; there is no ordinal for it.
+        tenth = shortcut('https://www.google.com/search?q=poker&oq=po&aq=9')
+        later = shortcut(SEARCH_URL)
+        self.run_plugin([tenth, later])
+        self.assertEqual(tenth.interpretation,
+                         'Searched for "poker" [ Typed "po" before clicking on a suggestion]')
+        self.assertTrue(later.interpretation.startswith('Searched for "poker for money"'))
+
 
 if __name__ == '__main__':
     unittest.main()

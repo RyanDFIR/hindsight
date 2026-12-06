@@ -126,8 +126,13 @@ def plugin(analysis_session=None):
                                 ordinals = ['first', 'second', 'third', 'fourth', 'fifth',
                                             'sixth', 'seventh', 'eighth', 'ninth']
                                 if re.search(aq_re, parameters['aq']):
-                                    derived += 'Typed "{}" before clicking on the {} suggestion | ' \
-                                               .format(parameters['oq'], ordinals[int(parameters['aq'])])
+                                    # aq=9 has no ordinal in the list; don't let it raise.
+                                    if int(parameters['aq']) < len(ordinals):
+                                        derived += 'Typed "{}" before clicking on the {} suggestion | ' \
+                                                   .format(parameters['oq'], ordinals[int(parameters['aq'])])
+                                    else:
+                                        derived += 'Typed "{}" before clicking on a suggestion | ' \
+                                                   .format(parameters['oq'])
                             else:
                                 derived += 'Typed "{}" before clicking on a suggestion | '.format(parameters['oq'])
 
