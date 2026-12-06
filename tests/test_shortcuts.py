@@ -135,6 +135,18 @@ class TestShortcuts(unittest.TestCase):
         self.assertEqual(count, (2, 0, 2))
         self.assertEqual(set(rows), {'mail', 'new octopus'})
 
+    def test_malformed_rows_with_null_ids_are_each_counted(self):
+        bad = (None, 'type') + OCTOPUS[2:10] + (1.5,) + OCTOPUS[11:]
+        self._make(SCHEMA_V2, [bad, bad, MAIL])
+        count, _ = self._parse()
+        self.assertEqual(count, (1, 0, 2))
+
+    def test_unreadable_time_stays_empty(self):
+        row = MAIL[:12] + ('invalid',) + MAIL[13:]
+        self._make(SCHEMA_V2, [row])
+        _, rows = self._parse()
+        self.assertIsNone(rows['mail'].timestamp)
+
     def test_jsonl_without_a_time(self):
         row = MAIL[:12] + (0,) + MAIL[13:]
         self._make(SCHEMA_V2, [row])
