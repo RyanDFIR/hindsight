@@ -260,6 +260,15 @@ class TestChromeCacheSourceItem(unittest.TestCase):
                 cache_dir = self.make_cache(path)
                 self.assertEqual(cache_dir, self.source_item(path))
 
+    def test_a_relative_cache_path_outside_the_profile_is_made_absolute(self):
+        # Given relative to the working directory, it would name the wrong place once
+        # read against the profile.
+        cache_dir = self.make_cache(os.path.join(self.root, 'export'))
+        old_cwd = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, old_cwd)
+        self.assertEqual(os.path.abspath(cache_dir), self.source_item('export'))
+
     @unittest.skipUnless(os.name == 'nt', 'drives are Windows')
     def test_a_cache_on_another_drive_keeps_its_full_path(self):
         drive = os.path.splitdrive(os.path.abspath(self.root))[0].upper()

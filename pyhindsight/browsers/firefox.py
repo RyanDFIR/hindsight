@@ -2134,8 +2134,10 @@ class Firefox(WebBrowser):
 
         # Relative to the profile only when the cache is inside it; a cache elsewhere,
         # even in a sibling whose name starts with the profile's, keeps its full path.
-        source_item = utils.relpath_inside(cache_entries_dir, self.profile_path) \
-            or cache_entries_dir
+        # Full, not as given: a relative path would be relative to the working
+        # directory, not the profile, and name the wrong place.
+        source_item = (utils.relpath_inside(cache_entries_dir, self.profile_path)
+                       or os.path.abspath(cache_entries_dir))
         skipped = 0
         recovery_counts = {}
         for name in names:

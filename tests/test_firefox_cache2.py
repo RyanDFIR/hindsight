@@ -112,6 +112,18 @@ class TestCacheSourceItem(unittest.TestCase):
         entries = os.path.join(self.root, 'abc.default-backup', 'cache2', 'entries')
         self.assertEqual(utils.long_path(entries), self.source_item(entries))
 
+    def test_a_relative_cache_path_outside_the_profile_is_made_absolute(self):
+        entries = os.path.join(self.root, 'export', 'cache2', 'entries')
+        os.makedirs(entries)
+        shutil.copy(os.path.join(CACHE_DIR, 'FIXTUREENTRY00000000000000000000FIXTURE0'), entries)
+        ff = Firefox(self.profile, no_copy=True, temp_dir=None, timezone=datetime.timezone.utc)
+        ff.parsed_artifacts = []
+        old_cwd = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, old_cwd)
+        ff.get_cache(os.path.join('export', 'cache2', 'entries'))
+        self.assertEqual(os.path.abspath(entries), ff.parsed_artifacts[0].source_item)
+
     def test_a_cache_elsewhere_keeps_its_full_path(self):
         entries = os.path.join(self.root, 'Cache', 'abc.default', 'cache2', 'entries')
         self.assertEqual(utils.long_path(entries), self.source_item(entries))

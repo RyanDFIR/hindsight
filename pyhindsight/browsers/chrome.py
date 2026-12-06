@@ -4093,8 +4093,11 @@ class Chrome(WebBrowser):
         cache_items = iterate_cache_entries(profile, decompress=False)
         # Relative to the profile only when the cache is inside it. A cache given with
         # --cache can be anywhere, even on another drive, where relpath() would raise.
+        # Anywhere else it is named in full: a relative path given here would be relative
+        # to the working directory, not the profile, and name the wrong place.
         cache_dir = os.path.join(path, dir_name)
-        source_item = utils.relpath_inside(cache_dir, self.profile_path) or cache_dir
+        source_item = (utils.relpath_inside(cache_dir, self.profile_path)
+                       or os.path.abspath(cache_dir))
         unhashed_bodies = 0
         oversized_bodies = 0
         # Decoded bodies stay in memory until the run ends, so a limit on each one is
