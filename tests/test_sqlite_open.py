@@ -120,6 +120,23 @@ class TestOpenSqliteDb(unittest.TestCase):
         conn.close()
         self.assertFalse(os.path.exists(stale))
 
+    def test_a_database_gone_before_the_copy_fails_to_open(self):
+        # The file exists when open_sqlite_db checks for it, then is gone by the time it is
+        # copied. That must be an open failure, not an empty database with no rows.
+        path = os.path.join(self.evidence, 'History')
+        sqlite3.connect(path).close()
+        browser = self.browser(False)
+        copy_dir = browser.copy_dir
+
+        def remove_then_copy_dir():
+            if os.path.exists(path):
+                os.remove(path)
+            return copy_dir()
+
+        browser.copy_dir = remove_then_copy_dir
+        self.assertIsNone(utils.open_sqlite_db(browser, self.evidence, 'History'))
+        self.assertIn('could not be copied', browser.last_open_failure[1])
+
 
 if __name__ == '__main__':
     unittest.main()

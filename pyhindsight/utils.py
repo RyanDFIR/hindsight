@@ -278,7 +278,9 @@ def open_sqlite_db(chrome, database_path, database_name):
         db_path_to_open = os.path.join(chrome.copy_dir(), database_name)
         for suffix in SQLITE_SIDECAR_SUFFIXES:
             src = os.path.join(database_path, database_name + suffix)
-            if os.path.exists(src):
+            # The main file is copied without a check, so if it is gone by now the copy
+            # fails; skipped, sqlite3.connect would create an empty database in its place.
+            if not suffix or os.path.exists(src):
                 shutil.copyfile(src, db_path_to_open + suffix)
             elif os.path.exists(db_path_to_open + suffix):
                 # Left by an earlier copy of a same-named database (Firefox has one
