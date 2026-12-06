@@ -524,6 +524,26 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn(b'already exists', result.stdout)
         self.assertNotEqual(b'an earlier report', report)  # overwritten, as answered
 
+    def test_an_xlsx_report_that_cannot_be_written_fails_the_run(self):
+        # The exit status says the report was not written, whether or not stdout could
+        # show the error: automation reads the status, not the screen.
+        for stdout_fails in (False, True):
+            with self.subTest(stdout_fails=stdout_fails), \
+                    tempfile.TemporaryDirectory() as tmp:
+                # A folder where the report goes: opening it for writing fails.
+                os.mkdir(os.path.join(tmp, 'out.xlsx'))
+                prefix = ([sys.executable, '-c', self.STDOUT_FAILS_AFTER_ONE_WRITE]
+                          if stdout_fails else [sys.executable])
+                result = subprocess.run(
+                    prefix + [os.path.join(REPO, 'hindsight.py'),
+                              '-i', os.path.join(REPO, 'tests', 'fixtures', 'profiles', '60'),
+                              '-o', os.path.join(tmp, 'out'), '-f', 'xlsx',
+                              '-l', os.path.join(tmp, 'hindsight.log'),
+                              '--temp_dir', os.path.join(tmp, 'temp'), '--progress', 'plain'],
+                    capture_output=True, cwd=REPO, timeout=300)
+                self.assertEqual(1, result.returncode, result.stderr.decode(errors='replace'))
+                self.assertIn(b'the XLSX report was not written', result.stderr)
+
     def test_plugins_that_break_are_reported_and_the_run_finishes(self):
         # A copy of hindsight.py, so its "plugins" folder beside it can hold the broken
         # plugins without writing into the repository.

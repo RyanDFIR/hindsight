@@ -411,13 +411,22 @@ def main():
     console.rule("Writing Output", style="green")
     console.print()
 
+    # Whether the report was written, kept apart from whether anything could be shown:
+    # with stdout gone, a failed write must still end the run with a failure status.
+    output_written = True
+
     if analysis_session.selected_output_format == 'xlsx':
         log.info("Writing output; XLSX format selected")
         try:
             write_excel(analysis_session)
         except IOError:
+            output_written = False
             error_type, value, traceback = sys.exc_info()
-            console.print(f"{value} - is the file open?  If so, please close it and try again.")
+            message = f"{value} - is the file open?  If so, please close it and try again."
+            console.print(message)
+            # stderr too, which the stdout guard does not cover: a pipe that has gone
+            # must not hide that the report was not written.
+            print(f"Error: the XLSX report was not written: {message}", file=sys.stderr)
             log.error(f"Error writing XLSX file; type: {error_type}, value: {value}, traceback: {traceback}")
 
     elif args.format == 'jsonl':
@@ -438,6 +447,8 @@ def main():
     output_table.add_column("Item", style="bold", justify="right", no_wrap=True)
     output_table.add_column("Value", overflow="fold")
     output_table.add_row("Output path", output_file)
+    if not output_written:
+        output_table.add_row("Output", rich.text.Text("NOT WRITTEN; see the log", style="bold red"))
     output_table.add_row("Log path", os.path.abspath(analysis_session.log_path))
     output_table.add_row("Format", analysis_session.selected_output_format.upper())
     output_table.add_row("Total items", str(total_items))
@@ -449,6 +460,8 @@ def main():
     output_table.add_row("Finish time", finish_time)
     console.print(rich.align.Align.center(output_table))
     log.info(f'Finish time: {str(datetime.datetime.now())[:-3]}\n\n')
+    if not output_written:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
