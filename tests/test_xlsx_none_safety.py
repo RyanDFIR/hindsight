@@ -182,6 +182,21 @@ class TestXlsxNonTextValues(unittest.TestCase):
     def test_bytes_through_generic_write(self):
         self.assertEqual(self._row(b'abc', writer='write'), ('before', "b'abc'", 'after'))
 
+    def test_numeric_looking_bytes_through_generic_write_stay_text(self):
+        # write() tries float() on a type it doesn't know, and float() accepts bytes.
+        for value in (b'123', bytearray(b'nan'), memoryview(b'1e5')):
+            with self.subTest(value=value):
+                self.assertEqual(self._row(value, writer='write'), ('before', repr(bytes(value)), 'after'))
+
+    def test_long_bytes_are_cut_before_escaping(self):
+        # Escaping can quadruple the size, so only what fits in a cell is escaped.
+        limit = NoneSafeWorksheet.MAX_CELL_LENGTH
+        text = NoneSafeWorksheet.cell_text(b'\x00' * (limit * 10))
+        self.assertEqual(text, repr(b'\x00' * limit))
+        cell = self._row(b'\x00' * (limit * 10))[1]
+        self.assertTrue(cell.startswith("b'\\x00\\x00"))
+        self.assertTrue(cell.endswith(NoneSafeWorksheet.TRUNCATION_SUFFIX))
+
 
 if __name__ == '__main__':
     unittest.main()
