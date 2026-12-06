@@ -20,7 +20,7 @@ from pyhindsight.lib.ccl_vendored import CCL_CHROMIUM_READER_COMMIT
 
 from pyhindsight.browsers import chromium_schema_versions
 from pyhindsight.browsers.webbrowser import (
-    ParseFailures, WebBrowser, timeline_sort_key)
+    ParseFailures, ParseResult, WebBrowser, timeline_sort_key)
 from pyhindsight import chrome_enums, utils
 from pyhindsight import content_encoding as body_decoder
 
@@ -5351,6 +5351,40 @@ class Chrome(WebBrowser):
         self.parsed_sync_data.extend(results)
         return unparsed.result(len(results))
 
+    def get_sync_metadata_files(self, path, file_names):
+        """Read the sync metadata in each of file_names, reported as one artifact.
+
+        Most profiles don't sync, so a line per file was mostly zeros; the Source Item column
+        already says which file each row came from. A file that can't be read counts as an
+        unparsed source, named in the log, and the rest are still read. Returns None only when
+        none of them could be read, so that still shows as a failure rather than a count.
+        """
+        unreadable = ParseFailures('Sync metadata')
+        count = sources = records = 0
+        read_any = False
+        for file_name in file_names:
+            self.last_open_failure = None
+            try:
+                returned = self.get_sync_metadata(path, file_name)
+            except Exception as e:
+                log.exception(f' - Sync metadata from {file_name}: the parser raised an error')
+                unreadable.source(os.path.join(path, file_name), f'parser error ({utils.describe_exception(e)})')
+                continue
+            if returned is None:
+                reason = self.last_open_failure[1] if self.last_open_failure else 'could not be read'
+                unreadable.source(os.path.join(path, file_name), reason)
+                continue
+            read_any = True
+            if isinstance(returned, ParseResult):
+                count += returned.count
+                sources += returned.unparsed_sources
+                records += returned.unparsed_records
+            else:
+                count += returned
+        if not read_any:
+            return None
+        return ParseResult(count, sources + len(unreadable.sources), records)
+
     def build_hsts_domain_hashes(self):
         domains = self.get_clean_hostnames()
 
@@ -6042,14 +6076,16 @@ class Chrome(WebBrowser):
                     display_value='Sync Data records',
                     artifact='sync-data')
 
-            for file_name in ['Web Data', 'Account Web Data', 'Login Data', 'Login Data For Account', 'History',
-                              'Bookmarks', 'AccountBookmarks']:
-                if file_name in input_listing:
-                    driver.run(
-                        f'Sync metadata ({file_name})', f'Sync metadata ({file_name})', self.get_sync_metadata,
-                        self.profile_path, file_name,
-                        display_value=f'Sync metadata records ({file_name})',
-                        artifact='sync-data')
+            sync_metadata_files = [
+                file_name for file_name in ('Web Data', 'Account Web Data', 'Login Data', 'Login Data For Account',
+                                            'History', 'Bookmarks', 'AccountBookmarks')
+                if file_name in input_listing]
+            if sync_metadata_files:
+                driver.run(
+                    'Sync metadata', 'Sync metadata', self.get_sync_metadata_files,
+                    self.profile_path, sync_metadata_files,
+                    display_value='Sync metadata records',
+                    artifact='sync-data')
 
             if network_listing and 'TransportSecurity' in network_listing:
                 driver.run(

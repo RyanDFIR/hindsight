@@ -33,7 +33,7 @@
     "firefox:site_setting:entry": 1
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T00:27:21Z",
+    "generated_utc": "2026-12-06T01:08:59Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -117,19 +117,7 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
-        "Sync metadata (History)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Web Data)": {
+        "Sync metadata": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
@@ -355,19 +343,7 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
-        "Sync metadata (History)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Web Data)": {
+        "Sync metadata": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,

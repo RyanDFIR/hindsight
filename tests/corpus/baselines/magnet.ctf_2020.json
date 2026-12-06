@@ -22,7 +22,7 @@
     "chrome:sync_data:entry": 2556
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T00:27:26Z",
+    "generated_utc": "2026-12-06T01:09:04Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -172,26 +172,8 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
-        "Sync metadata (Bookmarks)": {
-          "count": 4,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (History)": {
-          "count": 1,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data)": {
-          "count": 11,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Web Data)": {
-          "count": 54,
+        "Sync metadata": {
+          "count": 70,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0

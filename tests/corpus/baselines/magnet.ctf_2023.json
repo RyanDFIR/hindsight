@@ -28,7 +28,7 @@
     "chrome:sync_data:entry": 1760
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T00:27:44Z",
+    "generated_utc": "2026-12-06T01:09:23Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -178,25 +178,7 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
-        "Sync metadata (History)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data For Account)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Web Data)": {
+        "Sync metadata": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
@@ -297,25 +279,7 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
-        "Sync metadata (History)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data For Account)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Web Data)": {
+        "Sync metadata": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
@@ -482,32 +446,8 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
-        "Sync metadata (Bookmarks)": {
-          "count": 4,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (History)": {
-          "count": 6,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data For Account)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data)": {
-          "count": 3,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Web Data)": {
-          "count": 15,
+        "Sync metadata": {
+          "count": 28,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -613,25 +553,7 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
-        "Sync metadata (History)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data For Account)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Web Data)": {
+        "Sync metadata": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
@@ -780,19 +702,7 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
-        "Sync metadata (History)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Web Data)": {
+        "Sync metadata": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,

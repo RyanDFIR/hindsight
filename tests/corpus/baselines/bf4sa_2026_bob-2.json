@@ -29,7 +29,7 @@
     "chrome:sync_data:entry": 8406
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T00:27:17Z",
+    "generated_utc": "2026-12-06T01:08:55Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -245,38 +245,8 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
-        "Sync metadata (Account Web Data)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Bookmarks)": {
-          "count": 6,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (History)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data For Account)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data)": {
-          "count": 5,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Web Data)": {
-          "count": 22,
+        "Sync metadata": {
+          "count": 33,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -472,38 +442,8 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
-        "Sync metadata (Account Web Data)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Bookmarks)": {
-          "count": 4,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (History)": {
-          "count": 2,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data For Account)": {
-          "count": 0,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Login Data)": {
-          "count": 2,
-          "status": null,
-          "unparsed_records": 0,
-          "unparsed_sources": 0
-        },
-        "Sync metadata (Web Data)": {
-          "count": 11,
+        "Sync metadata": {
+          "count": 19,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0

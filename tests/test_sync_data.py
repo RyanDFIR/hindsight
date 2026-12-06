@@ -194,5 +194,36 @@ class TestSyncMetadataOutsideSyncData(unittest.TestCase):
         self.assertEqual(rows['A-bookmarks-md-5'].value, 'creation_time: 1655571545604')
 
 
+class TestSyncMetadataAsOneArtifact(unittest.TestCase):
+    """Every file's sync metadata is reported on one line, without hiding a file that failed."""
+
+    @staticmethod
+    def _bookmarks(tmp):
+        metadata = BookmarkModelMetadata()
+        metadata.data_type_state.cache_guid = 'guid'
+        metadata.bookmarks_metadata.add(id=5).metadata.creation_time = 1
+        pathlib.Path(tmp, 'Bookmarks').write_text(json.dumps(
+            {'roots': {}, 'sync_metadata': base64.b64encode(metadata.SerializeToString()).decode()}),
+            encoding='utf-8')
+
+    def test_counts_are_summed_and_an_unreadable_file_is_an_unparsed_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._bookmarks(tmp)
+            pathlib.Path(tmp, 'Web Data').write_bytes(b'not a SQLite database' * 100)
+            chrome = Chrome(tmp, no_copy=True, temp_dir=pathlib.Path(tmp, 'temp'))
+            result = chrome.get_sync_metadata_files(tmp, ['Web Data', 'Bookmarks'])
+
+        self.assertEqual(result.count, 2)
+        self.assertEqual(result.unparsed_sources, 1)
+        self.assertEqual(sorted(item.key for item in chrome.parsed_sync_data),
+                         ['bookmarks-GlobalMetadata', 'bookmarks-md-5'])
+
+    def test_no_file_read_is_a_failure_not_a_count_of_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, 'Login Data').write_bytes(b'not a SQLite database' * 100)
+            chrome = Chrome(tmp, no_copy=True, temp_dir=pathlib.Path(tmp, 'temp'))
+            self.assertIsNone(chrome.get_sync_metadata_files(tmp, ['Login Data']))
+
+
 if __name__ == '__main__':
     unittest.main()
