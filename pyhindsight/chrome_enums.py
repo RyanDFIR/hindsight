@@ -133,7 +133,10 @@ DOWNLOAD_STATE = {
     # Download has been canceled.
     2: 'Canceled',
 
-    # '3' was the old 'Interrupted' code until a bugfix in Chrome v22. 22+ it's '4'
+    # 3 is a bug's leftovers, not a state the database meant to write: removing REMOVING
+    # from the enum moved INTERRUPTED from 4 to 3, and the database stored the enum value
+    # as it stood, so interrupted downloads were written as 3. Chrome 23 gave the database
+    # its own constants (crbug.com/140687) and migrated those rows to 4.
     3: 'Interrupted',
 
     # This state indicates that the download has been interrupted.
