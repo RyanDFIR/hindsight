@@ -3611,6 +3611,13 @@ class AnalysisSession(object):
                 alone sorts in local time, which is out of order only within the hour
                 repeated when a DST zone falls back.
 
+                Those functions keep less precision than the text does: datetime()
+                keeps whole seconds and unixepoch(timestamp, 'subsec') keeps
+                milliseconds, so two times less than a millisecond apart can compare
+                equal. Where that matters, break the tie on the text:
+                ORDER BY unixepoch(timestamp, 'subsec'), timestamp. The text is exact
+                between two times with the same offset.
+
                 Text, such as a Last-Modified header copied from a response, is stored
                 as it is.
                 """
