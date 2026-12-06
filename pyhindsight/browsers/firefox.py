@@ -2242,9 +2242,11 @@ class Firefox(WebBrowser):
             return f'{scheme}://{rest}'
         return name
 
-    def _decode_ls_value(self, raw, conversion_type, compression_type, source_path):
+    def _decode_ls_value_with_status(
+        self, raw, conversion_type, compression_type, source_path
+    ):
         # compression_type=1: snappy-compressed value blob.
-        # conversion_type=0: real UTF-16-LE; =1: narrow (Latin-1, 1 byte per UTF-16 code unit).
+        # conversion_type=0: NONE (raw UTF-16-LE); =1: UTF16_UTF8 (UTF-8, per Gecko LSValue).
         data = bytes(raw) if raw is not None else b''
 
         if compression_type == 1:
@@ -2252,14 +2254,29 @@ class Firefox(WebBrowser):
                 data = self._snappy_decompress(data)
             except Exception as e:
                 log.debug(f'localStorage snappy decompress failed for {source_path}: {e}')
-                return f'<snappy decompression failed: {len(data)} bytes>'
+                return (
+                    f'<snappy decompression failed: {len(data)} bytes>',
+                    f'snappy decompression failed ({e})',
+                )
 
+        encoding = 'utf-16-le' if conversion_type == 0 else 'utf-8'
         try:
-            if conversion_type == 0:
-                return data.decode('utf-16-le')
-            return data.decode('utf-8')
-        except UnicodeDecodeError:
-            return data.decode('utf-8', errors='replace')
+            return data.decode(encoding), None
+        except UnicodeDecodeError as e:
+            log.warning(
+                f'localStorage {encoding} decode error in {source_path} '
+                f'(conversion_type={conversion_type}): {e}'
+            )
+            return (
+                data.decode(encoding, errors='replace'),
+                f'decoded with replacement characters (conversion_type={conversion_type})',
+            )
+
+    def _decode_ls_value(self, raw, conversion_type, compression_type, source_path):
+        value, _ = self._decode_ls_value_with_status(
+            raw, conversion_type, compression_type, source_path
+        )
+        return value
 
     def get_local_storage(self, path):
         storage_root = os.path.join(path, 'storage', 'default')
@@ -2328,11 +2345,13 @@ class Firefox(WebBrowser):
                     comp = row.get('compression_type') or 0
                     raw_value = row.get('value')
                     try:
-                        value = self._decode_ls_value(
+                        value, failure_reason = self._decode_ls_value_with_status(
                             raw_value, conv, comp, source_path)
                     except Exception as e:
                         unparsed.record(f'{origin_folder}/{key}', f'decode failed ({e})')
                         continue
+                    if failure_reason:
+                        unparsed.record(f'{origin_folder}/{key}', failure_reason)
 
                     last_access_raw = row.get('last_access_time') or 0
                     if last_access_raw:
