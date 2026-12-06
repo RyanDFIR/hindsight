@@ -11,6 +11,7 @@
     "chrome:indexeddb:entry": 7190,
     "chrome:local_storage:entry": 1014,
     "chrome:login_item:entry": 12,
+    "chrome:ntp:top_site": 9,
     "chrome:omnibox:prediction": 439,
     "chrome:omnibox:shortcut": 56,
     "chrome:preferences:entry": 281,
@@ -30,7 +31,7 @@
     "chrome:sync_data:entry": 1760
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T19:44:25Z",
+    "generated_utc": "2026-12-06T22:24:36Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -138,6 +139,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "NTP Custom Links": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Network Action Predictor": {
           "count": 91,
           "status": null,
@@ -194,6 +201,12 @@
         },
         "Sync metadata": {
           "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Top Sites": {
+          "count": 3,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -264,6 +277,12 @@
           "unparsed_sources": 0
         },
         "Login Data": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "NTP Custom Links": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
@@ -424,6 +443,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "NTP Custom Links": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Network Action Predictor": {
           "count": 348,
           "status": null,
@@ -480,6 +505,12 @@
         },
         "Sync metadata": {
           "count": 28,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Top Sites": {
+          "count": 4,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -556,6 +587,12 @@
           "unparsed_sources": 0
         },
         "Login Data": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "NTP Custom Links": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
@@ -698,6 +735,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "NTP Custom Links": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Network Action Predictor": {
           "count": 0,
           "status": null,
@@ -758,6 +801,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Top Sites": {
+          "count": 2,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "shared_proto_db downloads": {
           "count": 1,
           "status": null,
@@ -769,5 +818,5 @@
     }
   },
   "root": "magnet.ctf_2023",
-  "total_records": 39163
+  "total_records": 39172
 }

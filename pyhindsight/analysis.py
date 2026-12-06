@@ -287,6 +287,22 @@ class HindsightEncoder(json.JSONEncoder):
         return item
 
     @staticmethod
+    def tile_message(label, item):
+        """A New Tab Page tile's message: label "title" (url) [value].
+
+        A NULL title or URL is left out rather than shown as "" or None; an empty string
+        Chrome stored is still quoted.
+        """
+        message = label
+        if item.get('title') is not None:
+            message += f' "{item["title"]}"'
+        if item.get('url') is not None:
+            message += f' ({item["url"]})'
+        if item.get('value'):
+            message += f' [{item["value"]}]'
+        return message
+
+    @staticmethod
     def base_encoder(history_item):
         item = {'source_short': 'WEBHIST', 'source_long': 'Chrome History',
                 'parser': f'hindsight/{__version__}'}
@@ -624,6 +640,32 @@ class HindsightEncoder(json.JSONEncoder):
                 item['message'] += f' -> {url}'
             if item.get('value'):
                 item['message'] += f' ({item["value"]})'
+
+            for key in ('name', 'value', 'row_type'):
+                item.pop(key, None)
+            return item
+
+        if isinstance(obj, Chrome.TopSiteItem):
+            item = HindsightEncoder.base_encoder(obj)
+
+            # Only the v3 schema records a time; base_encoder dates the others to the epoch.
+            item['timestamp_desc'] = 'Thumbnail Updated' if obj.timestamp is not None else 'Not a time'
+            item['data_type'] = 'chrome:ntp:top_site'
+            item['source_long'] = 'Chrome Top Sites'
+            item['message'] = HindsightEncoder.tile_message('Most visited site', item)
+
+            for key in ('name', 'value', 'row_type', 'last_updated'):
+                item.pop(key, None)
+            return item
+
+        if isinstance(obj, Chrome.NtpCustomLinkItem):
+            item = HindsightEncoder.base_encoder(obj)
+
+            # Preferences records no time; base_encoder dates the row to the epoch.
+            item['timestamp_desc'] = 'Not a time'
+            item['data_type'] = 'chrome:ntp:custom_link'
+            item['source_long'] = 'Chrome New Tab Page custom links'
+            item['message'] = HindsightEncoder.tile_message('New Tab Page shortcut', item)
 
             for key in ('name', 'value', 'row_type'):
                 item.pop(key, None)
@@ -2165,6 +2207,16 @@ class AnalysisSession(object):
                     w.write_string(row_number, 4, item.value, red_value_format)  # bookmark folder
                     w.write(row_number, 6, item.profile, red_value_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', red_value_format)  # Source Item
+
+                elif item.row_type.startswith(("top site", "ntp custom link")):
+                    w.write_string(row_number, 0, item.row_type, red_type_format)  # record_type
+                    w.write(row_number, 1, friendly_date(item.timestamp), red_date_format)  # date (v3 Top Sites only)
+                    w.write_string(row_number, 2, item.url, red_url_format)  # tile URL
+                    w.write_string(row_number, 3, item.name, red_field_format)  # tile title
+                    w.write_string(row_number, 4, item.value, red_value_format)  # labeled fields
+                    w.write(row_number, 5, item.interpretation, red_value_format)  # Interpretation
+                    w.write(row_number, 6, item.profile, red_type_format)  # Profile
+                    w.write(row_number, 7, item.source_item, red_type_format)  # Source Item
 
                 elif item.row_type.startswith("cookie"):
                     w.write_string(row_number, 0, item.row_type, gray_type_format)  # record_type
@@ -3819,6 +3871,13 @@ class AnalysisSession(object):
                          item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('bookmark'):
+                    c.execute(
+                        'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
+                         item.interpretation, item.profile, item.source_item))
+
+                elif item.row_type.startswith(('top site', 'ntp custom link')):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',

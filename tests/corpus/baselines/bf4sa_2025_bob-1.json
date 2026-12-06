@@ -12,6 +12,7 @@
     "chrome:indexeddb:entry": 35268,
     "chrome:local_storage:entry": 4066,
     "chrome:login_item:entry": 8,
+    "chrome:ntp:top_site": 13,
     "chrome:omnibox:prediction": 83,
     "chrome:omnibox:shortcut": 17,
     "chrome:preferences:entry": 121,
@@ -31,7 +32,7 @@
     "chrome:sync_data:entry": 3715
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T19:43:32Z",
+    "generated_utc": "2026-12-06T22:23:48Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -181,6 +182,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "NTP Custom Links": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Network Action Predictor": {
           "count": 52,
           "status": null,
@@ -243,6 +250,12 @@
         },
         "Sync metadata": {
           "count": 24,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Top Sites": {
+          "count": 10,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -390,6 +403,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "NTP Custom Links": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Network Action Predictor": {
           "count": 31,
           "status": null,
@@ -450,6 +469,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Top Sites": {
+          "count": 3,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "shared_proto_db downloads": {
           "count": 0,
           "status": null,
@@ -461,5 +486,5 @@
     }
   },
   "root": "bf4sa_2025_bob-1",
-  "total_records": 65710
+  "total_records": 65723
 }
