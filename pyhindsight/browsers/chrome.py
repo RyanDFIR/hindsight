@@ -1322,8 +1322,12 @@ class Chrome(WebBrowser):
 
     @staticmethod
     def shortcut_match_type(value, pre_v1=False):
+        # Anything but an integer (a REAL or TEXT a damaged database left in the INTEGER
+        # column) is shown as it is, so the rest of the row is still kept.
         if value is None:
             return None
+        if not isinstance(value, int) or isinstance(value, bool):
+            return f'unknown match type {value!r}'
         if pre_v1 and value in Chrome.SHORTCUT_PRE_V1_MATCH_TYPES:
             return Chrome.SHORTCUT_PRE_V1_MATCH_TYPES[value]
         if 0 <= value < len(Chrome.SHORTCUT_MATCH_TYPES):
@@ -1332,8 +1336,10 @@ class Chrome(WebBrowser):
 
     @staticmethod
     def shortcut_document_type(value):
-        if not value:
+        if value is None or value == 0:
             return None
+        if not isinstance(value, int) or isinstance(value, bool):
+            return f'unknown document type {value!r}'
         if 0 < value < len(Chrome.SHORTCUT_DOCUMENT_TYPES):
             return Chrome.SHORTCUT_DOCUMENT_TYPES[value]
         return f'unknown document type {value}'

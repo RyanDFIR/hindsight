@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 import openpyxl
 
@@ -126,19 +127,33 @@ class TestShortcuts(unittest.TestCase):
         sqlite3.connect(os.path.join(self.tmp, 'Shortcuts')).close()
         self.assertIsNone(self.chrome.get_shortcuts(self.tmp, 'Shortcuts', [130]))
 
-    def test_malformed_row_costs_only_that_row(self):
-        # SQLite keeps 1.5 as REAL in an INTEGER column; it can't index the type names.
+    def test_a_malformed_type_keeps_the_row(self):
+        # SQLite keeps 1.5 as REAL and 'x' as TEXT in an INTEGER column. The typed text,
+        # URL and time are still good, so the row is kept and the raw value shown.
         bad_type = ('b1', 'type') + OCTOPUS[2:10] + (1.5,) + OCTOPUS[11:]
+        text_type = ('b3', 'text type') + OCTOPUS[2:10] + ('x',) + OCTOPUS[11:]
         bad_doc = ('b2', 'doc') + OCTOPUS[2:4] + (1.5,) + OCTOPUS[5:]
-        self._make(SCHEMA_V2, [MAIL, bad_type, bad_doc, OCTOPUS])
+        self._make(SCHEMA_V2, [MAIL, bad_type, text_type, bad_doc, OCTOPUS])
         count, rows = self._parse()
-        self.assertEqual(count, (2, 0, 2))
-        self.assertEqual(set(rows), {'mail', 'new octopus'})
+        self.assertEqual(count, (5, 0, 0))
+        self.assertEqual(rows['type'].match_type, 'unknown match type 1.5')
+        self.assertEqual(rows['text type'].match_type, "unknown match type 'x'")
+        self.assertEqual(rows['doc'].document_type, 'unknown document type 1.5')
+        self.assertTrue(rows['type'].value.startswith('match_type=unknown match type 1.5, hits=1'))
 
-    def test_malformed_rows_with_null_ids_are_each_counted(self):
-        bad = (None, 'type') + OCTOPUS[2:10] + (1.5,) + OCTOPUS[11:]
+    def test_rows_that_still_fail_are_each_counted(self):
+        # Rows with a NULL id are told apart by position when a row can't be read.
+        bad = (None, 'type') + OCTOPUS[2:10] + (99,) + OCTOPUS[11:]
         self._make(SCHEMA_V2, [bad, bad, MAIL])
-        count, _ = self._parse()
+        original = Chrome.shortcut_match_type
+
+        def failing(value, pre_v1=False):
+            if value == 99:
+                raise ValueError('unreadable')
+            return original(value, pre_v1)
+
+        with mock.patch.object(Chrome, 'shortcut_match_type', staticmethod(failing)):
+            count, _ = self._parse()
         self.assertEqual(count, (1, 0, 2))
 
     def test_unreadable_time_stays_empty(self):
