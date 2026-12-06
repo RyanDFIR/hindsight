@@ -154,8 +154,9 @@ jobs:
           gui=dist-ci/hindsight_gui
           [[ -f "$gui.exe" ]] && gui="$gui.exe"
           # Into a file, not a pipe: grep -q stops reading at the first match, and under
-          # pipefail the broken pipe would fail the step.
-          python -m PyInstaller.utils.cliutils.archive_viewer -l "$gui" > tz-listing.txt
+          # pipefail the broken pipe would fail the step. -b prints bare names: without it
+          # each name is a Python repr, and on Windows every backslash comes out doubled.
+          python -m PyInstaller.utils.cliutils.archive_viewer -l -b "$gui" > tz-listing.txt
           if ! grep -q 'tzdata.zoneinfo.America.New_York' tz-listing.txt; then
             echo "::error::tzdata is not bundled in $gui"
             exit 1
