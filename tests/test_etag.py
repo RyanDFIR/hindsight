@@ -682,7 +682,7 @@ class TestOutputs(unittest.TestCase):
         con = sqlite3.connect(path)
         try:
             self.assertEqual(
-                ('nginx', '2026-10-06 09:12:17', 1304568),
+                ('nginx', '2026-10-06T09:12:17+05:30', 1304568),
                 con.execute('SELECT etag_format, etag_modified, etag_size FROM timeline').fetchone())
             # Appended after the existing columns, so their positions are unchanged.
             columns = [row[1] for row in con.execute('PRAGMA table_info(timeline)')]

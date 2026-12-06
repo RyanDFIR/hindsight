@@ -20,7 +20,7 @@ from pyhindsight.browsers.webbrowser import (
     ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, WebBrowser, spinner_name,
     timeline_sort_key)
 from pyhindsight.lib import etag
-from pyhindsight.utils import friendly_date, normalize_profile_path, parse_timezone
+from pyhindsight.utils import friendly_date, normalize_profile_path, parse_timezone, to_datetime
 import pyhindsight.plugins
 import rich.align
 import rich.console
@@ -1452,6 +1452,13 @@ class AnalysisSession(object):
                     log.info(f'Exception occurred while analyzing {item} for analysis session promotion: {e}')
 
     def run(self):
+        # Recorded in the output (the SQLite run_metadata table), so a file says when
+        # it was made and what it read. The input path is normalized now, against the
+        # working directory this run reads it from: done at export, a relative path
+        # would resolve against wherever the process is by then.
+        self.run_started = datetime.datetime.now(datetime.UTC)
+        self.run_input_path = normalize_profile_path(self.input_path) if self.input_path else None
+
         if self.selected_output_format is None:
             self.selected_output_format = self.available_output_formats[-1]
 
@@ -3541,6 +3548,32 @@ class AnalysisSession(object):
                 'interpretation TEXT, profile TEXT, source_path TEXT, offset INT, seq INT, state INT, '
                 'state_friendly TEXT, was_compressed BOOL, source_item TEXT)')
 
+            # One row describing the run that made this file (#422). Without it a SQLite
+            # file could not say what produced it or how to read it; XLSX names the
+            # timezone in its column headers and JSONL in every value. `timezone` is the
+            # zone the run was given (-z), named as the XLSX headers name it; every
+            # timestamp also carries its own offset. run_started is in UTC.
+            c.execute(
+                'CREATE TABLE run_metadata(hindsight_version TEXT, run_started TEXT, '
+                'timezone TEXT, input_path TEXT)')
+            # getattr: a session built without run(), as a caller writing output for
+            # records it made itself does, may have none of these.
+            run_started = getattr(self, 'run_started', None)
+            run_timezone = getattr(self, 'timezone', None)
+            if hasattr(self, 'run_input_path'):
+                # The path as run() resolved it (see there).
+                input_path = self.run_input_path
+            else:
+                # Never ran: the best available is the path resolved now.
+                input_path = getattr(self, 'input_path', None)
+                input_path = normalize_profile_path(input_path) if input_path else None
+            c.execute(
+                'INSERT INTO run_metadata (hindsight_version, run_started, timezone, input_path) '
+                'VALUES (?, ?, ?, ?)',
+                (__version__, run_started.isoformat() if run_started else None,
+                 str(run_timezone) if run_timezone is not None else None,
+                 input_path))
+
             c.execute(
                 'CREATE TABLE sync_data(type TEXT, key TEXT, value TEXT, interpretation TEXT, profile TEXT, '
                 'source_path TEXT, offset INT, seq INT, state INT, state_friendly TEXT, file_type TEXT, '
@@ -3581,22 +3614,42 @@ class AnalysisSession(object):
                 comparisons and aggregates, which is what a query against this table is
                 expecting, and it lets a consumer say ORDER BY ... NULLS LAST.
 
-                Datetimes are formatted here rather than left to sqlite3's default
-                adapter, which is deprecated since Python 3.12 and due for removal.
-                str() reproduces exactly what that adapter wrote, so stored values are
-                unchanged -- the source artifact's own precision is preserved rather
-                than being reformatted.
+                A datetime is written as ISO 8601 with its UTC offset, the same string
+                JSONL writes for it, with as many fraction digits as its source has
+                (#422). It used to be local time in the run's timezone with no offset,
+                and nothing in the file said which zone that was. SQLite's own date
+                functions read the offset, so datetime(timestamp) or
+                unixepoch(timestamp, 'subsec') compare instants correctly; the text
+                alone sorts in local time, which is out of order only within the hour
+                repeated when a DST zone falls back.
+
+                Those functions keep less precision than the text does: datetime()
+                keeps whole seconds and unixepoch(timestamp, 'subsec') keeps
+                milliseconds, so two times less than a millisecond apart can compare
+                equal. Where that matters, break the tie on the text:
+                ORDER BY unixepoch(timestamp, 'subsec'), timestamp. The text is exact
+                between two times with the same offset.
+
+                Text, such as a Last-Modified header copied from a response, is stored
+                as it is.
                 """
                 if value is None or value == '':
                     return None
                 if isinstance(value, datetime.datetime):
-                    return str(value)
+                    return value.isoformat()
                 return value
+
+            def sql_time(value):
+                """A record's timestamp for a date column. A raw number or numeric
+                string is converted first, as the timeline's formatting always did."""
+                if isinstance(value, (str, int)) and not isinstance(value, bool) and value != '':
+                    value = to_datetime(value)
+                return sql_date(value)
 
             def etag_columns(item):
                 # Set by apply_etag_analysis; absent on items that never went through a run.
                 return (getattr(item, 'etag_format', None),
-                        sql_date(friendly_date(getattr(item, 'etag_modified', None))),
+                        sql_time(getattr(item, 'etag_modified', None)),
                         getattr(item, 'etag_size', None), getattr(item, 'etag_notes', None))
 
             unhandled_timeline = collections.Counter()
@@ -3607,7 +3660,7 @@ class AnalysisSession(object):
                         'visit_source, visit_id, from_visit, opener_visit, visit_duration, visit_count, typed_count, '
                         'url_hidden, transition, tab_id, window_id) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.interpretation,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.interpretation,
                          item.profile, item.source_item, item.visit_source, item.visit_id, item.from_visit,
                          item.opener_visit, item.visit_duration, item.visit_count, item.typed_count, item.hidden,
                          item.transition_friendly, getattr(item, 'tab_id', None), getattr(item, 'window_id', None)))
@@ -3623,14 +3676,14 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.title,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.title,
                          media_message, item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('autofill'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.name, item.value, item.interpretation,
+                        (item.row_type, sql_time(item.timestamp), item.name, item.value, item.interpretation,
                          item.profile, item.source_item))
 
                 elif item.row_type.startswith('download'):
@@ -3640,7 +3693,7 @@ class AnalysisSession(object):
                         'mime_type, referrer, tab_url, download_source, hash, guid, http_headers, '
                         'etag_format, etag_modified, etag_size, etag_notes) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.status_friendly, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.status_friendly, item.value,
                          item.interpretation, item.profile, item.source_item, item.interrupt_reason_friendly,
                          item.danger_type_friendly, item.opened, item.etag, sql_date(item.last_modified),
                          getattr(item, 'mime_type', None), getattr(item, 'referrer', None),
@@ -3653,28 +3706,28 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('bookmark'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('cookie'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('local storage'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('cache'):
@@ -3683,7 +3736,7 @@ class AnalysisSession(object):
                         'etag, last_modified, http_headers, body_sha256, '
                         'etag_format, etag_modified, etag_size, etag_notes)'
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.data_summary,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.data_summary,
                          item.locations, item.interpretation, item.profile, item.source_item,
                          item.etag, sql_date(item.last_modified), item.http_headers_str,
                          item.body_sha256, *etag_columns(item)))
@@ -3692,7 +3745,7 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('session ('):
@@ -3700,7 +3753,7 @@ class AnalysisSession(object):
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item, '
                         'window_id, session_id) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item,
                          getattr(item, 'window_id', None), getattr(item, 'session_id', None)))
 
@@ -3709,7 +3762,7 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
                 else:
@@ -3872,7 +3925,7 @@ class AnalysisSession(object):
                     (window.get('profile'), window['source_long'].split(' ')[0], window['window_id'],
                      # Written like the timeline's times; NULL rather than the epoch when no
                      # navigation dates the window.
-                     sql_date(friendly_date(datetime.datetime.fromisoformat(window['datetime'])))
+                     sql_date(datetime.datetime.fromisoformat(window['datetime']))
                      if window['timestamp_desc'] != 'Not a time' else None,
                      window.get('window_type'), window.get('window_state'),
                      rect.get('x'), rect.get('y'), rect.get('width'), rect.get('height'),
