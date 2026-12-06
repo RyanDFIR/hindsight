@@ -33,7 +33,7 @@
     "firefox:site_setting:entry": 1
   },
   "generated_by": {
-    "generated_utc": "2026-12-03T14:42:04Z",
+    "generated_utc": "2026-12-06T01:08:59Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -113,6 +113,12 @@
         },
         "Secure Preferences": {
           "count": 18,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Sync metadata": {
+          "count": 0,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -332,6 +338,12 @@
           "unparsed_sources": 0
         },
         "Sync Extension Settings": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Sync metadata": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,

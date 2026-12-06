@@ -167,11 +167,8 @@ def do_run():
         log_path = os.path.join(base_dir, log_path)
     analysis_session.log_path = log_path
 
-    copy_before_opening = bottle.request.forms.get('copy')
-    if copy_before_opening == 'copy':
-        analysis_session.no_copy = False
-    else:
-        analysis_session.no_copy = True
+    # SQLite databases are always copied before opening; see utils.open_sqlite_db.
+    analysis_session.no_copy = False
 
     temp_dir = bottle.request.forms.get('temp_dir', 'hindsight-temp')
     if not os.path.isabs(temp_dir):

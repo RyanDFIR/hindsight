@@ -19,11 +19,11 @@
     "chrome:service_worker:user_data": 17,
     "chrome:session_storage:entry": 880,
     "chrome:site_setting:entry": 493,
-    "chrome:sync_data:entry": 2486
+    "chrome:sync_data:entry": 2556
   },
   "generated_by": {
-    "generated_utc": "2026-09-04T17:01:57Z",
-    "hindsight_version": "2026.06"
+    "generated_utc": "2026-12-06T01:09:04Z",
+    "hindsight_version": "2026.11"
   },
   "profiles": {
     "Users/Warren/AppData/Local/Google/Chrome/User Data/Default": {
@@ -172,6 +172,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Sync metadata": {
+          "count": 70,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "shared_proto_db downloads": {
           "count": 0,
           "status": null,
@@ -183,5 +189,5 @@
     }
   },
   "root": "magnet.ctf_2020",
-  "total_records": 17316
+  "total_records": 17386
 }

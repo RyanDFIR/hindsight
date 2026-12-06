@@ -20,7 +20,7 @@ from pyhindsight.lib.ccl_vendored import CCL_CHROMIUM_READER_COMMIT
 
 from pyhindsight.browsers import chromium_schema_versions
 from pyhindsight.browsers.webbrowser import (
-    ParseFailures, WebBrowser, timeline_sort_key)
+    ParseFailures, ParseResult, WebBrowser, timeline_sort_key)
 from pyhindsight import chrome_enums, utils
 from pyhindsight import content_encoding as body_decoder
 
@@ -5019,11 +5019,51 @@ class Chrome(WebBrowser):
         from pyhindsight.lib.proto.components.sync.protocol.session_specifics_pb2 import SessionSpecifics
         from pyhindsight.lib.proto.components.sync.protocol.entity_metadata_pb2 import EntityMetadata
         from pyhindsight.lib.proto.components.sync.protocol.data_type_state_pb2 import DataTypeState
+        from pyhindsight.lib.proto.components.sync.protocol.data_type_store_schema_descriptor_pb2 import \
+            DataTypeStoreSchemaDescriptor
         from pyhindsight.lib.proto.components.sync.protocol.user_event_specifics_pb2 import UserEventSpecifics
-        from pyhindsight.lib.proto.components.sync.protocol.app_specifics_pb2 import AppSpecifics
         from pyhindsight.lib.proto.components.sync.protocol.user_consent_specifics_pb2 import UserConsentSpecifics
         from pyhindsight.lib.proto.components.sync.protocol.persisted_entity_data_pb2 import PersistedEntityData
+        from pyhindsight.lib.proto.components.sync.protocol.account_setting_specifics_pb2 import \
+            AccountSettingSpecifics
+        from pyhindsight.lib.proto.components.sync.protocol.collaboration_group_specifics_pb2 import \
+            CollaborationGroupSpecifics
+        from pyhindsight.lib.proto.components.sync.protocol.shared_tab_group_account_data_specifics_pb2 import \
+            SharedTabGroupAccountDataSpecifics
+        from pyhindsight.lib.proto.components.sync.protocol.webauthn_credential_specifics_pb2 import \
+            WebauthnCredentialSpecifics
+        from pyhindsight.lib.proto.components.send_tab_to_self.proto.send_tab_to_self_pb2 import SendTabToSelfLocal
+        from pyhindsight.lib.proto.components.reading_list.core.proto.reading_list_pb2 import ReadingListLocal
         from pyhindsight.lib.proto.components.sync.protocol.sync_enums_pb2 import SyncEnums
+
+        # Sync Data is Chromium's DataTypeStore. Its keys are "<data type>-dt-<storage key>" for an
+        # entity's data, "<data type>-md-<storage key>" for that entity's EntityMetadata, and
+        # "<data type>-GlobalMetadata" for the type's DataTypeState, plus one schema descriptor.
+        # A data type kept in account storage (separate from the local copy) has "A-" in front.
+        sync_key_re = re.compile(rb'^(?:A-)?([a-z0-9_]+)-(dt-|md-|GlobalMetadata$)')
+
+        # The message each data type's sync bridge stores for an entity's data. The bridges for
+        # most of the older types are SyncableServices, which all store PersistedEntityData.
+        data_classes = {
+            'device_info': DeviceInfoSpecifics,
+            'sessions': SessionSpecifics,
+            'user_events': UserEventSpecifics,
+            'user_consent': UserConsentSpecifics,
+            'send_tab_to_self': SendTabToSelfLocal,
+            'reading_list': ReadingListLocal,
+            'account_setting': AccountSettingSpecifics,
+            'collaboration_group': CollaborationGroupSpecifics,
+            'shared_tab_group_account_data': SharedTabGroupAccountDataSpecifics,
+            'webauthn_credential': WebauthnCredentialSpecifics,
+        }
+        for data_type in ('preferences', 'priority_preferences', 'os_preferences', 'os_priority_preferences',
+                          'search_engines', 'apps', 'app_settings', 'app_list', 'extensions', 'extension_settings',
+                          'themes', 'dictionary', 'history_delete_directives', 'arc_package',
+                          'managed_user_settings'):
+            data_classes[data_type] = PersistedEntityData
+
+        # Row types from before the type names came from the keys
+        record_type_names = {'search_engines': 'search engine'}
 
         os_type_labels = {
             'OS_TYPE_UNSPECIFIED': 'Unspecified',
@@ -5038,15 +5078,45 @@ class Chrome(WebBrowser):
         }
         for item in items:
             raw_proto = item['value']
+            key = bytes(item['key'])
             parsed_proto = None
+            proto_class = None
             record_type = "sync data"
             value_str = ""
 
-            # Only live records have a value
+            key_match = sync_key_re.match(key)
+            if key == b'_mts_schema_descriptor':
+                record_type = 'schema descriptor'
+                proto_class = DataTypeStoreSchemaDescriptor
+            elif key_match and key_match.group(2) == b'md-':
+                record_type = 'entity metadata'
+                proto_class = EntityMetadata
+            elif key_match and key_match.group(2) == b'GlobalMetadata':
+                record_type = 'global metadata'
+                # The progress marker's "token" field (#2) is opaque bytes by design, but is sometimes
+                # a nested protobuf; I'm unsure of the matching proto definition. Not parsing it for now.
+                proto_class = DataTypeState
+            elif key_match:
+                data_type = key_match.group(1).decode()
+                record_type = record_type_names.get(data_type, data_type.replace('_', ' '))
+                proto_class = data_classes.get(data_type)
+
+            # Only live records have a value; deleted records won't
             if raw_proto:
-                if item['key'].startswith(b'device_info-dt'):
-                    record_type = 'device info'
-                    parsed_proto = DeviceInfoSpecifics.FromString(raw_proto)
+                if proto_class:
+                    try:
+                        parsed_proto = proto_class.FromString(raw_proto)
+                    except Exception as e:
+                        log.debug(f" - Sync Data record {key} did not parse as {proto_class.__name__}: {e}")
+
+                # Without a vendored .proto for this record (Edge has data types Chromium doesn't, for
+                # example), decode it without a schema; its fields are then shown by number.
+                if parsed_proto is None:
+                    parsed_proto = utils.schemaless_proto(raw_proto)
+                    if parsed_proto is None:
+                        log.debug(f" - Sync Data record {key} is not a protobuf (value_len={len(raw_proto)})")
+
+                if isinstance(parsed_proto, DeviceInfoSpecifics):
                     cache_guid = parsed_proto.cache_guid
                     if cache_guid:
                         os_type_value = parsed_proto.os_type
@@ -5065,57 +5135,12 @@ class Chrome(WebBrowser):
                                 'model': model_value,
                             }
 
-                elif b'-GlobalMetadata' in item['key']:
-                    record_type = 'global metadata'
-                    # There's a "token" field (#2) that isn't supposed to be anything parseable, but it sometimes is
-                    # a nested protobuf; I'm unsure of the matching proto definition. Not parsing it for now.
-                    parsed_proto = DataTypeState.FromString(raw_proto)
-
-                elif item['key'].startswith(b'sessions-dt'):
-                    record_type = 'sessions'
-                    parsed_proto = SessionSpecifics.FromString(raw_proto)
-
-                elif item['key'].startswith(b'preferences-dt'):
-                    record_type = 'preferences'
-                    parsed_proto = PersistedEntityData.FromString(raw_proto)
-
-                elif item['key'].startswith(b'user_events-dt'):
-                    record_type = 'user events'
-                    parsed_proto = UserEventSpecifics.FromString(raw_proto)
-
-                elif item['key'].startswith(b'apps-dt'):
-                    record_type = 'apps'
-                    parsed_proto = AppSpecifics.FromString(raw_proto)
-
-                elif item['key'].startswith(b'user_consent-dt'):
-                    record_type = 'user consent'
-                    parsed_proto = UserConsentSpecifics.FromString(raw_proto)
-
-                elif item['key'].startswith(b'search_engines-dt'):
-                    record_type = 'search engine'
-                    parsed_proto = PersistedEntityData.FromString(raw_proto)
-
-                elif item['key'].startswith((b'sessions-md-', b'preferences-md-', b'search_engines-md-',
-                                            b'device_info-md-', b'user_events-md-', b'priority_preferences-md-',
-                                             b'extensions-md-', b'themes-md-', b'apps-md-', b'user_consent-md-')):
-                    record_type = 'entity metadata'
-                    parsed_proto = EntityMetadata.FromString(raw_proto)
-
-                else:
-                    # Idea: add parsing via blackboxprotobuf of protos we don't have the definitions for.
-                    parsed_proto = None
-                    log.debug(f" - Sync Data proto parsed empty for key {item['key']} (value_len={len(raw_proto)})")
-
-            # Deleted records won't have a value
-            else:
-                value_str = ""
-
-            # If we have a value, but it wasn't parsed from a proto we know about, show the raw value
-            if raw_proto and not parsed_proto:
+            # If we have a value, but it couldn't be parsed as a protobuf, show the raw value
+            if raw_proto and parsed_proto is None:
                 value_str = f"Raw value: {item['value'].hex()}"
 
-            if parsed_proto:
-                value_str = str(parsed_proto)
+            if parsed_proto is not None:
+                value_str = utils.proto_to_text(parsed_proto)
 
             key_value = item.get('key')
             if isinstance(key_value, bytes):
@@ -5136,6 +5161,253 @@ class Chrome(WebBrowser):
 
         self.parsed_sync_data.extend(result_list)
         return unparsed.result(len(result_list))
+
+    # Specifics field names whose data type goes by a different name in Chromium's
+    # DataTypeToStableLowerCaseString, which is the name Sync Data keys use.
+    sync_type_names = {
+        'app': 'apps', 'app_setting': 'app_settings', 'autofill_profile': 'autofill_profiles',
+        'bookmark': 'bookmarks', 'cookie': 'cookies', 'extension': 'extensions',
+        'extension_setting': 'extension_settings', 'history_delete_directive': 'history_delete_directives',
+        'managed_user_setting': 'managed_user_settings', 'os_preference': 'os_preferences',
+        'os_priority_preference': 'os_priority_preferences', 'password': 'passwords', 'preference': 'preferences',
+        'printer': 'printers', 'printers_authorization_server': 'printers_authorization_servers',
+        'priority_preference': 'priority_preferences', 'search_engine': 'search_engines',
+        'security_event': 'security_events', 'session': 'sessions', 'theme': 'themes', 'typed_url': 'typed_urls',
+        'user_event': 'user_events', 'wallet_metadata': 'autofill_wallet_metadata', 'web_app': 'web_apps',
+        'wifi_configuration': 'wifi_configurations',
+    }
+
+    def get_sync_metadata(self, path, file_name):
+        """Read the sync metadata a data type keeps in its own file instead of Sync Data.
+
+        Autofill and payments (Web Data), passwords (Login Data), history (History) and
+        bookmarks (Bookmarks) don't use the Sync Data LevelDB. Each keeps the same two things
+        in its own file: an EntityMetadata for every synced entity and a DataTypeState for the
+        data type. Their rows get keys in the Sync Data format ("<data type>-md-<storage key>"
+        and "<data type>-GlobalMetadata", with "A-" in front for account storage), so both
+        sources filter the same way; the source path says which file a row came from.
+        """
+        from pyhindsight.lib.proto.components.sync.protocol.entity_metadata_pb2 import EntityMetadata
+        from pyhindsight.lib.proto.components.sync.protocol.data_type_state_pb2 import DataTypeState
+        from pyhindsight.lib.proto.components.sync.protocol.bookmark_model_metadata_pb2 import \
+            BookmarkModelMetadata
+        from pyhindsight.lib.proto.components.sync.protocol.entity_specifics_pb2 import EntitySpecifics
+        from pyhindsight.lib.proto.components.autofill.core.browser.proto.autofill_sync_pb2 import \
+            AutofillSyncStorageKey
+
+        results = []
+        unparsed = ParseFailures(f'Sync metadata ({file_name})')
+        source_path = os.path.join(path, file_name)
+        log.info(f'Sync metadata from {file_name}:')
+
+        prefix = 'A-' if file_name in ('Account Web Data', 'Login Data For Account', 'AccountBookmarks') else ''
+        specifics_names = {field.number: field.name for field in EntitySpecifics.DESCRIPTOR.fields}
+
+        def as_bytes(value):
+            # utils.text_factory hands back a TEXT column as str when it happens to be valid UTF-8
+            return value.encode('utf-8') if isinstance(value, str) else value
+
+        def decode(proto_class, value, key):
+            """Return (message, text) for one stored blob; message is None if it isn't a proto_class."""
+            value = as_bytes(value)
+            if not value:
+                return None, ''
+            try:
+                message = proto_class.FromString(value)
+                return message, utils.proto_to_text(message)
+            except Exception as e:
+                log.debug(f' - {key} in {file_name} did not parse as {proto_class.__name__}: {e}')
+            message = utils.schemaless_proto(value)
+            if message is not None:
+                return None, utils.proto_to_text(message)
+            unparsed.record(key, f'not a {proto_class.__name__}')
+            return None, f'Raw value: {value.hex()}'
+
+        def type_name(state, default):
+            """Name a data type from the specifics field number its DataTypeState records."""
+            if state is not None and state.progress_marker.data_type_id:
+                name = specifics_names.get(state.progress_marker.data_type_id)
+                if name:
+                    return Chrome.sync_type_names.get(name, name)
+            return default
+
+        def storage_key_text(storage_key, data_type):
+            if isinstance(storage_key, (int, float)):
+                return str(storage_key)
+            storage_key = as_bytes(storage_key)
+            # An autocomplete entry's storage key is the entry itself: its field name and value
+            if data_type == 'autofill':
+                try:
+                    autofill_key = AutofillSyncStorageKey.FromString(storage_key)
+                    if autofill_key.HasField('name') and autofill_key.SerializeToString() == storage_key:
+                        return ' '.join(utils.proto_to_text(autofill_key).splitlines())
+                except Exception:
+                    pass
+            if utils.is_printable_text(storage_key):
+                return storage_key.decode('utf-8')
+            message = utils.schemaless_proto(storage_key)
+            if message is not None:
+                return ' '.join(line.strip() for line in utils.proto_to_text(message).splitlines())
+            return storage_key.hex()
+
+        def entity_key(data_type, storage_key, table, row_number):
+            """The row's key, or None (recorded as unparsed) if it has no storage key.
+
+            Chromium declares storage_key NOT NULL, so only a damaged database has one missing.
+            That row is skipped rather than given an invented key, and the rest of the file is kept.
+            """
+            if storage_key is None:
+                unparsed.record(f'{table} row {row_number}', 'no storage_key')
+                return None
+            return f'{data_type}-md-{storage_key_text(storage_key, data_type)}'
+
+        def add(key, value, row_type):
+            # Read from the live table or file, so these are live records; only the Sync Data
+            # LevelDB can hold deleted ones.
+            results.append(Chrome.SyncDataItem(
+                profile=self.profile_path, key=prefix + key, value=value, row_type=row_type,
+                interpretation='', source_path=source_path, state='Live'))
+
+        if file_name in ('Bookmarks', 'AccountBookmarks'):
+            try:
+                with open(source_path, encoding='utf-8', errors='replace') as f:
+                    encoded = json.load(f).get('sync_metadata')
+            except Exception as e:
+                unparsed.source(source_path, f'could not be read as JSON ({e})')
+                return unparsed.result(0)
+            if not encoded:
+                return unparsed.result(0)
+            try:
+                metadata = BookmarkModelMetadata.FromString(base64.b64decode(encoded))
+            except Exception as e:
+                unparsed.source(source_path, f'sync_metadata is not a BookmarkModelMetadata ({e})')
+                return unparsed.result(0)
+
+            # Each entity's storage key is the id of its bookmark node in the same file
+            add('bookmarks-GlobalMetadata', utils.proto_to_text(metadata.data_type_state), 'global metadata')
+            for bookmark in metadata.bookmarks_metadata:
+                add(f'bookmarks-md-{bookmark.id}', utils.proto_to_text(bookmark.metadata), 'entity metadata')
+            self.parsed_sync_data.extend(results)
+            return unparsed.result(len(results))
+
+        conn = utils.open_sqlite_db(self, path, file_name)
+        if not conn:
+            return None
+
+        try:
+            tables = {row['name'] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+
+            def columns(table):
+                return {row['name'] for row in conn.execute(f'PRAGMA table_info({table})')}
+
+            # Web Data's tables hold several data types, told apart by a model_type number (absent
+            # before Chrome 69, when autocomplete was the only one). That number is internal, so each
+            # type is named from its DataTypeState instead.
+            for state_table, entity_table, default_type in (
+                    ('autofill_model_type_state', 'autofill_sync_metadata', 'autofill'),
+                    ('plus_address_sync_model_type_state', 'plus_address_sync_entity_metadata', None)):
+                type_names = {}
+                if state_table in tables:
+                    type_column = 'model_type' if 'model_type' in columns(state_table) else None
+                    for row in conn.execute(f'SELECT * FROM {state_table}'):
+                        model_type = row.get(type_column) if type_column else None
+                        state, text = decode(DataTypeState, row.get('value'), f'{state_table} {model_type}')
+                        fallback = default_type if type_column is None else f'model_type_{model_type}'
+                        type_names[model_type] = type_name(state, fallback)
+                        add(f'{type_names[model_type]}-GlobalMetadata', text, 'global metadata')
+                if entity_table in tables:
+                    type_column = 'model_type' if 'model_type' in columns(entity_table) else None
+                    for row_number, row in enumerate(conn.execute(f'SELECT * FROM {entity_table}'), 1):
+                        model_type = row.get(type_column) if type_column else None
+                        data_type = type_names.get(model_type) or (
+                            default_type if type_column is None else f'model_type_{model_type}')
+                        key = entity_key(data_type, row.get('storage_key'), entity_table, row_number)
+                        if key is None:
+                            continue
+                        add(key, decode(EntityMetadata, row.get('value'), key)[1], 'entity metadata')
+
+            # Login Data: passwords. Chrome encrypts each entity's metadata as it does the passwords.
+            if 'sync_model_metadata' in tables:
+                for row in conn.execute('SELECT model_metadata FROM sync_model_metadata'):
+                    state, text = decode(DataTypeState, row.get('model_metadata'), 'sync_model_metadata')
+                    add(f"{type_name(state, 'passwords')}-GlobalMetadata", text, 'global metadata')
+            if 'sync_entities_metadata' in tables:
+                for row_number, row in enumerate(
+                        conn.execute('SELECT storage_key, metadata FROM sync_entities_metadata'), 1):
+                    key = entity_key('passwords', row.get('storage_key'), 'sync_entities_metadata', row_number)
+                    if key is None:
+                        continue
+                    metadata = as_bytes(row.get('metadata'))
+                    # v20 is app-bound encryption (Chrome 127+), which decrypt_cookie can't undo
+                    if metadata and metadata[:3] in (b'v10', b'v11', b'v20'):
+                        decrypted = self.decrypt_cookie(metadata)
+                        if not isinstance(decrypted, bytes):
+                            add(key, '<encrypted>', 'entity metadata')
+                            continue
+                        metadata = decrypted
+                    add(key, decode(EntityMetadata, metadata, key)[1], 'entity metadata')
+
+            # History: typed URLs in older versions, full history in newer ones
+            for entity_table, data_type in (('typed_url_sync_metadata', 'typed_urls'),
+                                            ('history_sync_metadata', 'history')):
+                if entity_table in tables:
+                    for row_number, row in enumerate(conn.execute(f'SELECT storage_key, value FROM {entity_table}'), 1):
+                        key = entity_key(data_type, row.get('storage_key'), entity_table, row_number)
+                        if key is None:
+                            continue
+                        add(key, decode(EntityMetadata, row.get('value'), key)[1], 'entity metadata')
+            if 'meta' in tables:
+                for meta_key, data_type in (('typed_url_model_type_state', 'typed_urls'),
+                                            ('history_model_type_state', 'history')):
+                    for row in conn.execute('SELECT value FROM meta WHERE key = ?', (meta_key,)):
+                        state, text = decode(DataTypeState, row.get('value'), f'meta {meta_key}')
+                        add(f'{type_name(state, data_type)}-GlobalMetadata', text, 'global metadata')
+
+        except sqlite3.Error as e:
+            unparsed.source(source_path, f'error reading sync metadata ({e})')
+        finally:
+            conn.close()
+
+        self.parsed_sync_data.extend(results)
+        return unparsed.result(len(results))
+
+    def get_sync_metadata_files(self, path, file_names):
+        """Read the sync metadata in each of file_names, reported as one artifact.
+
+        Most profiles don't sync, so a line per file was mostly zeros; the Source Item column
+        already says which file each row came from. A file that can't be read counts as an
+        unparsed source, named in the log, and the rest are still read. Returns None only when
+        none of them could be read, so that still shows as a failure rather than a count.
+        """
+        unreadable = ParseFailures('Sync metadata')
+        count = sources = records = 0
+        read_any = False
+        for file_name in file_names:
+            self.last_open_failure = None
+            try:
+                returned = self.get_sync_metadata(path, file_name)
+            except Exception as e:
+                log.exception(f' - Sync metadata from {file_name}: the parser raised an error')
+                unreadable.source(os.path.join(path, file_name), f'parser error ({utils.describe_exception(e)})')
+                continue
+            if returned is None:
+                reason = self.last_open_failure[1] if self.last_open_failure else 'could not be read'
+                unreadable.source(os.path.join(path, file_name), reason)
+                continue
+            if isinstance(returned, ParseResult):
+                count += returned.count
+                sources += returned.unparsed_sources
+                records += returned.unparsed_records
+                # Nothing read and the file itself unparsed (bad JSON, or a database that opened
+                # and then errored) is a file that couldn't be read, not one with no metadata.
+                if returned.count or not returned.unparsed_sources:
+                    read_any = True
+            else:
+                count += returned
+                read_any = True
+        if not read_any:
+            return None
+        return ParseResult(count, sources + len(unreadable.sources), records)
 
     def build_hsts_domain_hashes(self):
         domains = self.get_clean_hostnames()
@@ -5826,6 +6098,17 @@ class Chrome(WebBrowser):
                     'Sync Data', 'Sync Data', self.get_sync_data,
                     self.profile_path, 'Sync Data',
                     display_value='Sync Data records',
+                    artifact='sync-data')
+
+            sync_metadata_files = [
+                file_name for file_name in ('Web Data', 'Account Web Data', 'Login Data', 'Login Data For Account',
+                                            'History', 'Bookmarks', 'AccountBookmarks')
+                if file_name in input_listing]
+            if sync_metadata_files:
+                driver.run(
+                    'Sync metadata', 'Sync metadata', self.get_sync_metadata_files,
+                    self.profile_path, sync_metadata_files,
+                    display_value='Sync metadata records',
                     artifact='sync-data')
 
             if network_listing and 'TransportSecurity' in network_listing:

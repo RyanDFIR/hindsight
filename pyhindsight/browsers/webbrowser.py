@@ -712,8 +712,8 @@ class WebBrowser(object):
     def remove_temp_dir(self):
         """Delete the directory this browser's database copies were made in.
 
-        Only the directory copy_dir() created is removed. If nothing was copied (including
-        under `no_copy`, where databases are read in place), there is nothing to delete.
+        Only the directory copy_dir() created is removed. If nothing was copied, there is
+        nothing to delete.
         """
         if self._copy_dir is None:
             return

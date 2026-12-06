@@ -112,7 +112,8 @@ class TestProfilesPastMaxPath(unittest.TestCase):
                 self.assertNotIn(form, content, fmt)
 
     def test_read_in_place_as_well(self):
-        # --nocopy opens each SQLite database where it is, through the long path.
+        # --nocopy used to open each SQLite database in place through the long path; it
+        # now copies like a default run, which must work through the long path too.
         browser = Chrome(self.profile, no_copy=True, timezone=None)
         browser.process()
         self.assertEqual(2, sum(1 for item in browser.parsed_artifacts if item.row_type == 'download'))
