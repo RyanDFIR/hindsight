@@ -1,5 +1,7 @@
 import datetime
 import os
+import shutil
+import tempfile
 import unittest
 
 from pyhindsight.browsers.firefox import Firefox
@@ -75,6 +77,55 @@ class TestFirefoxCache2(unittest.TestCase):
         self.assertIn('text/html', item.data_summary)
         self.assertEqual(item.etag, '"fixture-etag"')
         self.assertEqual(item.last_modified, 'Mon, 15 Jan 2024 11:00:00 GMT')
+
+
+class TestCacheSourceItem(unittest.TestCase):
+    """The cache directory's source_item is relative only when it is inside the profile.
+
+    A sibling such as <profile>-backup/cache2/entries shares the profile's path as a
+    string prefix without being under it, so the old startswith() check reported it as
+    '..\\abc.default-backup\\cache2\\entries' instead of its own path.
+    """
+
+    ENTRY = 'FIXTUREENTRY00000000000000000000FIXTURE0'
+
+    def _firefox(self, profile):
+        ff = Firefox(profile, no_copy=True, temp_dir=None,
+                     timezone=datetime.timezone.utc)
+        ff.parsed_artifacts = []
+        ff.parsed_storage = []
+        ff.preferences = []
+        return ff
+
+    def _entries(self, root, *parts):
+        entries = os.path.join(root, *parts)
+        os.makedirs(entries)
+        shutil.copy(os.path.join(CACHE_DIR, self.ENTRY), entries)
+        return entries
+
+    def test_a_cache_directory_inside_the_profile_is_relative(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = os.path.join(tmp, 'abc.default')
+            os.makedirs(profile)
+            entries = self._entries(profile, 'cache2', 'entries')
+
+            ff = self._firefox(profile)
+            self.assertEqual(1, ff.get_cache(entries))
+
+            self.assertEqual(os.path.join('cache2', 'entries'),
+                             ff.parsed_artifacts[0].source_item)
+
+    def test_a_sibling_cache_directory_keeps_its_full_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = os.path.join(tmp, 'abc.default')
+            os.makedirs(profile)
+            entries = self._entries(tmp, 'abc.default-backup', 'cache2', 'entries')
+
+            ff = self._firefox(profile)
+            self.assertEqual(1, ff.get_cache(entries))
+
+            self.assertEqual(os.path.abspath(entries),
+                             ff.parsed_artifacts[0].source_item)
 
 
 if __name__ == '__main__':
