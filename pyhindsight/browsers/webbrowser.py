@@ -72,8 +72,27 @@ _CONTROL_ESCAPES = {code: f'\\x{code:02x}' for code in [*range(0x20), 0x7f]}
 
 # The streams a plain line has failed on, so later lines to the same stream are not
 # tried. Per stream and not for the whole process: a later run with a working stdout
-# gets its progress.
+# gets its progress. A stream that cannot be weakly referenced or hashed, which any
+# object a caller assigns to sys.stdout may be, is kept in the list instead and found by
+# identity; holding it there keeps its id from passing to another stream.
 _failed_streams = weakref.WeakSet()
+_failed_unhashable_streams = []
+
+
+def _has_failed(stream):
+    try:
+        if stream in _failed_streams:
+            return True
+    except TypeError:  # weakly referenced but not hashable
+        pass
+    return any(failed is stream for failed in _failed_unhashable_streams)
+
+
+def _mark_failed(stream):
+    try:
+        _failed_streams.add(stream)
+    except TypeError:  # cannot be weakly referenced, or not hashable
+        _failed_unhashable_streams.append(stream)
 
 
 def plain_line_text(text):
@@ -97,15 +116,12 @@ def write_plain_line(text):
     first failure on a stream no more lines are tried on it.
     """
     stream = sys.stdout
-    if stream is None or stream in _failed_streams:
+    if stream is None or _has_failed(stream):
         return
     try:
         print(plain_line_text(text), file=stream, flush=True)
     except (OSError, ValueError):  # ValueError: a closed stream
-        try:
-            _failed_streams.add(stream)
-        except TypeError:  # a stream that cannot be weakly referenced
-            pass
+        _mark_failed(stream)
         log.warning('Could not write progress to stdout; parsing goes on without it',
                     exc_info=True)
 

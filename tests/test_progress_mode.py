@@ -17,6 +17,7 @@ from unittest import mock
 
 import rich.console
 
+import pyhindsight.browsers.webbrowser as webbrowser
 import pyhindsight.plugins
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.artifact_filter import ArtifactFilter
@@ -134,6 +135,62 @@ class TestAPlainLineThatCannotBeWritten(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             write_plain_line('[User Activity] URL records: 61')
         self.assertEqual('[User Activity] URL records: 61\n', out.getvalue())
+
+    def test_a_stream_that_cannot_be_hashed_or_weakly_referenced_is_handled(self):
+        # Anything a caller assigns to sys.stdout: checking it must never raise, and once
+        # it has failed it is not tried again.
+        self.addCleanup(getattr(webbrowser, '_failed_unhashable_streams', []).clear)
+        for stream_class in (_UnhashableStdout, _SlotsStdout):
+            with self.subTest(stream=stream_class.__name__):
+                working = stream_class()
+                with contextlib.redirect_stdout(working):
+                    write_plain_line('[User Activity] URL records: 61')
+                self.assertEqual(['[User Activity] URL records: 61\n'], working.written)
+
+                broken = stream_class(broken=True)
+                with contextlib.redirect_stdout(broken), \
+                        self.assertLogs('pyhindsight', logging.WARNING) as logs:
+                    write_plain_line('[User Activity] URL records: 61')
+                    write_plain_line('[User Activity] Download records: 3')
+                self.assertEqual(1, broken.writes)
+                self.assertEqual(1, len(logs.output))
+
+
+class _UnhashableStdout:
+    """A stream that can be weakly referenced but not hashed."""
+    __hash__ = None
+
+    def __init__(self, broken=False):
+        self.broken = broken
+        self.writes = 0
+        self.written = []
+
+    def __eq__(self, other):
+        return self is other
+
+    def write(self, text):
+        self.writes += 1
+        if self.broken:
+            raise BrokenPipeError(32, 'Broken pipe')
+        if self.written and not self.written[-1].endswith('\n'):
+            self.written[-1] += text
+        else:
+            self.written.append(text)
+        return len(text)
+
+    def flush(self):
+        pass
+
+
+class _SlotsStdout:
+    """A stream that cannot be weakly referenced either: slots, and no base with a
+    __weakref__ to inherit."""
+    __slots__ = ('broken', 'writes', 'written')
+    __hash__ = None
+    __init__ = _UnhashableStdout.__init__
+    __eq__ = _UnhashableStdout.__eq__
+    write = _UnhashableStdout.write
+    flush = _UnhashableStdout.flush
 
 
 class TestGuardedStdout(unittest.TestCase):
