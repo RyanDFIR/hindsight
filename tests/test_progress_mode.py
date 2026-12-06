@@ -434,6 +434,39 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             self.assertIn('Could not write to stdout', log_text)
             self.assertIn('Plugins:', log_text)  # the plugins still ran
 
+    def run_cli_over_an_existing_sqlite(self, answer, stdout_fails):
+        """Run with -f sqlite over an existing report, answering the overwrite question
+        with `answer`. Returns the result and the report's bytes afterwards."""
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, 'out.sqlite')
+            with open(report, 'wb') as f:
+                f.write(b'an earlier report')
+            prefix = ([sys.executable, '-c', self.STDOUT_FAILS_AFTER_ONE_WRITE]
+                      if stdout_fails else [sys.executable])
+            result = subprocess.run(
+                prefix + [os.path.join(REPO, 'hindsight.py'),
+                          '-i', os.path.join(REPO, 'tests', 'fixtures', 'profiles', '60'),
+                          '-o', os.path.join(tmp, 'out'), '-f', 'sqlite',
+                          '-l', os.path.join(tmp, 'hindsight.log'),
+                          '--temp_dir', os.path.join(tmp, 'temp'), '--progress', 'plain'],
+                input=answer.encode('ascii'), capture_output=True, cwd=REPO, timeout=300)
+            with open(report, 'rb') as f:
+                return result, f.read()
+
+    def test_an_overwrite_question_that_could_not_be_shown_deletes_nothing(self):
+        # stdout failed earlier in the run, so the operator never saw the question:
+        # an "o" on stdin must not delete their report.
+        result, report = self.run_cli_over_an_existing_sqlite('o\n', stdout_fails=True)
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(b'an earlier report', report)
+        self.assertIn(b'Nothing was deleted', result.stderr)
+
+    def test_an_overwrite_question_that_was_shown_is_still_answered(self):
+        result, report = self.run_cli_over_an_existing_sqlite('o\n', stdout_fails=False)
+        self.assertEqual(0, result.returncode, result.stderr.decode(errors='replace'))
+        self.assertIn(b'already exists', result.stdout)
+        self.assertNotEqual(b'an earlier report', report)  # overwritten, as answered
+
     def test_plugins_that_break_are_reported_and_the_run_finishes(self):
         # A copy of hindsight.py, so its "plugins" folder beside it can hold the broken
         # plugins without writing into the repository.

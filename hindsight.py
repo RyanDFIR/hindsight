@@ -24,7 +24,8 @@ from pyhindsight.artifact_filter import ArtifactFilter, UnknownArtifactError, fo
 from pyhindsight.browsers.webbrowser import PROGRESS_MODES, PluginDisplay, resolve_progress_mode
 from pyhindsight.logging_setup import DEFAULT_LOG_LEVEL, LOG_LEVELS, configure_logging
 from pyhindsight.utils import (default_work_dir, get_rich_banner, guard_stdout,
-                               make_stdout_resilient, normalize_profile_path, parse_timezone)
+                               make_stdout_resilient, normalize_profile_path, parse_timezone,
+                               stdout_failed)
 
 import rich.align
 import rich.console
@@ -200,13 +201,30 @@ def main():
         with open(f'{analysis_session.output_name}.{analysis_session.selected_output_format}', 'wb') as file_output:
             shutil.copyfileobj(string_buffer, file_output)
 
+    def refuse_unseen_question(output_file):
+        # stdout has stopped taking writes, so the operator cannot have seen the
+        # question; an answer read now could delete their report. Keep it and stop.
+        message = (f'Database file "{output_file}" already exists, and the question '
+                   f'whether to overwrite it could not be shown because stdout is not '
+                   f'taking writes. Nothing was deleted. Give another output name with -o, '
+                   f'or move the existing file.')
+        log.error(message)
+        print(message, file=sys.stderr)
+        sys.exit(1)
+
     def write_sqlite(analysis_session, console):
         output_file = analysis_session.output_name + '.sqlite'
 
         if os.path.exists(output_file):
             if os.path.getsize(output_file) > 0:
                 console.print(f'\nDatabase file "{output_file}" already exists.\n')
+                if stdout_failed():
+                    refuse_unseen_question(output_file)
                 user_input = console.input('Would you like to (O)verwrite it, (R)ename output file, or (E)xit? ')
+                # An answer only counts if the question was shown: stdout can fail while
+                # it is written, and the answer could then delete a report unasked.
+                if stdout_failed():
+                    refuse_unseen_question(output_file)
                 over_re = re.compile(r'(^o$|overwrite)', re.IGNORECASE)
                 rename_re = re.compile(r'(^r$|rename)', re.IGNORECASE)
                 exit_re = re.compile(r'(^e$|exit)', re.IGNORECASE)

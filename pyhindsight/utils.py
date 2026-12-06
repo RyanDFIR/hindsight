@@ -1040,6 +1040,12 @@ class GuardedStdout:
         return getattr(self._stream, name)
 
 
+def stdout_failed():
+    """Whether stdout is a GuardedStdout that has stopped taking writes, so anything
+    printed since has not been seen."""
+    return getattr(sys.stdout, 'failed', False) is True
+
+
 def guard_stdout():
     """Wrap sys.stdout in GuardedStdout, once. For the command line, which owns the
     process's stdout; a library caller keeps its own."""
