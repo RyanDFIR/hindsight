@@ -676,7 +676,7 @@ class Firefox(WebBrowser):
             return 0
 
         try:
-            with open(full_path, 'rb') as fh:
+            with self.open_copy(full_path, 'rb') as fh:
                 blob = fh.read()
         except OSError as e:
             log.error(f' - Could not read {full_path}: {e}')
@@ -782,7 +782,7 @@ class Firefox(WebBrowser):
 
         all_prefs = {}
         try:
-            with open(full_path, 'r', encoding='utf-8', errors='replace') as fh:
+            with self.open_copy(full_path, 'r', encoding='utf-8', errors='replace') as fh:
                 for line in fh:
                     line = line.strip()
                     if not line or line.startswith('//'):
@@ -863,7 +863,7 @@ class Firefox(WebBrowser):
             return 0
 
         try:
-            with open(full_path, 'r', encoding='utf-8', errors='replace') as fh:
+            with self.open_copy(full_path, 'r', encoding='utf-8', errors='replace') as fh:
                 data = json.load(fh)
         except (OSError, json.JSONDecodeError) as e:
             log.error(f' - Could not read {full_path}: {e}')
@@ -1065,9 +1065,10 @@ class Firefox(WebBrowser):
         return bytes(out)
 
     @classmethod
-    def _decompress_jsonlz4(cls, path):
+    def _decompress_jsonlz4(cls, path, opener=open):
+        # opener: open() by default; a browser passes its open_copy to read through a copy.
         try:
-            with open(path, 'rb') as fh:
+            with opener(path, 'rb') as fh:
                 magic = fh.read(8)
                 if magic != cls._MOZLZ4_MAGIC:
                     log.warning(f' - {path}: not a mozLz40 file (magic={magic!r})')
@@ -1109,7 +1110,7 @@ class Firefox(WebBrowser):
             return 0
 
         try:
-            with open(full_path, 'r', encoding='utf-8', errors='replace') as fh:
+            with self.open_copy(full_path, 'r', encoding='utf-8', errors='replace') as fh:
                 data = json.load(fh)
         except (OSError, json.JSONDecodeError) as e:
             log.error(f' - Could not read {full_path}: {e}')
@@ -1451,7 +1452,7 @@ class Firefox(WebBrowser):
 
         for full_path, label in candidates:
             try:
-                raw = self._decompress_jsonlz4(full_path)
+                raw = self._decompress_jsonlz4(full_path, opener=self.open_copy)
                 if raw is None:
                     continue
                 doc = json.loads(raw)
@@ -1551,12 +1552,12 @@ class Firefox(WebBrowser):
                 continue
             try:
                 if name.endswith('.jsonlz4'):
-                    raw = self._decompress_jsonlz4(full)
+                    raw = self._decompress_jsonlz4(full, opener=self.open_copy)
                     if raw is None:
                         continue
                     doc = json.loads(raw)
                 else:
-                    with open(full, 'r', encoding='utf-8', errors='replace') as fh:
+                    with self.open_copy(full, 'r', encoding='utf-8', errors='replace') as fh:
                         doc = json.load(fh)
             except (json.JSONDecodeError, OSError) as e:
                 unparsed.source(full, f'could not be parsed ({e})')
@@ -1925,7 +1926,7 @@ class Firefox(WebBrowser):
         return None
 
     @classmethod
-    def _parse_cache2_entry(cls, path):
+    def _parse_cache2_entry(cls, path, opener=open):
         # Layout (big-endian throughout):
         #   [body, length=meta_offset] [chunk_hashes, 2B per CHUNK_SIZE chunk]
         #   [metadata block] [uint32 meta_offset trailer]
@@ -1940,7 +1941,8 @@ class Firefox(WebBrowser):
             return None
 
         try:
-            with open(path, 'rb') as fh:
+            # opener: open() by default; get_cache passes open_copy to read through a copy.
+            with opener(path, 'rb') as fh:
                 # Multi-MB entries: seek to the metadata block instead of slurping
                 # gigabytes of cached video into memory. The strict-parse path
                 # avoids reading the whole file; the recovery path needs it.
@@ -2140,7 +2142,7 @@ class Firefox(WebBrowser):
             path = os.path.join(cache_entries_dir, name)
             if not os.path.isfile(path):
                 continue
-            parsed = self._parse_cache2_entry(path)
+            parsed = self._parse_cache2_entry(path, opener=self.open_copy)
             if parsed is None:
                 skipped += 1
                 continue
