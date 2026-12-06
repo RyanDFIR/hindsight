@@ -1512,6 +1512,58 @@ class Chrome(WebBrowser):
         self.parsed_artifacts.extend(results)
         return len(results)
 
+    def get_network_action_predictor(self, path, database, version):
+        """Parse network_action_predictor: text typed in the omnibox, paired with URLs suggested for it.
+
+        For each string typed while the omnibox dropdown is open, Chrome keeps every URL in
+        the dropdown. When the user opens one of them, each kept (text, URL) pair gets a hit
+        if its URL is the one opened and a miss otherwise. Typing "mail" one letter at a time
+        and choosing mail.google.com therefore leaves a hit on "m", "ma", "mai" and "mail".
+        The text is lowercased first. Pasting a URL and pressing Enter records one row for
+        the whole pasted text and none for its prefixes. There is no time column.
+
+        At each launch Chrome deletes rows whose URL is not in History. After a restart,
+        the remaining rows point to URLs that were in History; rows for searches usually
+        go, because the stored search URL differs from the one History records. Rows for
+        failed navigations (404s, unresolvable hosts) are written, then pruned the same
+        way. Deleting history removes the matching rows too. The New Tab Page search box
+        wrote no rows. All of this was observed on Chrome 158 on macOS, December 2026.
+        Chrome is also meant to drop rows whose URL was last visited long ago; that has not
+        been tested.
+
+        Source: chrome/browser/predictors/autocomplete_action_predictor.cc
+        (RegisterTransitionalMatches, OnOmniboxOpenedUrl, UpdateDatabaseFromTransitionalMatches,
+        DeleteOldEntries).
+        """
+        results = []
+
+        log.info(f'Network Action Predictor items from {database}:')
+
+        # The columns have not changed since the table was added, so one query serves every
+        # version; 1 is the lowest key _execute_compatible_query can select.
+        query = {1: '''SELECT user_text, url, number_of_hits, number_of_misses
+                       FROM network_action_predictor'''}
+
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
+        with self._execute_compatible_query(
+                path, database, query, version, 'Network Action Predictor items') as cursor:
+            if cursor is None:
+                return None
+
+            # Rows read before a later read error still go out, so the driver can report
+            # the artifact as partial instead of failed.
+            try:
+                for row in cursor:
+                    item = Chrome.OmniboxPredictionItem(
+                        self.profile_path, row.get('user_text'), row.get('url'),
+                        row.get('number_of_hits'), row.get('number_of_misses'))
+                    item.source_item = source_item
+                    results.append(item)
+            finally:
+                self.parsed_artifacts.extend(results)
+
+        return len(results)
+
     def get_bookmarks(self, path, file, version):
         # Set up empty return array
         results = []
@@ -6054,6 +6106,14 @@ class Chrome(WebBrowser):
                     self.profile_path, 'Login Data For Account', self.version,
                     display_value='Login Data (Account) records',
                     artifact='logins')
+
+            if 'Network Action Predictor' in input_listing:
+                driver.run(
+                    'Network Action Predictor', 'Network Action Predictor',
+                    self.get_network_action_predictor,
+                    self.profile_path, 'Network Action Predictor', self.version,
+                    display_value='Omnibox prediction records',
+                    artifact='network-action-predictor')
 
             if 'Bookmarks' in input_listing:
                 driver.run(

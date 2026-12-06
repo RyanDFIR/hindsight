@@ -23,7 +23,7 @@
     "chrome:sync_data:entry": 2556
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T15:28:45Z",
+    "generated_utc": "2026-12-06T19:44:06Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -121,6 +121,12 @@
         },
         "Login Data": {
           "count": 29,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Network Action Predictor": {
+          "count": 0,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0

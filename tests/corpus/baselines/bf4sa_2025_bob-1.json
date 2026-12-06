@@ -12,6 +12,7 @@
     "chrome:indexeddb:entry": 35268,
     "chrome:local_storage:entry": 4066,
     "chrome:login_item:entry": 8,
+    "chrome:omnibox:prediction": 83,
     "chrome:omnibox:shortcut": 17,
     "chrome:preferences:entry": 121,
     "chrome:service_worker:cache_entry": 1830,
@@ -30,7 +31,7 @@
     "chrome:sync_data:entry": 3715
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T15:28:10Z",
+    "generated_utc": "2026-12-06T19:43:32Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -176,6 +177,12 @@
         },
         "Managed Extension Settings": {
           "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Network Action Predictor": {
+          "count": 52,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -383,6 +390,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Network Action Predictor": {
+          "count": 31,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Preferences": {
           "count": 68,
           "status": null,
@@ -448,5 +461,5 @@
     }
   },
   "root": "bf4sa_2025_bob-1",
-  "total_records": 65627
+  "total_records": 65710
 }
