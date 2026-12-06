@@ -46,6 +46,14 @@ class TestGoogleSearchesPlugin(unittest.TestCase):
                          'Searched for "poker" [ Typed "po" before clicking on a suggestion]')
         self.assertTrue(later.interpretation.startswith('Searched for "poker for money"'))
 
+    def test_non_text_url_is_skipped(self):
+        # A damaged database can hold a number where the URL should be.
+        numeric = shortcut(12345)
+        later = shortcut(SEARCH_URL)
+        self.run_plugin([numeric, later])
+        self.assertIsNone(numeric.interpretation)
+        self.assertTrue(later.interpretation.startswith('Searched for "poker for money"'))
+
 
 if __name__ == '__main__':
     unittest.main()

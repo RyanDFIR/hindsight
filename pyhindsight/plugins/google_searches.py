@@ -37,7 +37,7 @@ def plugin(analysis_session=None):
                  'w': 'week', 'm': 'month', 'y': 'year'}
 
     for item in analysis_session.parsed_artifacts:
-        if item.row_type.startswith(artifactTypes) and item.url:
+        if item.row_type.startswith(artifactTypes) and isinstance(item.url, str) and item.url:
             m = re.search(google_re, item.url)
             if m:
                 parameters = {}
