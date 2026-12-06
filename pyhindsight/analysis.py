@@ -56,6 +56,11 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
     MAX_CELL_LENGTH = 32767
     TRUNCATION_SUFFIX = '<TRUNCATED>'
 
+    def __init__(self):
+        super().__init__()
+        for bytes_type in (bytes, bytearray, memoryview):
+            self.add_write_handler(bytes_type, NoneSafeWorksheet._write_bytes)
+
     # convert_cell_args preserves the base class's support for A1 notation.
     @xlsxwriter.worksheet.convert_cell_args
     def write_string(self, row, col, string=None, cell_format=None):
@@ -63,9 +68,35 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
             return self.write_blank(row, col, None, cell_format)
         return super().write_string(row, col, string, cell_format)
 
+    @staticmethod
+    def cell_text(value):
+        """A non-text value from a text column, as the text the cell shows.
+
+        SQLite doesn't enforce column types, so a damaged or edited database can leave
+        a number or a BLOB in a column Chrome only writes text to. A number would stop
+        the row partway (len() raises), and bytes would get past write_string and then
+        fail the whole workbook when it is saved. Bytes are shown as Python's escaped
+        form (b'...'), which keeps every byte and marks the value as binary; anything
+        else as str(). Only the cell changes: the parsed value, and JSONL and SQLite,
+        keep the original.
+        """
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            # Every byte is at least one character in the escaped form, so a value
+            # longer than the cell is cut first and the escaped copy stays small.
+            # _write_string still marks it truncated.
+            return repr(bytes(value[:NoneSafeWorksheet.MAX_CELL_LENGTH]))
+        return str(value)
+
+    def _write_bytes(self, row, col, *args):
+        # Registered for write(): xlsxwriter would otherwise try float() on bytes, so
+        # b'123' became the number 123 and b'nan' raised, before _write_string ran.
+        return self.write_string(row, col, *args)
+
     def _write_string(self, row, col, string, cell_format=None):
         # write_string() and write()'s string branch both funnel through here, so
         # patching this one spot marks truncation for every string-writing path.
+        if not isinstance(string, str):
+            string = self.cell_text(string)
         max_units = self.MAX_CELL_LENGTH
         # Each code point costs at most two units, so short strings always fit.
         if len(string) > max_units // 2 and (
