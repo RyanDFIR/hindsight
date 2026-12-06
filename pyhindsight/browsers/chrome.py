@@ -1424,13 +1424,8 @@ class Chrome(WebBrowser):
                 user_text = row.get('user_text') or ''
                 hits = row.get('number_of_hits') or 0
                 misses = row.get('number_of_misses') or 0
-                interpretation = (
-                    f'Omnibox text "{user_text}" (lowercased by Chrome; may be the start of a '
-                    f'longer entry). This URL was among the suggestions for it: opened '
-                    f'{hits} time(s), passed over {misses} time(s). No time is recorded. Chrome '
-                    f'deletes rows whose URL is not in History each time it starts.')
                 item = Chrome.OmniboxPredictionItem(
-                    self.profile_path, user_text, row.get('url'), hits, misses, interpretation)
+                    self.profile_path, user_text, row.get('url'), hits, misses)
                 item.source_item = source_item
                 results.append(item)
 
