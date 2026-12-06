@@ -191,6 +191,20 @@ class Firefox(WebBrowser):
         return utils.open_sqlite_db(self, path, database) or None
 
     @staticmethod
+    def _table_columns(cursor, table):
+        """Return the names of ``table``'s columns, or an empty set if it doesn't exist.
+
+        Older profiles lack columns and tables later Firefox versions added, and a
+        query naming one fails outright. Asking the database what it has works on
+        partial profiles where a version number would not.
+        """
+        try:
+            cursor.execute(f'PRAGMA table_info({table})')
+            return {row['name'] for row in cursor}
+        except sqlite3.Error:
+            return set()
+
+    @staticmethod
     def _visit_type_friendly(visit_type):
         if visit_type is None:
             return None
@@ -390,10 +404,13 @@ class Firefox(WebBrowser):
 
         try:
             cursor = conn.cursor()
+            # Older profiles predate the sameSite column.
+            same_site = 'sameSite' if 'sameSite' in self._table_columns(cursor, 'moz_cookies') \
+                else 'NULL AS sameSite'
             try:
                 cursor.execute(
                     "SELECT name, value, host, path, expiry, lastAccessed, creationTime, "
-                    "       isSecure, isHttpOnly, sameSite "
+                    f"       isSecure, isHttpOnly, {same_site} "
                     "FROM moz_cookies"
                 )
             except Exception as e:
@@ -609,12 +626,22 @@ class Firefox(WebBrowser):
 
         try:
             cursor = conn.cursor()
+            # Firefox 42 replaced moz_hosts, keyed by host, with moz_perms, keyed by
+            # origin. Older profiles have only moz_hosts, and its oldest versions
+            # predate modificationTime.
+            has_mod_time = True
+            if self._table_columns(cursor, 'moz_perms'):
+                query = ("SELECT origin, type, permission, expireType, expireTime, "
+                         "       modificationTime "
+                         "FROM moz_perms")
+            else:
+                has_mod_time = 'modificationTime' in self._table_columns(cursor, 'moz_hosts')
+                mod_time_col = 'modificationTime' if has_mod_time else 'NULL AS modificationTime'
+                query = ("SELECT host AS origin, type, permission, expireType, expireTime, "
+                         f"       {mod_time_col} "
+                         "FROM moz_hosts")
             try:
-                cursor.execute(
-                    "SELECT origin, type, permission, expireType, expireTime, "
-                    "       modificationTime "
-                    "FROM moz_perms"
-                )
+                cursor.execute(query)
             except Exception as e:
                 log.error(f' - Could not query permissions: {e}')
                 return None
@@ -624,8 +651,13 @@ class Firefox(WebBrowser):
                 # ms -> PRTime us so to_datetime hits its 16-digit branch, then marked
                 # as ms so the output doesn't claim microseconds.
                 mod_ms = row.get('modificationTime') or 0
-                mod_time = utils.with_precision(utils.to_datetime(mod_ms * 1000, self.timezone), 'ms') if mod_ms else \
-                    datetime.datetime.fromtimestamp(0, datetime.timezone.utc)
+                if not has_mod_time:
+                    # The table has no modificationTime, so no time was recorded: the
+                    # record is left un-timestamped rather than dated to the epoch.
+                    mod_time = None
+                else:
+                    mod_time = utils.with_precision(utils.to_datetime(mod_ms * 1000, self.timezone), 'ms') \
+                        if mod_ms else datetime.datetime.fromtimestamp(0, datetime.timezone.utc)
 
                 perm_value = row.get('permission')
                 perm_label = self._PERMISSION_VALUES.get(perm_value, f'Unknown ({perm_value})')
@@ -2871,13 +2903,18 @@ class Firefox(WebBrowser):
                 except Exception:
                     pass
 
+                # Older profiles predate response_body_disk_size, so there the size
+                # of a body is unknown.
+                has_body_size = 'response_body_disk_size' in self._table_columns(cursor, 'entries')
+                body_size_col = 'response_body_disk_size' if has_body_size \
+                    else 'NULL AS response_body_disk_size'
                 try:
                     cursor.execute(
                         'SELECT id, cache_id, request_method, '
                         '       request_url_no_query, request_url_query, '
                         '       request_referrer, response_status, '
                         '       response_status_text, response_body_id, '
-                        '       response_body_disk_size '
+                        f'       {body_size_col} '
                         'FROM entries'
                     )
                 except Exception as e:
@@ -2937,6 +2974,10 @@ class Firefox(WebBrowser):
                         data_summary = content_type
                     elif body_size:
                         data_summary = f'{body_size} bytes'
+                    elif body_id and not has_body_size:
+                        # The entry names a body and the schema has no size for it:
+                        # unknown, which is not the same as no body.
+                        data_summary = ''
                     else:
                         data_summary = '<no body>'
 
