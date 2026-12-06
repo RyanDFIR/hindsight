@@ -1339,6 +1339,56 @@ class WebBrowser(object):
             self.count = count
             self.interpretation = interpretation
 
+    class OmniboxShortcutItem(HistoryItem):
+        """One Shortcuts row: text typed in the omnibox, the suggestion chosen, and the URL it opened.
+
+        The timestamp is the last time that suggestion was chosen for that text.
+        """
+        def __init__(self, profile, last_access_time, text, fill_into_edit, url, contents=None,
+                     description=None, keyword=None, transition=None, match_type=None,
+                     document_type=None, number_of_hits=None, interpretation=None):
+            super(WebBrowser.OmniboxShortcutItem, self).__init__(
+                'omnibox (shortcut)', timestamp=last_access_time, profile=profile, url=url, name=text,
+                value=self.summary(text, fill_into_edit, description, keyword, match_type,
+                                   document_type, number_of_hits),
+                interpretation=interpretation)
+            self.text = text
+            self.fill_into_edit = fill_into_edit
+            self.contents = contents
+            self.description = description
+            self.keyword = keyword
+            self.transition = transition
+            self.match_type = match_type
+            self.document_type = document_type
+            self.number_of_hits = number_of_hits
+
+        @staticmethod
+        def summary(text, fill_into_edit, description, keyword, match_type, document_type,
+                    number_of_hits):
+            """The row's fields on one line, for outputs with a single value column.
+
+            For example: match_type=search-history, hits=3, keyword=google.com; text "link"
+            -> fill_into_edit "linkedin"; description "Google Search".
+            contents is left out: it is fill_into_edit as the dropdown displayed it (the same
+            text, or the URL without its scheme, "www." or trailing slash), and stays a field
+            of its own. A NULL field is left out. So is an empty keyword or description
+            (Chrome stores an empty keyword on every non-search row); the fields themselves
+            keep the empty string. An empty text or fill_into_edit is still shown as "".
+            """
+            # Labeled with the JSONL field names, so each part can be traced to its field.
+            head = [part for part in (
+                f'match_type={match_type}' if match_type is not None else None,
+                f'hits={number_of_hits}' if number_of_hits is not None else None,
+                f'keyword={keyword}' if keyword else None,
+                f'document_type={document_type}' if document_type is not None else None,
+            ) if part is not None]
+            typed = [f'{name} "{field}"' for name, field in
+                     (('text', text), ('fill_into_edit', fill_into_edit)) if field is not None]
+            sections = [', '.join(head), ' -> '.join(typed)]
+            if description:
+                sections.append(f'description "{description}"')
+            return '; '.join(section for section in sections if section) or None
+
     class PreferenceItem(HistoryItem):
         def __init__(self, profile, url, timestamp, key, value, interpretation):
             super(WebBrowser.PreferenceItem, self).__init__(

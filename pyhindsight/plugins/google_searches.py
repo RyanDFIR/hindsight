@@ -10,11 +10,12 @@
 # Config
 friendlyName = 'Google Searches'
 description = 'Extracts parameters from Google search URLs'
-artifactTypes = ('url',)
+# Omnibox shortcuts store the search URL the chosen suggestion opened.
+artifactTypes = ('url', 'omnibox (shortcut)')
 remoteLookups = 0
 browser = 'Chrome'
 browserVersion = 1
-version = '20160912'
+version = '20261206'
 parsedItems = 0
 
 
@@ -36,7 +37,7 @@ def plugin(analysis_session=None):
                  'w': 'week', 'm': 'month', 'y': 'year'}
 
     for item in analysis_session.parsed_artifacts:
-        if item.row_type.startswith(artifactTypes):
+        if item.row_type.startswith(artifactTypes) and item.url:
             m = re.search(google_re, item.url)
             if m:
                 parameters = {}
