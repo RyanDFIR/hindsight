@@ -1486,6 +1486,194 @@ class Chrome(WebBrowser):
             log.error(f' - Error parsing "{bookmarks_path}"')
             return None
 
+    def get_top_sites(self, path, database):
+        """Parse the Top Sites database: Chrome's ranked list of most-visited sites.
+
+        Chrome fills the New Tab Page's "Most visited sites" tiles from this list. It is
+        built from History, so a row means the site was visited often or recently, not
+        that its tile was ever clicked. Chrome fills it even if the New Tab Page is never
+        opened (seen on Chrome 158), so an empty or missing file says nothing about New Tab
+        Page use. Removing a tile from the New Tab Page does not remove its URL from this
+        list. url_rank is 0-based (rank=0 is the first tile); -1 marks a URL added but not
+        yet ranked. redirects, when kept, is the space-separated chain of URLs that led to
+        the page.
+
+        The schema has changed with the database's own version number (in its meta table),
+        not with Chrome's, so the columns are read from the table:
+
+        - v3 (deprecated, razed by Chrome since 2022): table `thumbnails`, with
+          `redirects` and `last_updated`, the time Chrome last stored a thumbnail of the
+          page. This is the only schema with a time; it is not a visit time.
+        - v4: table `top_sites(url, url_rank, title, redirects)`.
+        - v5: table `top_sites(url, url_rank, title)`.
+
+        Source: components/history/core/browser/top_sites_database.cc.
+        """
+        results = []
+        log.info(f'Top Sites items from {database}:')
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
+
+        conn = utils.open_sqlite_db(self, path, database)
+        if not conn:
+            return None
+        try:
+            try:
+                tables = {row['name'] for row in conn.execute(
+                    "SELECT name FROM sqlite_schema WHERE type='table'")}
+                table = 'top_sites' if 'top_sites' in tables else 'thumbnails' if 'thumbnails' in tables else None
+                if table is None:
+                    log.warning(f' - No top_sites or thumbnails table in {database}')
+                    return None
+                columns = {row['name'] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+                wanted = [c for c in ('url', 'url_rank', 'title', 'redirects', 'last_updated') if c in columns]
+                cursor = conn.execute(f'SELECT {", ".join(wanted)} FROM "{table}" ORDER BY url_rank')
+            except sqlite3.Error as e:
+                log.error(f' - Error reading {database}: {e}')
+                return None
+
+            # Rows read before a later read error still go out, so the driver can report
+            # the artifact as partial instead of failed.
+            try:
+                for row in cursor:
+                    results.append(self._top_site_item(row, source_item))
+            finally:
+                self.parsed_artifacts.extend(results)
+        finally:
+            conn.close()
+
+        return len(results)
+
+    def _top_site_item(self, row, source_item):
+        """Build one TopSiteItem from a Top Sites row."""
+        # Redirects are stored space-separated and kept as stored, except that a chain
+        # of one that is just the URL itself is not repeated.
+        redirects = row.get('redirects')
+        if isinstance(redirects, str) and redirects.split() == [row.get('url')]:
+            redirects = None
+        # An unreadable time stays empty rather than becoming the 1970 epoch, and the
+        # stored value is kept so it is not lost.
+        raw_time = row.get('last_updated')
+        # to_datetime turns a value too large to convert into datetime.max (year 9999)
+        # rather than failing, which would read as a real time here.
+        try:
+            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
+        except (TypeError, ValueError, OverflowError):
+            too_large = False
+        last_updated = None if too_large else utils.to_datetime(
+            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
+        unreadable_time = None
+        if last_updated is None and raw_time not in (None, 0, 0xffffffffffffffff):
+            unreadable_time = raw_time
+            log.warning(f' - Top Sites row for {row.get("url")}: could not read '
+                        f'last_updated {raw_time!r}')
+
+        item = Chrome.TopSiteItem(
+            self.profile_path, row.get('url'), row.get('title'), row.get('url_rank'),
+            redirects=redirects, last_updated=last_updated,
+            unreadable_last_updated=unreadable_time)
+        item.source_item = source_item
+        return item
+
+    # Where Preferences keeps the "My shortcuts" tiles: desktop, then Android and iOS.
+    # Source: components/ntp_tiles/pref_names.h.
+    NTP_CUSTOM_LINK_PREFS = (('custom_links', 'list'), ('custom_links_mobile', 'list'))
+
+    def get_ntp_custom_links(self, path, preferences_file):
+        """Parse the user-managed ("My shortcuts") New Tab Page tiles from Preferences.
+
+        The first time the user changes a tile (edits, adds or removes one), Chrome copies
+        the most-visited tiles shown at that moment into this list with isMostVisited true.
+        Removing a tile is enough, so a list of only true tiles can mean the user deleted
+        one tile and did nothing else. A tile the user adds or edits has isMostVisited
+        false; dragging a tile does not change the flag. Deleting history later removes
+        only isMostVisited tiles whose URL was deleted (all of them for "all time"), so a
+        surviving false tile is one the user chose. The list is a synced pref, so it can
+        have been set on another device signed in to the same account. There are no times.
+        list_index is the tile's 0-based index in the list. Chrome reads a missing
+        isMostVisited as false; here it is left empty, since the file does not say. A list
+        or entry of the wrong JSON type is counted as unparsed and costs only itself.
+
+        Switching the New Tab Page to "Most visited sites" keeps the list and only sets
+        ntp.custom_links_visible to false; switching back shows the same list again. So a
+        list can exist that the user does not currently see. In testing, removing a tile
+        also set ntp.shortcuts_auto_removal_disabled to true. Both prefs describe the
+        desktop New Tab Page, so they are kept on the custom_links.list rows only.
+
+        Source: components/ntp_tiles/custom_links_manager_impl.cc (Initialize, AddLinkTo,
+        UpdateLink, OnHistoryDeletions), custom_links_store.cc. The lifecycle above
+        (list created on the first change, kept when hidden) was observed on Chrome 158 on
+        macOS, December 2026; older versions created the list when the user picked
+        "My shortcuts" and cleared it when they switched away.
+        """
+        results = []
+        log.info(f'New Tab Page custom links from {preferences_file}:')
+        source_item = utils.relpath(os.path.join(path, preferences_file), self.profile_path)
+
+        try:
+            with open(os.path.join(path, preferences_file), encoding='utf-8', errors='replace') as f:
+                prefs = json.load(f)
+        except (OSError, ValueError) as e:
+            log.error(f' - Error reading {preferences_file}: {e}')
+            return None
+
+        if not isinstance(prefs, dict):
+            log.error(f' - Error reading {preferences_file}: not a JSON object')
+            return None
+
+        def as_text(value):
+            # A URL or title of another JSON type is shown as its JSON text, so the row
+            # is kept and every output can write it.
+            if value is None:
+                return None
+            if not isinstance(value, str):
+                return json.dumps(value)
+            # A \ud800-style escape for half a surrogate pair decodes to a string that
+            # UTF-8 cannot encode, which would fail the XLSX and SQLite outputs. It is
+            # shown as the escape written in the file instead.
+            try:
+                value.encode('utf-8')
+            except UnicodeEncodeError:
+                return value.encode('utf-8', 'backslashreplace').decode('utf-8')
+            return value
+
+        unparsed = ParseFailures('NTP Custom Links')
+        ntp = prefs.get('ntp') if isinstance(prefs.get('ntp'), dict) else {}
+
+        for group, key in self.NTP_CUSTOM_LINK_PREFS:
+            # A wrong type at any level costs only that list.
+            # A missing pref is skipped; one present as null is the wrong type.
+            if group not in prefs:
+                continue
+            container = prefs[group]
+            if not isinstance(container, dict):
+                unparsed.source(group, f'not an object ({type(container).__name__})')
+                continue
+            if key not in container:
+                continue
+            links = container[key]
+            if not isinstance(links, list):
+                unparsed.source(f'{group}.{key}', f'not a list ({type(links).__name__})')
+                continue
+            pref_name = f'{group}.{key}'
+            # The ntp.* prefs describe the desktop New Tab Page only.
+            desktop_prefs = {}
+            if group == 'custom_links':
+                desktop_prefs = {
+                    'custom_links_visible': ntp.get('custom_links_visible'),
+                    'shortcuts_auto_removal_disabled': ntp.get('shortcuts_auto_removal_disabled')}
+            for list_index, link in enumerate(links):
+                if not isinstance(link, dict):
+                    unparsed.record(f'{pref_name} entry {list_index}', f'not an object ({json.dumps(link)})')
+                    continue
+                item = Chrome.NtpCustomLinkItem(
+                    self.profile_path, as_text(link.get('url')), as_text(link.get('title')), list_index,
+                    link.get('isMostVisited'), pref_name, **desktop_prefs)
+                item.source_item = source_item
+                results.append(item)
+
+        self.parsed_artifacts.extend(results)
+        return unparsed.result(len(results))
+
     def get_local_storage(self, path, dir_name):
         results = []
         unparsed = ParseFailures('Local Storage')
@@ -5984,6 +6172,20 @@ class Chrome(WebBrowser):
                     self.profile_path, 'Bookmarks', self.version,
                     display_value='Bookmark records',
                     artifact='bookmarks')
+
+            if 'Top Sites' in input_listing:
+                driver.run(
+                    'Top Sites', 'Top Sites', self.get_top_sites,
+                    self.profile_path, 'Top Sites',
+                    display_value='Top Sites records',
+                    artifact='ntp-tiles')
+
+            if 'Preferences' in input_listing:
+                driver.run(
+                    'NTP Custom Links', 'NTP Custom Links', self.get_ntp_custom_links,
+                    self.profile_path, 'Preferences',
+                    display_value='New Tab Page custom link records',
+                    artifact='ntp-tiles')
 
             if 'Sessions' in input_listing:
                 driver.run(
