@@ -106,6 +106,19 @@ class TestFirefoxLocalStorageEncoding(unittest.TestCase):
             any('decoded with replacement characters' in msg for msg in logs.output)
         )
 
+    def test_conversion_type_with_newline_is_escaped_in_warning_log(self):
+        with self.assertLogs('pyhindsight', logging.DEBUG) as logs:
+            items, result = self._run_local_storage([
+                ('injected_conv', 4, '1\nFAKE WARNING line', 0, 0, b'ab\xffd'),
+            ])
+
+        self.assertEqual('ab\ufffdd', items[0].value)
+        self.assertTrue(result.is_partial)
+        warn_msgs = [msg for msg in logs.output if 'decode error' in msg]
+        self.assertEqual(1, len(warn_msgs))
+        self.assertNotIn('\nFAKE WARNING line', warn_msgs[0])
+        self.assertIn("'1\\nFAKE WARNING line'", warn_msgs[0])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -2265,11 +2265,11 @@ class Firefox(WebBrowser):
         except UnicodeDecodeError as e:
             log.warning(
                 f'localStorage {encoding} decode error in {source_path} '
-                f'(conversion_type={conversion_type}): {e}'
+                f'(conversion_type={conversion_type!r}): {e}'
             )
             return (
                 data.decode(encoding, errors='replace'),
-                f'decoded with replacement characters (conversion_type={conversion_type})',
+                f'decoded with replacement characters (conversion_type={conversion_type!r})',
             )
 
     def _decode_ls_value(self, raw, conversion_type, compression_type, source_path):
