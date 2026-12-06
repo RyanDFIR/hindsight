@@ -870,8 +870,16 @@ def proto_to_text(message):
     protobuf's own print_unknown_fields option is not used because it reads some short strings
     (such as "t") as an empty nested message and drops them. Here an unknown value is shown as
     text if it is printable UTF-8, as a nested message if schemaless_proto accepts it, and as
-    escaped bytes otherwise."""
-    return '\n'.join(_message_to_lines(message, 0))
+    escaped bytes otherwise.
+
+    Nested values are decoded as they are written, so how deep this goes depends on the data. A
+    value nested past Python's recursion limit (or one that fails to render for any other reason)
+    is written as hex instead, so one odd record can't cost its caller every other record."""
+    try:
+        return '\n'.join(_message_to_lines(message, 0))
+    except Exception as e:
+        log.warning(f' - Could not render a protobuf message ({describe_exception(e)}); writing it as hex')
+        return f'Raw value: {message.SerializeToString().hex()}'
 
 
 def read_varint(source):

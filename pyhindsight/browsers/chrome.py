@@ -5232,7 +5232,7 @@ class Chrome(WebBrowser):
             return default
 
         def storage_key_text(storage_key, data_type):
-            if isinstance(storage_key, int):
+            if isinstance(storage_key, (int, float)):
                 return str(storage_key)
             storage_key = as_bytes(storage_key)
             # An autocomplete entry's storage key is the entry itself: its field name and value
@@ -5250,10 +5250,23 @@ class Chrome(WebBrowser):
                 return ' '.join(line.strip() for line in utils.proto_to_text(message).splitlines())
             return storage_key.hex()
 
+        def entity_key(data_type, storage_key, table, row_number):
+            """The row's key, or None (recorded as unparsed) if it has no storage key.
+
+            Chromium declares storage_key NOT NULL, so only a damaged database has one missing.
+            That row is skipped rather than given an invented key, and the rest of the file is kept.
+            """
+            if storage_key is None:
+                unparsed.record(f'{table} row {row_number}', 'no storage_key')
+                return None
+            return f'{data_type}-md-{storage_key_text(storage_key, data_type)}'
+
         def add(key, value, row_type):
+            # Read from the live table or file, so these are live records; only the Sync Data
+            # LevelDB can hold deleted ones.
             results.append(Chrome.SyncDataItem(
                 profile=self.profile_path, key=prefix + key, value=value, row_type=row_type,
-                interpretation='', source_path=source_path))
+                interpretation='', source_path=source_path, state='Live'))
 
         if file_name in ('Bookmarks', 'AccountBookmarks'):
             try:
@@ -5304,11 +5317,13 @@ class Chrome(WebBrowser):
                         add(f'{type_names[model_type]}-GlobalMetadata', text, 'global metadata')
                 if entity_table in tables:
                     type_column = 'model_type' if 'model_type' in columns(entity_table) else None
-                    for row in conn.execute(f'SELECT * FROM {entity_table}'):
+                    for row_number, row in enumerate(conn.execute(f'SELECT * FROM {entity_table}'), 1):
                         model_type = row.get(type_column) if type_column else None
                         data_type = type_names.get(model_type) or (
                             default_type if type_column is None else f'model_type_{model_type}')
-                        key = f"{data_type}-md-{storage_key_text(row.get('storage_key'), data_type)}"
+                        key = entity_key(data_type, row.get('storage_key'), entity_table, row_number)
+                        if key is None:
+                            continue
                         add(key, decode(EntityMetadata, row.get('value'), key)[1], 'entity metadata')
 
             # Login Data: passwords. Chrome encrypts each entity's metadata as it does the passwords.
@@ -5317,8 +5332,11 @@ class Chrome(WebBrowser):
                     state, text = decode(DataTypeState, row.get('model_metadata'), 'sync_model_metadata')
                     add(f"{type_name(state, 'passwords')}-GlobalMetadata", text, 'global metadata')
             if 'sync_entities_metadata' in tables:
-                for row in conn.execute('SELECT storage_key, metadata FROM sync_entities_metadata'):
-                    key = f"passwords-md-{storage_key_text(row.get('storage_key'), 'passwords')}"
+                for row_number, row in enumerate(
+                        conn.execute('SELECT storage_key, metadata FROM sync_entities_metadata'), 1):
+                    key = entity_key('passwords', row.get('storage_key'), 'sync_entities_metadata', row_number)
+                    if key is None:
+                        continue
                     metadata = as_bytes(row.get('metadata'))
                     # v20 is app-bound encryption (Chrome 127+), which decrypt_cookie can't undo
                     if metadata and metadata[:3] in (b'v10', b'v11', b'v20'):
@@ -5333,8 +5351,10 @@ class Chrome(WebBrowser):
             for entity_table, data_type in (('typed_url_sync_metadata', 'typed_urls'),
                                             ('history_sync_metadata', 'history')):
                 if entity_table in tables:
-                    for row in conn.execute(f'SELECT storage_key, value FROM {entity_table}'):
-                        key = f"{data_type}-md-{storage_key_text(row.get('storage_key'), data_type)}"
+                    for row_number, row in enumerate(conn.execute(f'SELECT storage_key, value FROM {entity_table}'), 1):
+                        key = entity_key(data_type, row.get('storage_key'), entity_table, row_number)
+                        if key is None:
+                            continue
                         add(key, decode(EntityMetadata, row.get('value'), key)[1], 'entity metadata')
             if 'meta' in tables:
                 for meta_key, data_type in (('typed_url_model_type_state', 'typed_urls'),
@@ -5374,13 +5394,17 @@ class Chrome(WebBrowser):
                 reason = self.last_open_failure[1] if self.last_open_failure else 'could not be read'
                 unreadable.source(os.path.join(path, file_name), reason)
                 continue
-            read_any = True
             if isinstance(returned, ParseResult):
                 count += returned.count
                 sources += returned.unparsed_sources
                 records += returned.unparsed_records
+                # Nothing read and the file itself unparsed (bad JSON, or a database that opened
+                # and then errored) is a file that couldn't be read, not one with no metadata.
+                if returned.count or not returned.unparsed_sources:
+                    read_any = True
             else:
                 count += returned
+                read_any = True
         if not read_any:
             return None
         return ParseResult(count, sources + len(unreadable.sources), records)

@@ -62,6 +62,18 @@ class TestProtoToText(unittest.TestCase):
         message = PersistedEntityData.FromString(PersistedEntityData(name='x').SerializeToString() + b'\x18\x01')
         self.assertEqual(utils.proto_to_text(message), 'name: "x"\n3: 1')
 
+    def test_a_value_nested_past_the_recursion_limit_is_written_as_hex(self):
+        value = _deeply_nested()
+        self.assertEqual(utils.proto_to_text(utils.schemaless_proto(value)), f'Raw value: {value.hex()}')
+
+
+def _deeply_nested(depth=3000):
+    """About 9 KB of field 1 nested in field 1, deeper than Python's recursion limit."""
+    value = b'\x0a\x01\x01'
+    for _ in range(depth):
+        value = b'\x0a' + _varint(len(value)) + value
+    return value
+
 
 class TestSyncDataRecords(unittest.TestCase):
 
@@ -92,6 +104,14 @@ class TestSyncDataRecords(unittest.TestCase):
         self.assertIn('url: "https://example.com/"', rows['send_tab_to_self-dt-guid'].value)
         # Edge's Collections have no public .proto; decoded without a schema, not shown as hex
         self.assertEqual(rows['collection-dt-ROOT'].row_type, 'collection')
+        self.assertEqual(rows['collection-dt-ROOT'].value, '1: "ROOT"\n3: 1')
+
+    def test_a_record_that_cannot_be_rendered_does_not_lose_the_others(self):
+        rows = self._parse([
+            (b'collection-dt-deep', _deeply_nested()),
+            (b'collection-dt-ROOT', b'\x0a\x04ROOT\x18\x01'),
+        ])
+        self.assertTrue(rows['collection-dt-deep'].value.startswith('Raw value: '))
         self.assertEqual(rows['collection-dt-ROOT'].value, '1: "ROOT"\n3: 1')
 
     def test_account_storage_keys_decode_like_local_ones(self):
@@ -182,6 +202,22 @@ class TestSyncMetadataOutsideSyncData(unittest.TestCase):
 
         rows = self._parse('History', build)
         self.assertEqual(sorted(rows), ['history-GlobalMetadata', 'history-md-13409858964816266'])
+        # Read from the live table, so live; only the Sync Data LevelDB holds deleted records
+        self.assertEqual({row.state for row in rows.values()}, {'Live'})
+
+    def test_a_row_with_no_storage_key_is_unparsed_and_the_others_are_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = sqlite3.connect(pathlib.Path(tmp, 'History'))
+            conn.execute('CREATE TABLE history_sync_metadata (storage_key INTEGER, value BLOB)')
+            conn.execute('INSERT INTO history_sync_metadata VALUES (NULL, ?)', (self._entity(5),))
+            conn.execute('INSERT INTO history_sync_metadata VALUES (13409858964816266, ?)', (self._entity(6),))
+            conn.commit()
+            conn.close()
+            chrome = Chrome(tmp, no_copy=True, temp_dir=pathlib.Path(tmp, 'temp'))
+            result = chrome.get_sync_metadata(tmp, 'History')
+
+        self.assertEqual((result.count, result.unparsed_records), (1, 1))
+        self.assertEqual([item.key for item in chrome.parsed_sync_data], ['history-md-13409858964816266'])
 
     def test_bookmark_sync_metadata_in_the_bookmarks_file(self):
         metadata = BookmarkModelMetadata()
@@ -221,8 +257,18 @@ class TestSyncMetadataAsOneArtifact(unittest.TestCase):
     def test_no_file_read_is_a_failure_not_a_count_of_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
             pathlib.Path(tmp, 'Login Data').write_bytes(b'not a SQLite database' * 100)
+            pathlib.Path(tmp, 'Bookmarks').write_text('{not JSON', encoding='utf-8')
             chrome = Chrome(tmp, no_copy=True, temp_dir=pathlib.Path(tmp, 'temp'))
-            self.assertIsNone(chrome.get_sync_metadata_files(tmp, ['Login Data']))
+            for file_names in (['Login Data'], ['Bookmarks'], ['Login Data', 'Bookmarks']):
+                with self.subTest(file_names=file_names):
+                    self.assertIsNone(chrome.get_sync_metadata_files(tmp, file_names))
+
+    def test_a_readable_file_with_no_metadata_is_a_count_of_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, 'Bookmarks').write_text('{"roots": {}}', encoding='utf-8')
+            chrome = Chrome(tmp, no_copy=True, temp_dir=pathlib.Path(tmp, 'temp'))
+            result = chrome.get_sync_metadata_files(tmp, ['Bookmarks'])
+        self.assertEqual((result.count, result.unparsed_sources), (0, 0))
 
 
 if __name__ == '__main__':
