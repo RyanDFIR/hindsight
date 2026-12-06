@@ -56,6 +56,11 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
     MAX_CELL_LENGTH = 32767
     TRUNCATION_SUFFIX = '<TRUNCATED>'
 
+    def __init__(self):
+        super().__init__()
+        for bytes_type in (bytes, bytearray, memoryview):
+            self.add_write_handler(bytes_type, NoneSafeWorksheet._write_bytes)
+
     # convert_cell_args preserves the base class's support for A1 notation.
     @xlsxwriter.worksheet.convert_cell_args
     def write_string(self, row, col, string=None, cell_format=None):
@@ -63,9 +68,35 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
             return self.write_blank(row, col, None, cell_format)
         return super().write_string(row, col, string, cell_format)
 
+    @staticmethod
+    def cell_text(value):
+        """A non-text value from a text column, as the text the cell shows.
+
+        SQLite doesn't enforce column types, so a damaged or edited database can leave
+        a number or a BLOB in a column Chrome only writes text to. A number would stop
+        the row partway (len() raises), and bytes would get past write_string and then
+        fail the whole workbook when it is saved. Bytes are shown as Python's escaped
+        form (b'...'), which keeps every byte and marks the value as binary; anything
+        else as str(). Only the cell changes: the parsed value, and JSONL and SQLite,
+        keep the original.
+        """
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            # Every byte is at least one character in the escaped form, so a value
+            # longer than the cell is cut first and the escaped copy stays small.
+            # _write_string still marks it truncated.
+            return repr(bytes(value[:NoneSafeWorksheet.MAX_CELL_LENGTH]))
+        return str(value)
+
+    def _write_bytes(self, row, col, *args):
+        # Registered for write(): xlsxwriter would otherwise try float() on bytes, so
+        # b'123' became the number 123 and b'nan' raised, before _write_string ran.
+        return self.write_string(row, col, *args)
+
     def _write_string(self, row, col, string, cell_format=None):
         # write_string() and write()'s string branch both funnel through here, so
         # patching this one spot marks truncation for every string-writing path.
+        if not isinstance(string, str):
+            string = self.cell_text(string)
         max_units = self.MAX_CELL_LENGTH
         # Each code point costs at most two units, so short strings always fit.
         if len(string) > max_units // 2 and (
@@ -573,6 +604,27 @@ class HindsightEncoder(json.JSONEncoder):
             item['message'] = f'{item["field_name"]}: {item.get("value")} '                               f'(times used: {item["usage_count"]})'
 
             for key in ('name', 'row_type', 'count', 'date_created'):
+                item.pop(key, None)
+            return item
+
+        if isinstance(obj, Chrome.OmniboxPredictionItem):
+            item = HindsightEncoder.base_encoder(obj)
+
+            # The table records no time; base_encoder dates the row to the epoch.
+            item['timestamp_desc'] = 'Not a time'
+            item['data_type'] = 'chrome:omnibox:prediction'
+            item['source_long'] = 'Chrome Network Action Predictor'
+            # A NULL text or URL is left out rather than shown as "", which reads as a
+            # recorded empty value; an empty string Chrome stored is still quoted.
+            user_text, url = item.get('user_text'), item.get('url')
+            item['message'] = (f'Omnibox text "{user_text}"' if user_text is not None
+                               else 'Omnibox prediction')
+            if url is not None:
+                item['message'] += f' -> {url}'
+            if item.get('value'):
+                item['message'] += f' ({item["value"]})'
+
+            for key in ('name', 'value', 'row_type'):
                 item.pop(key, None)
             return item
 
@@ -2028,6 +2080,16 @@ class AnalysisSession(object):
                     w.write(row_number, 1, friendly_date(item.timestamp), red_date_format)  # date
                     w.write_string(row_number, 3, item.name, red_field_format)  # autofill field
                     w.write_string(row_number, 4, item.value, red_value_format)  # autofill value
+                    w.write(row_number, 6, item.profile, red_type_format)  # Profile
+                    w.write(row_number, 7, item.source_item or '', red_type_format)  # Source Item
+
+                elif item.row_type.startswith("omnibox (prediction)"):
+                    w.write_string(row_number, 0, item.row_type, red_type_format)  # record_type
+                    w.write(row_number, 1, friendly_date(item.timestamp), red_date_format)  # date (none recorded)
+                    w.write_string(row_number, 2, item.url, red_url_format)  # suggested URL
+                    w.write_string(row_number, 3, item.name, red_field_format)  # omnibox text
+                    w.write_string(row_number, 4, item.value, red_value_format)  # hits / misses
+                    w.write(row_number, 5, item.interpretation, red_value_format)  # Interpretation
                     w.write(row_number, 6, item.profile, red_type_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', red_type_format)  # Source Item
 
@@ -3685,6 +3747,13 @@ class AnalysisSession(object):
                         'VALUES (?, ?, ?, ?, ?, ?, ?)',
                         (item.row_type, sql_time(item.timestamp), item.name, item.value, item.interpretation,
                          item.profile, item.source_item))
+
+                elif item.row_type.startswith('omnibox (prediction)'):
+                    c.execute(
+                        'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
+                         item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('download'):
                     c.execute(

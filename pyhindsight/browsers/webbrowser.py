@@ -1229,6 +1229,23 @@ class WebBrowser(object):
             self.value = value
             self.count = count
 
+    class OmniboxPredictionItem(HistoryItem):
+        """One Network Action Predictor row: text typed in the omnibox and a URL suggested for it.
+
+        The table records no time, so the timestamp is always None and the row sorts after
+        every timed row in the Timeline.
+        """
+        def __init__(self, profile, user_text, url, number_of_hits, number_of_misses, interpretation=None):
+            # A NULL count is left out rather than shown as 0, which would be a recorded count.
+            counts = [f'{label}: {count}' for label, count in
+                      (('hits', number_of_hits), ('misses', number_of_misses)) if count is not None]
+            super(WebBrowser.OmniboxPredictionItem, self).__init__(
+                'omnibox (prediction)', timestamp=None, profile=profile, url=url, name=user_text,
+                value=', '.join(counts) or None, interpretation=interpretation)
+            self.user_text = user_text
+            self.number_of_hits = number_of_hits
+            self.number_of_misses = number_of_misses
+
     class BookmarkItem(HistoryItem):
         def __init__(self, profile, date_added, name, url, parent_folder, sync_transaction_version=None):
             super(WebBrowser.BookmarkItem, self).__init__(
