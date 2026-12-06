@@ -93,6 +93,18 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
         # b'123' became the number 123 and b'nan' raised, before _write_string ran.
         return self.write_string(row, col, *args)
 
+    def _write_token_as_string(self, token, row, col, *args):
+        # write() sends every str here to pick a cell type. Turning off
+        # strings_to_formulas only covers a leading "="; xlsxwriter still writes a
+        # string that starts with "{=" and ends with "}" as an array formula, and
+        # these strings come from the evidence (a page title, URL or stored value).
+        # Anything it would make a formula is written as text instead. Hindsight
+        # writes no formulas, and write_formula() is untouched if one is ever needed.
+        if token.startswith('{=') and token.endswith('}') or (
+                self.strings_to_formulas and token.startswith('=')):
+            return self._write_string(row, col, *args)
+        return super()._write_token_as_string(token, row, col, *args)
+
     def _write_string(self, row, col, string, cell_format=None):
         # write_string() and write()'s string branch both funnel through here, so
         # patching this one spot marks truncation for every string-writing path.
