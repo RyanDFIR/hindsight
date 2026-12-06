@@ -11,6 +11,7 @@ import shutil
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 from pyhindsight.browsers.firefox import Firefox
 
@@ -249,6 +250,25 @@ class TestCacheReadsThroughCopies(CopyTestCase):
         result = ff.get_cache(ff._resolve_cache_dir())
         self.assertEqual((1, 1), (result.count, result.unparsed_sources))
         self.assert_no_copies_left(ff)
+
+    def test_an_entry_gone_before_its_size_is_read_is_an_unparsed_source(self):
+        profile = os.path.join(self.root, 'profile')
+        entries = os.path.join(profile, 'cache2', 'entries')
+        os.makedirs(entries)
+        shutil.copyfile(os.path.join(FIXTURE_DIR, 'cache2', 'entries', CACHE_ENTRY),
+                        os.path.join(entries, CACHE_ENTRY))
+
+        ff = self.make_firefox(profile)
+        real_getsize = os.path.getsize
+
+        def getsize(path):
+            if os.path.basename(path) == CACHE_ENTRY:
+                raise FileNotFoundError(2, 'No such file or directory', path)
+            return real_getsize(path)
+
+        with mock.patch('os.path.getsize', getsize):
+            result = ff.get_cache(ff._resolve_cache_dir())
+        self.assertEqual((0, 1), (result.count, result.unparsed_sources))
 
 
 if __name__ == '__main__':

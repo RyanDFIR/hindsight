@@ -1937,10 +1937,7 @@ class Firefox(WebBrowser):
         # Metadata block: u32 crc | u32 version | u32 fetch_count | u32 last_fetched
         #   | u32 last_modified | u32 frecency | u32 expiration | u32 key_size
         #   | u32 flags (v2+) | key[key_size] | 0x00 | (name\0value\0)* elements
-        try:
-            size = os.path.getsize(path)
-        except OSError:
-            return None
+        size = os.path.getsize(path)
         if size < CACHE2_MIN_ENTRY_SIZE:
             return None
 
