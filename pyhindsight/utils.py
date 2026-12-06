@@ -239,6 +239,23 @@ def relpath(path, start):
     return os.path.relpath(long_path(path), long_path(start))
 
 
+def relpath_inside(path, start):
+    """`path` relative to `start` when it is `start` or under it, otherwise None.
+
+    A prefix test is not enough: "abc.default-backup" starts with "abc.default" but is
+    beside it, not inside it. Only a first component of exactly ".." means outside, so a
+    child named "..hidden" is still inside. Both paths are compared in the same form
+    (see relpath), and a path on another Windows drive is outside.
+    """
+    try:
+        rel = relpath(path, start)
+    except ValueError:
+        return None  # another drive on Windows
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return None
+    return rel
+
+
 def note_open_failure(browser, database_path, database_name, reason):
     """Remember why a database could not be opened, for the caller to report.
 
