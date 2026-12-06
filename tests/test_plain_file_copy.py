@@ -11,10 +11,8 @@ import shutil
 import struct
 import tempfile
 import unittest
-from unittest import mock
 
 from pyhindsight.browsers.firefox import Firefox
-
 
 FIXTURE_DIR = os.path.join('tests', 'fixtures', 'firefox')
 CACHE_ENTRY = 'FIXTUREENTRY00000000000000000000FIXTURE0'
@@ -39,7 +37,7 @@ class CopyTestCase(unittest.TestCase):
         self.temp_dir = os.path.join(self.root, 'temp')
 
     def make_firefox(self, profile, **kwargs):
-        ff = Firefox(profile, temp_dir=self.temp_dir, timezone=datetime.timezone.utc, **kwargs)
+        ff = Firefox(profile, temp_dir=self.temp_dir, timezone=datetime.UTC, **kwargs)
         ff.parsed_artifacts = []
         ff.parsed_storage = []
         ff.preferences = []
@@ -102,9 +100,8 @@ class TestOpenCopy(CopyTestCase):
         self.assert_no_copies_left(self.ff)
 
     def test_the_copy_is_deleted_when_reading_it_raises(self):
-        with self.assertRaises(ValueError):
-            with self.ff.open_copy(self.source) as fh:
-                raise ValueError(fh.name)
+        with self.assertRaises(ValueError), self.ff.open_copy(self.source) as fh:
+            raise ValueError(fh.name)
         self.assert_no_copies_left(self.ff)
 
     def test_same_named_files_get_separate_copies(self):
@@ -128,9 +125,8 @@ class TestOpenCopy(CopyTestCase):
             self.assertLess(len(os.path.basename(fh.name)), 32)
 
     def test_a_missing_file_raises_oserror_and_leaves_nothing(self):
-        with self.assertRaises(OSError):
-            with self.ff.open_copy(os.path.join(self.root, 'gone.json')):
-                pass
+        with self.assertRaises(OSError), self.ff.open_copy(os.path.join(self.root, 'gone.json')):
+            pass
         self.assert_no_copies_left(self.ff)
 
 
@@ -260,24 +256,50 @@ class TestCacheReadsThroughCopies(CopyTestCase):
         self.assertEqual((1, 1), (result.count, result.unparsed_sources))
         self.assert_no_copies_left(ff)
 
-    def test_an_entry_gone_before_its_size_is_read_is_an_unparsed_source(self):
+    def change_entry_before_it_is_copied(self, ff, change):
+        """Run change(path) on a cache entry just before ff copies it, as a live browser might."""
+        real_open_copy = ff.open_copy
+
+        def open_copy(path, *args, **kwargs):
+            if os.path.basename(path) == CACHE_ENTRY:
+                change(path)
+            return real_open_copy(path, *args, **kwargs)
+
+        ff.open_copy = open_copy
+
+    def make_profile_with_entry(self, content):
         profile = os.path.join(self.root, 'profile')
         entries = os.path.join(profile, 'cache2', 'entries')
         os.makedirs(entries)
-        shutil.copyfile(os.path.join(FIXTURE_DIR, 'cache2', 'entries', CACHE_ENTRY),
-                        os.path.join(entries, CACHE_ENTRY))
+        with open(os.path.join(entries, CACHE_ENTRY), 'wb') as f:
+            f.write(content)
+        return profile
 
+    def test_an_entry_gone_before_it_is_copied_is_an_unparsed_source(self):
+        with open(os.path.join(FIXTURE_DIR, 'cache2', 'entries', CACHE_ENTRY), 'rb') as f:
+            profile = self.make_profile_with_entry(f.read())
         ff = self.make_firefox(profile)
-        real_getsize = os.path.getsize
-
-        def getsize(path):
-            if os.path.basename(path) == CACHE_ENTRY:
-                raise FileNotFoundError(2, 'No such file or directory', path)
-            return real_getsize(path)
-
-        with mock.patch('os.path.getsize', getsize):
-            result = ff.get_cache(ff._resolve_cache_dir())
+        self.change_entry_before_it_is_copied(ff, os.remove)
+        result = ff.get_cache(ff._resolve_cache_dir())
         self.assertEqual((0, 1), (result.count, result.unparsed_sources))
+        self.assert_no_copies_left(ff)
+
+    def test_the_size_used_is_the_copied_files_not_one_taken_before_the_copy(self):
+        # The entry is too small to be one when it is listed, and is rewritten whole
+        # before it is copied. Sizing the path first rejected the full entry the copy holds.
+        with open(os.path.join(FIXTURE_DIR, 'cache2', 'entries', CACHE_ENTRY), 'rb') as f:
+            full_entry = f.read()
+        profile = self.make_profile_with_entry(b'partial')
+        ff = self.make_firefox(profile)
+
+        def rewrite(path):
+            with open(path, 'wb') as fh:
+                fh.write(full_entry)
+
+        self.change_entry_before_it_is_copied(ff, rewrite)
+        result = ff.get_cache(ff._resolve_cache_dir())
+        self.assertEqual((1, 0), (result.count, result.unparsed_sources))
+        self.assert_no_copies_left(ff)
 
 
 if __name__ == '__main__':

@@ -1937,16 +1937,18 @@ class Firefox(WebBrowser):
         # Metadata block: u32 crc | u32 version | u32 fetch_count | u32 last_fetched
         #   | u32 last_modified | u32 frecency | u32 expiration | u32 key_size
         #   | u32 flags (v2+) | key[key_size] | 0x00 | (name\0value\0)* elements
-        size = os.path.getsize(path)
-        if size < CACHE2_MIN_ENTRY_SIZE:
-            return None
-
         try:
             # opener: open() by default; get_cache passes open_copy to read through a copy.
             # A file that cannot be read (or copied) raises OSError, for get_cache to
             # record as an unparsed source; None means it was read and is not a usable
             # cache2 entry.
             with opener(path, 'rb') as fh:
+                # The size of the file opened, not of the path stat'ed before it was
+                # copied: a live entry can change in between, and the read strategy and
+                # every offset check below have to hold for the bytes actually read.
+                size = os.fstat(fh.fileno()).st_size
+                if size < CACHE2_MIN_ENTRY_SIZE:
+                    return None
                 # Multi-MB entries: seek to the metadata block instead of slurping
                 # gigabytes of cached video into memory. The strict-parse path
                 # avoids reading the whole file; the recovery path needs it.
