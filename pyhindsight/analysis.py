@@ -583,7 +583,13 @@ class HindsightEncoder(json.JSONEncoder):
             item['timestamp_desc'] = 'Not a time'
             item['data_type'] = 'chrome:omnibox:prediction'
             item['source_long'] = 'Chrome Network Action Predictor'
-            item['message'] = f'Omnibox text "{item.get("user_text", "")}" -> {item.get("url", "")}'
+            # A NULL text or URL is left out rather than shown as "", which reads as a
+            # recorded empty value; an empty string Chrome stored is still quoted.
+            user_text, url = item.get('user_text'), item.get('url')
+            item['message'] = (f'Omnibox text "{user_text}"' if user_text is not None
+                               else 'Omnibox prediction')
+            if url is not None:
+                item['message'] += f' -> {url}'
             if item.get('value'):
                 item['message'] += f' ({item["value"]})'
 

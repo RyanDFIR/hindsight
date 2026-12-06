@@ -137,13 +137,15 @@ class TestNetworkActionPredictor(unittest.TestCase):
         self.assertIsNone(no_text.number_of_hits)
         self.assertEqual(no_text.number_of_misses, 2)
         self.assertEqual(no_text.value, 'misses: 2')
+        no_text_message = json.loads(json.dumps(no_text, cls=HindsightEncoder))['message']
+        self.assertEqual(no_text_message, 'Omnibox prediction -> https://example.com/ (misses: 2)')
 
         no_counts = rows[('ex', None)]
         self.assertIsNone(no_counts.value)
         encoded = json.loads(json.dumps(no_counts, cls=HindsightEncoder))
         self.assertNotIn('number_of_hits', encoded)
         self.assertNotIn('number_of_misses', encoded)
-        self.assertNotIn('hits', encoded['message'])
+        self.assertEqual(encoded['message'], 'Omnibox text "ex"')
 
         buffer = io.BytesIO()
         session = self._session()
