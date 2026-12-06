@@ -143,6 +143,23 @@ jobs:
               exit 1
             fi
           done
+          # The fixture's visits are in August, so New York time is four hours behind UTC.
+          # An exit code of 0 alone would not catch a zone that quietly became UTC.
+          if ! grep -q -- '-04:00"' "$PWD/smoke/tz-America-New_York/out.jsonl"; then
+            echo "::error::The America/New_York output has no -04:00 timestamps"
+            exit 1
+          fi
+          # The web interface only resolves a timezone when a run is submitted, so check
+          # its archive holds the database instead of starting it.
+          gui=dist-ci/hindsight_gui
+          [[ -f "$gui.exe" ]] && gui="$gui.exe"
+          # Into a file, not a pipe: grep -q stops reading at the first match, and under
+          # pipefail the broken pipe would fail the step.
+          python -m PyInstaller.utils.cliutils.archive_viewer -l "$gui" > tz-listing.txt
+          if ! grep -q 'tzdata.zoneinfo.America.New_York' tz-listing.txt; then
+            echo "::error::tzdata is not bundled in $gui"
+            exit 1
+          fi
 
       # The server only has to start and serve its first page. Nobody looks at it here.
       - name: Check the web interface starts
