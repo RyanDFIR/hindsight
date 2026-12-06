@@ -13,6 +13,7 @@
     "chrome:login_item:entry": 12,
     "chrome:ntp:top_site": 9,
     "chrome:omnibox:prediction": 439,
+    "chrome:omnibox:shortcut": 56,
     "chrome:preferences:entry": 281,
     "chrome:service_worker:cache_entry": 948,
     "chrome:service_worker:registration": 247,
@@ -30,7 +31,7 @@
     "chrome:sync_data:entry": 1760
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T20:03:42Z",
+    "generated_utc": "2026-12-06T22:24:36Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -176,6 +177,12 @@
         },
         "Sessions": {
           "count": 369,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Shortcuts": {
+          "count": 20,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -478,6 +485,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Shortcuts": {
+          "count": 35,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Site Characteristics": {
           "count": 76,
           "status": null,
@@ -764,6 +777,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Shortcuts": {
+          "count": 1,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Site Characteristics": {
           "count": 17,
           "status": null,
@@ -799,5 +818,5 @@
     }
   },
   "root": "magnet.ctf_2023",
-  "total_records": 39116
+  "total_records": 39172
 }

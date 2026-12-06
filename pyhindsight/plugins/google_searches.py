@@ -10,11 +10,12 @@
 # Config
 friendlyName = 'Google Searches'
 description = 'Extracts parameters from Google search URLs'
-artifactTypes = ('url',)
+# Omnibox shortcuts store the search URL the chosen suggestion opened.
+artifactTypes = ('url', 'omnibox (shortcut)')
 remoteLookups = 0
 browser = 'Chrome'
 browserVersion = 1
-version = '20160912'
+version = '20261206'
 parsedItems = 0
 
 
@@ -36,7 +37,7 @@ def plugin(analysis_session=None):
                  'w': 'week', 'm': 'month', 'y': 'year'}
 
     for item in analysis_session.parsed_artifacts:
-        if item.row_type.startswith(artifactTypes):
+        if item.row_type.startswith(artifactTypes) and isinstance(item.url, str) and item.url:
             m = re.search(google_re, item.url)
             if m:
                 parameters = {}
@@ -125,8 +126,13 @@ def plugin(analysis_session=None):
                                 ordinals = ['first', 'second', 'third', 'fourth', 'fifth',
                                             'sixth', 'seventh', 'eighth', 'ninth']
                                 if re.search(aq_re, parameters['aq']):
-                                    derived += 'Typed "{}" before clicking on the {} suggestion | ' \
-                                               .format(parameters['oq'], ordinals[int(parameters['aq'])])
+                                    # aq=9 has no ordinal in the list; don't let it raise.
+                                    if int(parameters['aq']) < len(ordinals):
+                                        derived += 'Typed "{}" before clicking on the {} suggestion | ' \
+                                                   .format(parameters['oq'], ordinals[int(parameters['aq'])])
+                                    else:
+                                        derived += 'Typed "{}" before clicking on a suggestion | ' \
+                                                   .format(parameters['oq'])
                             else:
                                 derived += 'Typed "{}" before clicking on a suggestion | '.format(parameters['oq'])
 

@@ -12,6 +12,7 @@
     "chrome:login_item:entry": 2,
     "chrome:ntp:top_site": 7,
     "chrome:omnibox:prediction": 87,
+    "chrome:omnibox:shortcut": 28,
     "chrome:preferences:entry": 43,
     "chrome:service_worker:cache_entry": 8,
     "chrome:service_worker:registration": 49,
@@ -35,7 +36,7 @@
     "firefox:site_setting:entry": 1
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T20:03:21Z",
+    "generated_utc": "2026-12-06T22:24:13Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -127,6 +128,12 @@
         },
         "Secure Preferences": {
           "count": 18,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Shortcuts": {
+          "count": 0,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -363,6 +370,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Shortcuts": {
+          "count": 28,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Sync Data": {
           "count": 1,
           "status": null,
@@ -487,5 +500,5 @@
     }
   },
   "root": "magnet.ctf_2018",
-  "total_records": 14431
+  "total_records": 14459
 }

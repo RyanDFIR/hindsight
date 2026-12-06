@@ -1295,6 +1295,146 @@ class Chrome(WebBrowser):
         self.parsed_artifacts.extend(results)
         return len(results)
 
+    # AutocompleteMatchType values, named as AutocompleteMatchType::ToString() names them.
+    # Source: components/omnibox/browser/autocomplete_match_type.{h,cc} at Chrome 145.0.7620.0.
+    SHORTCUT_MATCH_TYPES = (
+        'url-what-you-typed', 'history-url', 'history-title', 'history-body', 'history-keyword',
+        'navsuggest', 'search-what-you-typed', 'search-history', 'search-suggest',
+        'search-suggest-entity', 'search-suggest-infinite', 'search-suggest-personalized',
+        'search-suggest-profile', 'search-other-engine', 'extension-app', 'contact', 'bookmark-title',
+        'navsuggest-personalized', 'search-calculator-answer', 'url-from-clipboard', 'voice-suggest',
+        'physical-web', 'physical-web-overflow', 'tab-search', 'document', 'pedal',
+        'text-from-clipboard', 'image-from-clipboard', 'query-tiles', 'navsuggest-tiles', 'open-tab',
+        'history-cluster', 'null-result-message', 'starter-pack', 'most-visited-site-tile',
+        'organic-repeatable-query-tile', 'history-embeddings', 'featured-enterprise-search',
+        'history-embeddings-answer', 'tab-group')
+
+    # Before Shortcuts schema v1 (which added the meta table), types 9 to 12 meant these.
+    # The v1 migration renumbered them to 13 to 16 (shortcuts_database.cc, DoMigration case 1),
+    # so a database with no meta table still uses the old numbers.
+    SHORTCUT_PRE_V1_MATCH_TYPES = {
+        9: 'search-other-engine', 10: 'extension-app', 11: 'contact', 12: 'bookmark-title'}
+
+    # AutocompleteMatch::DocumentType (components/omnibox/browser/autocomplete_match.h).
+    SHORTCUT_DOCUMENT_TYPES = (
+        None, 'Drive doc', 'Drive form', 'Drive sheet', 'Drive slides', 'Drive image', 'Drive PDF',
+        'Drive video', 'Drive folder', 'Drive file')
+
+    @staticmethod
+    def shortcut_match_type(value, pre_v1=False):
+        # Anything but an integer (a REAL or TEXT a damaged database left in the INTEGER
+        # column) is shown as it is, so the rest of the row is still kept.
+        if value is None:
+            return None
+        if not isinstance(value, int) or isinstance(value, bool):
+            return f'unknown match type {value!r}'
+        if pre_v1 and value in Chrome.SHORTCUT_PRE_V1_MATCH_TYPES:
+            return Chrome.SHORTCUT_PRE_V1_MATCH_TYPES[value]
+        if 0 <= value < len(Chrome.SHORTCUT_MATCH_TYPES):
+            return Chrome.SHORTCUT_MATCH_TYPES[value]
+        return f'unknown match type {value}'
+
+    @staticmethod
+    def shortcut_document_type(value):
+        if value is None or value == 0:
+            return None
+        if not isinstance(value, int) or isinstance(value, bool):
+            return f'unknown document type {value!r}'
+        if 0 < value < len(Chrome.SHORTCUT_DOCUMENT_TYPES):
+            return Chrome.SHORTCUT_DOCUMENT_TYPES[value]
+        return f'unknown document type {value}'
+
+    def get_shortcuts(self, path, database, version):
+        """Parse omni_box_shortcuts: text typed in the omnibox and the suggestion the user chose.
+
+        Chrome writes a row when a suggestion is opened from the omnibox, keyed on the typed
+        text and the chosen URL, and updates last_access_time and number_of_hits each time
+        the same choice is made again. text keeps the case the user typed; fill_into_edit is
+        what the suggestion put in the omnibox; contents and description are what the
+        dropdown showed. last_access_time is a WebKit timestamp in microseconds, although
+        shortcuts_database.h still says seconds.
+
+        Chrome rewrites the type before storing a shortcut (GetTypeForShortcut in
+        shortcuts_backend.cc): every default-engine search type becomes SEARCH_HISTORY
+        ('search-history') and a typed or suggested URL becomes HISTORY_URL ('history-url').
+        Neither means the suggestion came from History; match_type keeps Chrome's name.
+
+        Only the omnibox writes rows, and only after the navigation succeeds: a 404 or an
+        unresolvable host leaves none. The New Tab Page search box, bookmarks, links and
+        Incognito write none either. Pasting a URL and pressing Enter does write one.
+
+        Deleting history removes shortcuts by URL. A search shortcut stores a rebuilt
+        search URL (...search?q=<text>&oq=&sourceid=chrome&ie=UTF-8) that never matches a
+        URL in History, so search shortcuts survive history deletion, including "Clear
+        browsing data". A typed bare domain keeps its pre-redirect URL. These behaviours,
+        and last_access_time falling within 0.3 s of the Enter key press, were observed on
+        Chrome 158 on macOS, December 2026.
+
+        Source: components/omnibox/browser/shortcuts_database.{h,cc}, shortcuts_backend.cc;
+        chrome/browser/ui/omnibox/chrome_omnibox_client.cc (OnSuccessfulNavigation).
+        """
+        results = []
+        unparsed = ParseFailures('Shortcuts')
+
+        log.info(f'Shortcuts items from {database}:')
+
+        # SELECT * because the columns depend on the database's own schema version, not the
+        # Chrome version: fill_into_edit, transition, type and keyword were added in v0 and
+        # document_type in v2. A column the database lacks is just absent from the row.
+        query = {1: 'SELECT * FROM omni_box_shortcuts'}
+
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
+        with self._execute_compatible_query(
+                path, database, query, version, 'Shortcuts items') as cursor:
+            if cursor is None:
+                return None
+
+            pre_v1 = cursor.connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone() is None
+
+            # Rows read before a later read error (a corrupt page, say) still go out, so the
+            # driver can report the artifact as partial instead of failed.
+            try:
+                for position, row in enumerate(cursor):
+                    # A damaged or edited row (a REAL or text type, say) costs only that row.
+                    try:
+                        text = row.get('text')
+                        fill_into_edit = row.get('fill_into_edit')
+                        match_type = self.shortcut_match_type(row.get('type'), pre_v1)
+                        document_type = self.shortcut_document_type(row.get('document_type'))
+                        transition = utils.decode_page_transition(row.get('transition'))
+                        # An unreadable time stays empty rather than becoming the 1970 epoch.
+                        raw_time = row.get('last_access_time')
+                        # to_datetime turns a value too large to convert into datetime.max
+                        # (year 9999) rather than failing, which would read as a real time.
+                        try:
+                            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
+                        except (TypeError, ValueError, OverflowError):
+                            too_large = False
+                        last_access = None if too_large else utils.to_datetime(
+                            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
+                        if last_access is None and raw_time not in (None, 0, 0xffffffffffffffff):
+                            log.warning(f' - Shortcut row {position} (id {row.get("id")}): '
+                                        f'could not read last_access_time {raw_time!r}')
+                        item = Chrome.OmniboxShortcutItem(
+                            self.profile_path, last_access,
+                            text, fill_into_edit, row.get('url'), contents=row.get('contents'),
+                            description=row.get('description'), keyword=row.get('keyword'),
+                            transition=transition, match_type=match_type,
+                            document_type=document_type, number_of_hits=row.get('number_of_hits'))
+                    except Exception as e:
+                        # The position keeps two rows with a NULL id from collapsing into one
+                        # failure.
+                        unparsed.record(f'shortcut row {position} (id {row.get("id")})',
+                                        f'exception while processing ({e})')
+                        continue
+                    item.source_item = source_item
+                    results.append(item)
+            finally:
+                self.parsed_artifacts.extend(results)
+
+        return unparsed.result(len(results))
+
     def get_dips(self, path, database, version):
         # Set up empty return array
         results = []
@@ -6136,6 +6276,13 @@ class Chrome(WebBrowser):
                     self.profile_path, 'Media History', self.version, 'media (playback end)',
                     display_value='Media History records',
                     artifact='media-history')
+
+            if 'Shortcuts' in input_listing:
+                driver.run(
+                    'Shortcuts', 'Shortcuts', self.get_shortcuts,
+                    self.profile_path, 'Shortcuts', self.version,
+                    display_value='Omnibox shortcut records',
+                    artifact='shortcuts')
 
             if 'Web Data' in input_listing:
                 driver.run(
