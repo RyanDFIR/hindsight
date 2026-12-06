@@ -739,7 +739,9 @@ class HindsightEncoder(json.JSONEncoder):
         if isinstance(obj, Chrome.SiteSetting):
             item = HindsightEncoder.base_encoder(obj)
 
-            if item.get('key') == 'Status: Deleted':
+            # A setting with no recorded time carries base_encoder's epoch placeholder,
+            # which is not an update in 1970.
+            if item.get('key') == 'Status: Deleted' or obj.timestamp is None:
                 item['timestamp_desc'] = 'Not a time'
             else:
                 item['timestamp_desc'] = 'Update Time'

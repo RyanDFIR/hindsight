@@ -2,12 +2,14 @@
 parser reads what the database has rather than losing the whole artifact."""
 
 import datetime
+import json
 import os
 import shutil
 import sqlite3
 import tempfile
 import unittest
 
+from pyhindsight.analysis import HindsightEncoder
 from pyhindsight.browsers.firefox import Firefox
 
 
@@ -80,11 +82,19 @@ class TestPermissionsFromMozHosts(OlderSchemaTest):
         ff = _make_firefox(self.profile)
 
         self.assertEqual(1, ff.get_permissions(self.profile, 'permissions.sqlite'))
-        self.assertEqual('Deny', ff.parsed_artifacts[0].value)
+        perm = ff.parsed_artifacts[0]
+        self.assertEqual('Deny', perm.value)
+        # No time was recorded, so there is none to report: not the epoch.
+        self.assertIsNone(perm.timestamp)
+        # JSONL puts a datetime on every record, so the placeholder says it is not one.
+        record = json.loads(json.dumps(perm, cls=HindsightEncoder))
+        self.assertEqual('Not a time', record['timestamp_desc'])
 
 
 class TestCacheApiWithoutBodySize(OlderSchemaTest):
-    def test_entries_are_read_without_response_body_disk_size(self):
+    BODY_ID = '{11111111-2222-3333-4444-5555555555a0}'
+
+    def make_cache(self, entries, headers=()):
         cache_dir = os.path.join(self.profile, 'storage', 'default',
                                  'https+++example.com', 'cache')
         self.make_db(cache_dir, 'caches.sqlite',
@@ -95,10 +105,15 @@ class TestCacheApiWithoutBodySize(OlderSchemaTest):
                      'response_status_text TEXT, response_body_id TEXT);'
                      'CREATE TABLE response_headers(entry_id INT, name TEXT, value TEXT);',
                      [("INSERT INTO storage VALUES (1, ?)", ('static'.encode('utf-16-le'),)),
-                      (("INSERT INTO entries VALUES (1, 1, 'GET', 'https://example.com/a', "
-                        "'', '', 200, 'OK', NULL)"), ()),
-                      ("INSERT INTO response_headers VALUES (1, 'content-type', 'text/css')",
-                       ())])
+                      *(("INSERT INTO entries VALUES (?, 1, 'GET', ?, '', '', 200, 'OK', ?)",
+                         entry) for entry in entries),
+                      *(("INSERT INTO response_headers VALUES (?, ?, ?)", header)
+                        for header in headers)])
+        return cache_dir
+
+    def test_entries_are_read_without_response_body_disk_size(self):
+        self.make_cache([(1, 'https://example.com/a', None)],
+                        [(1, 'content-type', 'text/css')])
         ff = _make_firefox(self.profile)
 
         result = ff.get_cache_storage(self.profile)
@@ -106,6 +121,25 @@ class TestCacheApiWithoutBodySize(OlderSchemaTest):
         item = ff.parsed_artifacts[0]
         self.assertEqual('https://example.com/a', item.url)
         self.assertEqual('text/css', item.data_summary)
+
+    def test_a_body_of_unknown_size_is_not_reported_as_no_body(self):
+        cache_dir = self.make_cache([(1, 'https://example.com/with-body', self.BODY_ID),
+                                     (2, 'https://example.com/without-body', None)])
+        # 0xa0, the last byte of the body id, names the morgue directory.
+        body_dir = os.path.join(cache_dir, 'morgue', '160')
+        os.makedirs(body_dir)
+        with open(os.path.join(body_dir, f'{self.BODY_ID}.final'), 'wb') as f:
+            f.write(b'body')
+        ff = _make_firefox(self.profile)
+
+        result = ff.get_cache_storage(self.profile)
+        self.assertEqual((2, 0), (result.count, result.unparsed_sources))
+        with_body, without_body = ff.parsed_artifacts
+        # The entry names a body and the body file is there; only its size is unknown.
+        self.assertIn(f'{self.BODY_ID}.final', with_body.locations)
+        self.assertEqual('', with_body.data_summary)
+        # No body id is the source saying there is no body.
+        self.assertEqual('<no body>', without_body.data_summary)
 
 
 if __name__ == '__main__':
