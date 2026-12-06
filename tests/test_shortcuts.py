@@ -182,6 +182,31 @@ class TestShortcuts(unittest.TestCase):
         self.assertTrue(mail['message'].endswith('(times chosen: Infinity)'))
         self.assertEqual(octopus['number_of_hits'], '-Infinity')
 
+    def test_jsonl_non_finite_value_in_any_field_is_text(self):
+        # With a modified schema (no type on contents) a REAL can reach a text field too.
+        self._make(SCHEMA_V2.replace('contents VARCHAR', 'contents'), [MAIL[:5] + (-1e999,) + MAIL[6:]])
+        _, rows = self._parse()
+        mail = json.loads(json.dumps(rows['mail'], cls=HindsightEncoder), parse_constant=self.fail)
+        self.assertEqual(mail['contents'], '-Infinity')
+        self.assertEqual(mail['number_of_hits'], 3)
+
+    def test_too_large_time_stays_empty(self):
+        # to_datetime would give year 9999 for this rather than failing.
+        row = MAIL[:12] + (300000000000000000,) + MAIL[13:]
+        self._make(SCHEMA_V2, [row])
+        _, rows = self._parse()
+        self.assertIsNone(rows['mail'].timestamp)
+
+    def test_xlsx_text_transition_is_not_a_formula(self):
+        self._make(SCHEMA_V2, [MAIL[:9] + ('{=1+1}',) + MAIL[10:]])
+        self._parse()
+        buffer = io.BytesIO()
+        self._session_from_parsed().generate_excel(buffer)
+        buffer.seek(0)
+        timeline = openpyxl.load_workbook(buffer)['Timeline']
+        written = [r for r in timeline.iter_rows(min_row=3, values_only=True) if r[0] == 'omnibox (shortcut)']
+        self.assertEqual(written[0][16], '{=1+1}')
+
     def test_rows_read_before_a_read_error_are_kept(self):
         self._make(SCHEMA_V2, [MAIL, OCTOPUS])
         real_query = self.chrome._execute_compatible_query

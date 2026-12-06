@@ -798,12 +798,13 @@ class HindsightEncoder(json.JSONEncoder):
             text, chosen = item.get('text'), item.get('fill_into_edit')
             if chosen is None:
                 chosen = item.get('url')
+            # A REAL a damaged or edited database left in any column can be infinite or
+            # NaN, which strict JSON has no number for; it is written as text, as utils does.
+            for key, value in item.items():
+                if isinstance(value, float) and not math.isfinite(value):
+                    item[key] = 'NaN' if math.isnan(value) else (
+                        'Infinity' if value > 0 else '-Infinity')
             hits = item.get('number_of_hits')
-            # A REAL a damaged database left in the column can be infinite or NaN, which
-            # strict JSON has no number for; it is written as text, as utils does.
-            if isinstance(hits, float) and not math.isfinite(hits):
-                hits = 'NaN' if math.isnan(hits) else ('Infinity' if hits > 0 else '-Infinity')
-                item['number_of_hits'] = hits
             item['message'] = f'Omnibox text "{text}"' if text is not None else 'Omnibox shortcut'
             if chosen is not None:
                 item['message'] += f' -> "{chosen}"'
@@ -2275,7 +2276,9 @@ class AnalysisSession(object):
                     w.write(row_number, 5, item.interpretation, red_value_format)  # Interpretation
                     w.write(row_number, 6, item.profile, red_type_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', red_type_format)  # Source Item
-                    w.write(row_number, 16, item.transition, red_value_format)  # Transition
+                    # write_string, not write: a text transition from an edited database
+                    # such as "{=...}" would otherwise become an array formula.
+                    w.write_string(row_number, 16, item.transition, red_value_format)  # Transition
 
                 elif item.row_type.startswith("session"):
                     w.write_string(row_number, 0, item.row_type, blue_type_format)  # record_type

@@ -1405,7 +1405,13 @@ class Chrome(WebBrowser):
                         transition = utils.decode_page_transition(row.get('transition'))
                         # An unreadable time stays empty rather than becoming the 1970 epoch.
                         raw_time = row.get('last_access_time')
-                        last_access = utils.to_datetime(
+                        # to_datetime turns a value too large to convert into datetime.max
+                        # (year 9999) rather than failing, which would read as a real time.
+                        try:
+                            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
+                        except (TypeError, ValueError, OverflowError):
+                            too_large = False
+                        last_access = None if too_large else utils.to_datetime(
                             raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
                         if last_access is None and raw_time not in (None, 0, 0xffffffffffffffff):
                             log.warning(f' - Shortcut row {position} (id {row.get("id")}): '
