@@ -13,7 +13,20 @@ It has a simple web UI - to start it, run "hindsight_gui.py" (or on Windows, the
 
 The only field you are required to complete is "Profile Path". This is the location of the browser profile you want to analyze (the default profile paths for different OSes are listed at the bottom of this page). Click "Run" and you'll be taken to the results page in where you can save the results to a spreadsheet (or other formats). 
 
-## Manual Installation
+## Download the prebuilt programs
+
+Prebuilt programs for each release are on the [GitHub releases page](https://github.com/RyanDFIR/hindsight/releases/latest), under "Assets". Pick the file for your system:
+
+| System | Command line | Web interface |
+| --- | --- | --- |
+| Windows | `hindsight.exe` | `hindsight_gui.exe` |
+| Linux (x86_64) | `hindsight-linux-x86_64` | `hindsight_gui-linux-x86_64` |
+| macOS (Apple silicon) | `hindsight-macos-arm64` | `hindsight_gui-macos-arm64` |
+| macOS (Intel) | `hindsight-macos-x86_64` | `hindsight_gui-macos-x86_64` |
+
+These do not include the "View SQLite DB in Browser" feature. See the pip route below for how to get it.
+
+## Install with pip (Manual Installation)
 
 Hindsight needs Python 3.11 or newer. To install it (both the command line tool and the web interface), do:
 ```sh
