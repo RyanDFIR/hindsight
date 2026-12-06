@@ -44,7 +44,8 @@ def spinner_name(console):
 
 
 # What --progress accepts. "auto" resolves to "live" or "plain"; see resolve_progress_mode.
-PROGRESS_MODES = ('auto', 'plain', 'none')
+# "live" forces the table where auto would not pick it, such as a pipe that is shown live.
+PROGRESS_MODES = ('auto', 'live', 'plain', 'none')
 
 
 def resolve_progress_mode(mode, stream=None):
@@ -71,8 +72,25 @@ def write_plain_line(text):
     utils.make_stdout_resilient() to rescue it: anything else, such as a non-ASCII
     profile path, is written as a backslash escape. Flushed at once, so a reader of the
     pipe sees each artifact as it finishes.
+
+    A write that fails, such as to a pipe whose reader has gone (`| head`) or a redirect
+    onto a full disk, loses only the progress line: it is written between parsers, and
+    letting it raise would stop every artifact after it from being parsed. After the
+    first failure no more lines are tried.
     """
-    print(text.encode('ascii', 'backslashreplace').decode('ascii'), flush=True)
+    global _plain_output_failed
+    if _plain_output_failed:
+        return
+    try:
+        print(text.encode('ascii', 'backslashreplace').decode('ascii'), flush=True)
+    except (OSError, ValueError):  # ValueError: a closed stream
+        _plain_output_failed = True
+        log.warning('Could not write progress to stdout; parsing goes on without it',
+                    exc_info=True)
+
+
+# Set by write_plain_line() once stdout has refused a write.
+_plain_output_failed = False
 
 
 # Every collection a parser can deliver results into. The driver snapshots their sizes

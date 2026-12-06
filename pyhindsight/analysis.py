@@ -1773,18 +1773,23 @@ class AnalysisSession(object):
                             log.error(f" - Error: {e}")
                             display.finished(plugin, "unknown", "import failed", failed=True)
                             continue
+                        except Exception as e:
+                            log.error(f" - Exception in {plugin} plugin: {e}")
+                            display.finished(plugin, "unknown", "import failed", failed=True)
+                            continue
+                        friendly_name, version = pyhindsight.plugins.plugin_identity(module, plugin)
                         try:
-                            log.info(f" - Running '{module.friendlyName}' plugin")
-                            display.started(module.friendlyName, module.version)
+                            log.info(f" - Running '{friendly_name}' plugin")
+                            display.started(friendly_name, version)
                             parsed_items = module.plugin(self)
-                            display.finished(module.friendlyName, module.version, parsed_items)
-                            self.plugin_results[plugin] = [module.friendlyName, module.version, parsed_items]
+                            display.finished(friendly_name, version, parsed_items)
+                            self.plugin_results[plugin] = [friendly_name, version, parsed_items]
                             log.info(f" - Completed; {parsed_items}")
                             completed_plugins.append(plugin)
                             break
                         except Exception as e:
-                            display.finished(module.friendlyName, module.version, "failed", failed=True)
-                            self.plugin_results[plugin] = [module.friendlyName, module.version, 'failed']
+                            display.finished(friendly_name, version, "failed", failed=True)
+                            self.plugin_results[plugin] = [friendly_name, version, 'failed']
                             log.info(f" - Failed; {e}")
 
                 # Then the custom plugins. pyhindsight.plugins.custom_plugin_dirs() says
@@ -1807,18 +1812,20 @@ class AnalysisSession(object):
                         continue
                     except Exception as e:
                         log.error(f" - Exception in {plugin} plugin: {e}")
+                        display.finished(plugin, "unknown", "import failed", failed=True)
                         continue
+                    friendly_name, version = pyhindsight.plugins.plugin_identity(module, plugin)
                     try:
-                        log.info(f" - Running '{module.friendlyName}' plugin")
-                        display.started(module.friendlyName, module.version)
+                        log.info(f" - Running '{friendly_name}' plugin")
+                        display.started(friendly_name, version)
                         parsed_items = module.plugin(self)
-                        display.finished(module.friendlyName, module.version, parsed_items)
-                        self.plugin_results[plugin] = [module.friendlyName, module.version, parsed_items]
+                        display.finished(friendly_name, version, parsed_items)
+                        self.plugin_results[plugin] = [friendly_name, version, parsed_items]
                         log.info(f" - Completed; {parsed_items}")
                         completed_plugins.append(plugin)
                     except Exception as e:
-                        display.finished(module.friendlyName, module.version, "failed", failed=True)
-                        self.plugin_results[plugin] = [module.friendlyName, module.version, 'failed']
+                        display.finished(friendly_name, version, "failed", failed=True)
+                        self.plugin_results[plugin] = [friendly_name, version, 'failed']
                         log.info(f" - Failed; {e}")
 
     def generate_excel(self, output_object):

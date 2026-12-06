@@ -127,8 +127,9 @@ The Chrome Profile folder default locations are:
     parser.add_argument('--progress', choices=PROGRESS_MODES, default='auto',
                         help='How to show progress while parsing and running plugins. "plain" writes one '
                              'line per artifact and plugin as it finishes, in ASCII, for logs, pipes and '
-                             'CI; "none" shows no progress; "auto" (the default) shows the live table on '
-                             'a terminal and plain lines when stdout is redirected.')
+                             'CI; "none" shows no progress; "live" always shows the live table; "auto" (the '
+                             'default) shows the live table on a terminal and plain lines when '
+                             'stdout is redirected.')
 
     # --list-artifacts is informational and shouldn't require -i, so handle it before
     # argparse enforces the required arguments.
@@ -332,17 +333,19 @@ def main():
                 continue
             except Exception as e:
                 log.error(f' - Exception in {plugin} plugin: {e}')
+                display.finished(plugin, "unknown", "import failed", failed=True)
                 continue
 
+            friendly_name, version = pyhindsight.plugins.plugin_identity(module, plugin)
             try:
-                log.info(f" - Running '{module.friendlyName}' plugin")
-                display.started(module.friendlyName, module.version)
+                log.info(f" - Running '{friendly_name}' plugin")
+                display.started(friendly_name, version)
                 parsed_items = module.plugin(analysis_session)
-                display.finished(module.friendlyName, module.version, parsed_items)
+                display.finished(friendly_name, version, parsed_items)
                 log.info(f' - Completed; {parsed_items}')
                 completed_plugins.append(plugin)
             except Exception as e:
-                display.finished(module.friendlyName, module.version, "failed", failed=True)
+                display.finished(friendly_name, version, "failed", failed=True)
                 log.info(f' - Failed; {e}')
 
         # Then run any custom user-provided plugins. pyhindsight.plugins.custom_plugin_dirs()
@@ -360,17 +363,19 @@ def main():
                 continue
             except Exception as e:
                 log.error(f' - Exception in {plugin} plugin: {e}')
+                display.finished(plugin, "unknown", "import failed", failed=True)
                 continue
 
+            friendly_name, version = pyhindsight.plugins.plugin_identity(module, plugin)
             try:
-                log.info(f" - Running '{module.friendlyName}' plugin")
-                display.started(module.friendlyName, module.version)
+                log.info(f" - Running '{friendly_name}' plugin")
+                display.started(friendly_name, version)
                 parsed_items = module.plugin(analysis_session)
-                display.finished(module.friendlyName, module.version, parsed_items)
+                display.finished(friendly_name, version, parsed_items)
                 log.info(f' - Completed; {parsed_items}')
                 completed_plugins.append(plugin)
             except Exception as e:
-                display.finished(module.friendlyName, module.version, "failed", failed=True)
+                display.finished(friendly_name, version, "failed", failed=True)
                 log.info(f' - Failed; {e}')
 
     # Check if output directory exists; attempt to create if it doesn't

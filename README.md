@@ -47,7 +47,7 @@ Command Line Options:
 | --only or --artifacts | Only parse these artifacts (comma-separated; repeatable) |
 | --skip or --exclude | Parse everything except these artifacts (comma-separated; repeatable) |
 | --list-artifacts | Print the artifact names accepted by `--only` and `--skip`, then exit |
-| --progress | How to show progress: `auto` (the default) shows the live table on a terminal and plain lines when stdout is redirected, piped or in CI; `plain` writes one ASCII line per artifact and plugin as it finishes; `none` shows no progress |
+| --progress | How to show progress: `auto` (the default) shows the live table on a terminal and plain lines when stdout is redirected, piped or in CI; `plain` writes one ASCII line per artifact and plugin as it finishes; `live` always shows the live table; `none` shows no progress |
 
 When the input contains profiles from several browsers, omit `--browser_type` to
 let Hindsight detect each profile separately. Use the override only when you intend

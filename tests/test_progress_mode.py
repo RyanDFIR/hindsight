@@ -10,13 +10,19 @@ import logging
 import os
 import subprocess
 import sys
+import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import rich.console
 
+import pyhindsight.browsers.webbrowser as webbrowser
+import pyhindsight.plugins
+from pyhindsight.analysis import AnalysisSession
 from pyhindsight.artifact_filter import ArtifactFilter
 from pyhindsight.browsers.webbrowser import (
+    PROGRESS_MODES,
     ParseResult,
     PlainProcessingDisplay,
     PluginDisplay,
@@ -54,6 +60,11 @@ class TestResolvingAuto(unittest.TestCase):
         closed.close()
         self.assertEqual('plain', resolve_progress_mode('auto', closed))
 
+    def test_live_can_be_asked_for(self):
+        # For a pipe that is shown live, where auto would pick plain lines.
+        self.assertIn('live', PROGRESS_MODES)
+        self.assertEqual('live', resolve_progress_mode('live', _Stream(tty=False)))
+
     def test_an_explicit_mode_is_kept(self):
         for mode in ('plain', 'none', 'live'):
             with self.subTest(mode=mode):
@@ -68,6 +79,43 @@ class TestPlainLinesAreAscii(unittest.TestCase):
             write_plain_line('Profile: C:\\Users\\Zoë\\Default ☕')
         self.assertEqual('Profile: C:\\Users\\Zo\\xeb\\Default \\u2615\n', out.getvalue())
         out.getvalue().encode('ascii')  # raises if not ASCII
+
+
+class _BrokenStdout(io.StringIO):
+    """stdout after the reader of the pipe has gone, as with `| head`."""
+
+    def __init__(self):
+        super().__init__()
+        self.writes = 0
+
+    def write(self, text):
+        self.writes += 1
+        raise BrokenPipeError(32, 'Broken pipe')
+
+
+class TestAPlainLineThatCannotBeWritten(unittest.TestCase):
+    """Losing the progress line must not lose the parsing after it."""
+
+    def setUp(self):
+        self.addCleanup(setattr, webbrowser, '_plain_output_failed', False)
+
+    def test_the_error_is_logged_and_later_lines_are_not_tried(self):
+        out = _BrokenStdout()
+        with contextlib.redirect_stdout(out), \
+                self.assertLogs('pyhindsight', logging.WARNING) as logs:
+            write_plain_line('[User Activity] URL records: 61')
+            write_plain_line('[User Activity] Download records: 3')
+        self.assertEqual(1, out.writes)
+        self.assertIn('Could not write progress', logs.output[0])
+
+    def test_every_artifact_is_still_parsed(self):
+        browser = _browser('plain')
+        driver = browser.processing_display(['User Activity', 'Website Storage'])
+        with contextlib.redirect_stdout(_BrokenStdout()), \
+                self.assertLogs('pyhindsight', logging.WARNING):
+            _run_artifacts(driver)
+        self.assertEqual(TestEveryDisplayRecordsTheSameResults().results('none')[0],
+                         browser.artifact_results)
 
 
 def _browser(mode='live'):
@@ -197,13 +245,75 @@ class TestPluginDisplay(unittest.TestCase):
                          [row[2] for row in display.rows])
 
 
+# Plugins that fail in the ways the plugin loops must report rather than drop or die on.
+BROKEN_PLUGINS = {
+    # Raises on import, but not ImportError.
+    'raises_on_load': "raise RuntimeError('broken on load')\n",
+    # Sets no friendlyName or version, and fails when run.
+    'unnamed_fails': "def plugin(analysis_session=None):\n    raise ValueError('broken run')\n",
+    # Sets no friendlyName or version, and works.
+    'unnamed_works': "def plugin(analysis_session=None):\n    return '2 items parsed'\n",
+}
+
+
+def _write_plugins(directory):
+    os.makedirs(directory, exist_ok=True)
+    for name, source in BROKEN_PLUGINS.items():
+        with open(os.path.join(directory, name + '.py'), 'w', encoding='utf-8') as f:
+            f.write(source)
+
+
+class TestPluginsThatBreak(unittest.TestCase):
+    """The web interface's plugin loop (AnalysisSession.run_plugins)."""
+
+    def setUp(self):
+        self.plugin_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.plugin_dir, ignore_errors=True)
+        _write_plugins(self.plugin_dir)
+        patcher = mock.patch.object(pyhindsight.plugins, 'custom_plugin_dirs',
+                                    return_value=[self.plugin_dir])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in BROKEN_PLUGINS:
+            self.addCleanup(sys.modules.pop, pyhindsight.plugins.CUSTOM_MODULE_PREFIX + name, None)
+
+    def run_plugins(self, selected):
+        session = AnalysisSession()
+        session.selected_plugins = selected
+        session.progress_mode = 'plain'
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            session.run_plugins()
+        # Only the progress lines: the "Running Plugins" heading is printed too.
+        return [line for line in out.getvalue().splitlines()
+                if line.startswith('Plugin: ')], session
+
+    def test_a_custom_plugin_that_raises_on_load_is_shown_as_failed(self):
+        lines, _ = self.run_plugins(['raises_on_load'])
+        self.assertEqual(['Plugin: raises_on_load (vunknown): import failed'], lines)
+
+    def test_a_plugin_without_a_name_or_version_is_reported_not_fatal(self):
+        lines, session = self.run_plugins(['unnamed_fails', 'unnamed_works'])
+        self.assertEqual(['Plugin: unnamed_fails (vunknown): failed',
+                          'Plugin: unnamed_works (vunknown): 2 items parsed'], lines)
+        self.assertEqual(['unnamed_fails', 'unknown', 'failed'],
+                         session.plugin_results['unnamed_fails'])
+
+    def test_a_built_in_plugin_that_raises_on_load_is_shown_as_failed(self):
+        name = pyhindsight.plugins.__all__[0]
+        with mock.patch('pyhindsight.analysis.importlib.import_module',
+                        side_effect=RuntimeError('broken on load')):
+            lines, _ = self.run_plugins([name])
+        self.assertEqual([f'Plugin: {name} (vunknown): import failed'], lines)
+
+
 class TestTheCommandLine(unittest.TestCase):
     """The real CLI, out of process, with stdout a pipe: not a terminal."""
 
-    def run_cli(self, *extra):
+    def run_cli(self, *extra, script=None):
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run(
-                [sys.executable, os.path.join(REPO, 'hindsight.py'),
+                [sys.executable, script or os.path.join(REPO, 'hindsight.py'),
                  '-i', os.path.join(REPO, 'tests', 'fixtures', 'profiles', '60'),
                  '-o', os.path.join(tmp, 'out'), '-f', 'jsonl',
                  '-l', os.path.join(tmp, 'hindsight.log'),
@@ -229,6 +339,26 @@ class TestTheCommandLine(unittest.TestCase):
 
     def test_none_writes_no_progress_lines(self):
         self.assertEqual([], self.progress_lines(self.run_cli('--progress', 'none')))
+
+    def test_plugins_that_break_are_reported_and_the_run_finishes(self):
+        # A copy of hindsight.py, so its "plugins" folder beside it can hold the broken
+        # plugins without writing into the repository.
+        with tempfile.TemporaryDirectory() as program_dir:
+            script = os.path.join(program_dir, 'hindsight.py')
+            shutil.copy(os.path.join(REPO, 'hindsight.py'), script)
+            _write_plugins(os.path.join(program_dir, 'plugins'))
+            env_path = os.environ.get('PYTHONPATH')
+            os.environ['PYTHONPATH'] = REPO + (os.pathsep + env_path if env_path else '')
+            try:
+                lines = self.progress_lines(self.run_cli('--progress', 'plain', script=script))
+            finally:
+                if env_path is None:
+                    del os.environ['PYTHONPATH']
+                else:
+                    os.environ['PYTHONPATH'] = env_path
+        self.assertIn('Plugin: raises_on_load (vunknown): import failed', lines)
+        self.assertIn('Plugin: unnamed_fails (vunknown): failed', lines)
+        self.assertIn('Plugin: unnamed_works (vunknown): 2 items parsed', lines)
 
 
 if __name__ == '__main__':
