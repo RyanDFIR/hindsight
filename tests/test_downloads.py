@@ -1,7 +1,11 @@
+import collections
 import datetime
 import os
+import shutil
+import sqlite3
+import tempfile
 import unittest
-from pyhindsight.browsers.chrome import Chrome
+from pyhindsight.browsers.chrome import Chrome, log_unknown_download_codes
 
 
 class TestGetDownloads(unittest.TestCase):
@@ -66,6 +70,77 @@ class TestDownloadCodes(unittest.TestCase):
         item = Chrome.DownloadItem('Default', 1, 'https://files.example.com/report.xlsx', 10, 100, 997)
         item.decode_download_state()
         self.assertEqual(item.state_friendly, '[Error - Unknown State: 997]')
+
+
+class TestUnknownCodeLogging(unittest.TestCase):
+    """Unknown codes are logged once per distinct value with a count, not once per download."""
+
+    LOGGER = 'pyhindsight.browsers.chrome'
+
+    def item(self, danger_type=None, interrupt_reason=None, state=1):
+        return Chrome.DownloadItem(
+            'Default', 1, 'https://files.example.com/report.xlsx', 10, 100, state,
+            danger_type=danger_type, interrupt_reason=interrupt_reason)
+
+    def test_collector_counts_instead_of_logging(self):
+        unknown_codes = collections.Counter()
+        items = [self.item(999, 998, 997) for _ in range(3)] + [self.item(1, 0, 1)]
+        with self.assertNoLogs(self.LOGGER):
+            for item in items:
+                item.decode_interrupt_reason(unknown_codes)
+                item.decode_danger_type(unknown_codes)
+                item.decode_download_state(unknown_codes)
+        self.assertEqual(unknown_codes, {('interrupt code', 998): 3, ('danger code', 999): 3,
+                                         ('download state', 997): 3})
+        # The labels in the output are unchanged.
+        self.assertEqual(items[0].danger_type_friendly, '[Error - Unknown Danger Code: 999]')
+        self.assertEqual(items[0].interrupt_reason_friendly, '[Error - Unknown Interrupt Code: 998]')
+        self.assertEqual(items[0].state_friendly, '[Error - Unknown State: 997]')
+
+    def test_without_collector_logs_each_download(self):
+        # Callers that don't pass a collector keep the old per-download line.
+        item = self.item(danger_type=999)
+        with self.assertLogs(self.LOGGER, 'ERROR') as logs:
+            item.decode_danger_type()
+        self.assertEqual(logs.output, [f'ERROR:{self.LOGGER}: - Error decoding danger code 999 '
+                                       f'for download "https://files.example.com/report.xlsx"'])
+
+    def test_summary_one_line_per_code(self):
+        unknown_codes = collections.Counter({('danger code', 999): 3, ('danger code', 50): 1,
+                                             ('interrupt code', 998): 2})
+        with self.assertLogs(self.LOGGER, 'ERROR') as logs:
+            log_unknown_download_codes(unknown_codes)
+        self.assertEqual(logs.output, [
+            f'ERROR:{self.LOGGER}: - Error decoding danger code 999 for 3 downloads',
+            f'ERROR:{self.LOGGER}: - Error decoding danger code 50 for 1 download',
+            f'ERROR:{self.LOGGER}: - Error decoding interrupt code 998 for 2 downloads'])
+
+    def test_summary_empty(self):
+        with self.assertNoLogs(self.LOGGER):
+            log_unknown_download_codes(collections.Counter())
+
+    def test_get_downloads_logs_once(self):
+        # Both downloads in the v60 fixture get the same unknown danger type and interrupt
+        # reason; each code is logged once with the count.
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory)
+        shutil.copy(os.path.join('tests', 'fixtures', 'profiles', '60', 'History'), directory)
+        conn = sqlite3.connect(os.path.join(directory, 'History'))
+        conn.execute('UPDATE downloads SET danger_type = 999, interrupt_reason = 998')
+        conn.commit()
+        conn.close()
+
+        browser = Chrome(directory, version=[60], no_copy=True)
+        with self.assertLogs(self.LOGGER, 'ERROR') as logs:
+            browser.get_downloads(browser.profile_path, 'History', browser.version, 'download')
+        decode_lines = [line for line in logs.output if 'Error decoding' in line]
+        self.assertEqual(decode_lines, [
+            f'ERROR:{self.LOGGER}: - Error decoding interrupt code 998 for 2 downloads',
+            f'ERROR:{self.LOGGER}: - Error decoding danger code 999 for 2 downloads'])
+        self.assertEqual(len(browser.parsed_artifacts), 2)
+        for item in browser.parsed_artifacts:
+            self.assertEqual(item.danger_type_friendly, '[Error - Unknown Danger Code: 999]')
+            self.assertEqual(item.interrupt_reason_friendly, '[Error - Unknown Interrupt Code: 998]')
 
 
 if __name__ == '__main__':
