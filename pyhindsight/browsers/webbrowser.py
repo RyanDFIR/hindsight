@@ -10,6 +10,7 @@ import sys
 import tempfile
 import typing
 import urllib.parse
+import weakref
 import rich.align
 import rich.columns
 import rich.console
@@ -65,32 +66,48 @@ def resolve_progress_mode(mode, stream=None):
         return 'plain'
 
 
+# ASCII control characters, as the escapes write_plain_line() gives them, so a newline in
+# a profile path or a plugin's result cannot split one record across two lines.
+_CONTROL_ESCAPES = {code: f'\\x{code:02x}' for code in [*range(0x20), 0x7f]}
+
+# The streams a plain line has failed on, so later lines to the same stream are not
+# tried. Per stream and not for the whole process: a later run with a working stdout
+# gets its progress.
+_failed_streams = weakref.WeakSet()
+
+
+def plain_line_text(text):
+    """`text` as write_plain_line() writes it: printable ASCII, everything else escaped."""
+    return (text.encode('ascii', 'backslashreplace').decode('ascii')
+            .translate(_CONTROL_ESCAPES))
+
+
 def write_plain_line(text):
     """Write one line of plain progress to stdout.
 
-    ASCII by construction, so it is safe on any stream encoding without relying on
-    utils.make_stdout_resilient() to rescue it: anything else, such as a non-ASCII
-    profile path, is written as a backslash escape. Flushed at once, so a reader of the
-    pipe sees each artifact as it finishes.
+    Printable ASCII by construction, so it is safe on any stream encoding without relying
+    on utils.make_stdout_resilient() to rescue it, and one record is always one line:
+    anything else, such as a non-ASCII profile path or a newline in a plugin's result, is
+    written as a backslash escape. Flushed at once, so a reader of the pipe sees each
+    artifact as it finishes.
 
     A write that fails, such as to a pipe whose reader has gone (`| head`) or a redirect
     onto a full disk, loses only the progress line: it is written between parsers, and
     letting it raise would stop every artifact after it from being parsed. After the
-    first failure no more lines are tried.
+    first failure on a stream no more lines are tried on it.
     """
-    global _plain_output_failed
-    if _plain_output_failed:
+    stream = sys.stdout
+    if stream is None or stream in _failed_streams:
         return
     try:
-        print(text.encode('ascii', 'backslashreplace').decode('ascii'), flush=True)
+        print(plain_line_text(text), file=stream, flush=True)
     except (OSError, ValueError):  # ValueError: a closed stream
-        _plain_output_failed = True
+        try:
+            _failed_streams.add(stream)
+        except TypeError:  # a stream that cannot be weakly referenced
+            pass
         log.warning('Could not write progress to stdout; parsing goes on without it',
                     exc_info=True)
-
-
-# Set by write_plain_line() once stdout has refused a write.
-_plain_output_failed = False
 
 
 # Every collection a parser can deliver results into. The driver snapshots their sizes

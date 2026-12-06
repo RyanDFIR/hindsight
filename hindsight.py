@@ -23,8 +23,8 @@ from pyhindsight.analysis import AnalysisSession
 from pyhindsight.artifact_filter import ArtifactFilter, UnknownArtifactError, format_catalog
 from pyhindsight.browsers.webbrowser import PROGRESS_MODES, PluginDisplay, resolve_progress_mode
 from pyhindsight.logging_setup import DEFAULT_LOG_LEVEL, LOG_LEVELS, configure_logging
-from pyhindsight.utils import (default_work_dir, get_rich_banner, make_stdout_resilient,
-                               normalize_profile_path, parse_timezone)
+from pyhindsight.utils import (default_work_dir, get_rich_banner, guard_stdout,
+                               make_stdout_resilient, normalize_profile_path, parse_timezone)
 
 import rich.align
 import rich.console
@@ -180,6 +180,9 @@ The Chrome Profile folder default locations are:
 def main():
 
     make_stdout_resilient()
+    # A stdout that stops taking writes, such as a pipe into `head`, loses only what is
+    # printed to it: the run still goes on and writes its report.
+    guard_stdout()
 
     def write_excel(analysis_session):
         import io

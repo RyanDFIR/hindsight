@@ -17,10 +17,10 @@ from unittest import mock
 
 import rich.console
 
-import pyhindsight.browsers.webbrowser as webbrowser
 import pyhindsight.plugins
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.artifact_filter import ArtifactFilter
+from pyhindsight.utils import GuardedStdout
 from pyhindsight.browsers.webbrowser import (
     PROGRESS_MODES,
     ParseResult,
@@ -80,6 +80,16 @@ class TestPlainLinesAreAscii(unittest.TestCase):
         self.assertEqual('Profile: C:\\Users\\Zo\\xeb\\Default \\u2615\n', out.getvalue())
         out.getvalue().encode('ascii')  # raises if not ASCII
 
+    def test_control_characters_are_escaped_so_a_record_stays_one_line(self):
+        # A POSIX directory name can hold a newline, and a plugin can return one.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            write_plain_line('Profile: /cases/two\nlines\t\x1b[31m\x7f')
+            write_plain_line('Plugin: custom (v1): 2 found\r\n3 skipped')
+        self.assertEqual(['Profile: /cases/two\\x0alines\\x09\\x1b[31m\\x7f',
+                          'Plugin: custom (v1): 2 found\\x0d\\x0a3 skipped'],
+                         out.getvalue().splitlines())
+
 
 class _BrokenStdout(io.StringIO):
     """stdout after the reader of the pipe has gone, as with `| head`."""
@@ -95,9 +105,6 @@ class _BrokenStdout(io.StringIO):
 
 class TestAPlainLineThatCannotBeWritten(unittest.TestCase):
     """Losing the progress line must not lose the parsing after it."""
-
-    def setUp(self):
-        self.addCleanup(setattr, webbrowser, '_plain_output_failed', False)
 
     def test_the_error_is_logged_and_later_lines_are_not_tried(self):
         out = _BrokenStdout()
@@ -116,6 +123,43 @@ class TestAPlainLineThatCannotBeWritten(unittest.TestCase):
             _run_artifacts(driver)
         self.assertEqual(TestEveryDisplayRecordsTheSameResults().results('none')[0],
                          browser.artifact_results)
+
+    def test_a_later_stdout_that_works_still_gets_its_lines(self):
+        # The failure is the broken stream's, not the process's: a library caller whose
+        # stdout failed once keeps its progress on the next run.
+        with contextlib.redirect_stdout(_BrokenStdout()), \
+                self.assertLogs('pyhindsight', logging.WARNING):
+            write_plain_line('[User Activity] URL records: 61')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            write_plain_line('[User Activity] URL records: 61')
+        self.assertEqual('[User Activity] URL records: 61\n', out.getvalue())
+
+
+class TestGuardedStdout(unittest.TestCase):
+    """The command line's stdout: a failed write loses only what it wrote."""
+
+    def test_writes_pass_through_until_one_fails(self):
+        out = io.StringIO()
+        guarded = GuardedStdout(out)
+        print('banner', file=guarded, flush=True)
+        self.assertEqual('banner\n', out.getvalue())
+        self.assertFalse(guarded.failed)
+
+    def test_after_a_failure_nothing_raises_and_nothing_more_is_tried(self):
+        broken = _BrokenStdout()
+        guarded = GuardedStdout(broken)
+        with self.assertLogs('pyhindsight', logging.WARNING) as logs:
+            print('Running Plugins', file=guarded, flush=True)
+            print('Writing Output', file=guarded, flush=True)
+            rich.console.Console(file=guarded).rule('Writing Output')
+        self.assertTrue(guarded.failed)
+        self.assertEqual(1, broken.writes)
+        self.assertEqual(1, len(logs.output))
+
+    def test_anything_else_is_the_wrapped_stream(self):
+        stream = _Stream(tty=True)
+        self.assertTrue(GuardedStdout(stream).isatty())
 
 
 def _browser(mode='live'):
@@ -339,6 +383,44 @@ class TestTheCommandLine(unittest.TestCase):
 
     def test_none_writes_no_progress_lines(self):
         self.assertEqual([], self.progress_lines(self.run_cli('--progress', 'none')))
+
+    # Runs hindsight.py with a stdout that takes one write and then fails every one after
+    # it, as with `hindsight.py ... | head -1` once head has gone. A real pipe cannot show
+    # this reliably: a run this small fits in the pipe's buffer before its reader closes.
+    STDOUT_FAILS_AFTER_ONE_WRITE = '''
+import io, runpy, sys
+
+class Gone(io.TextIOBase):
+    writes = 0
+    def isatty(self):
+        return False
+    def write(self, text):
+        Gone.writes += 1
+        if Gone.writes > 1:
+            raise BrokenPipeError(32, 'Broken pipe')
+        return len(text)
+
+sys.stdout = Gone()
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+
+    def test_the_report_is_written_after_stdout_stops_taking_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = os.path.join(tmp, 'hindsight.log')
+            result = subprocess.run(
+                [sys.executable, '-c', self.STDOUT_FAILS_AFTER_ONE_WRITE,
+                 os.path.join(REPO, 'hindsight.py'),
+                 '-i', os.path.join(REPO, 'tests', 'fixtures', 'profiles', '60'),
+                 '-o', os.path.join(tmp, 'out'), '-f', 'jsonl', '-l', log_path,
+                 '--temp_dir', os.path.join(tmp, 'temp'), '--progress', 'plain'],
+                capture_output=True, cwd=REPO, timeout=300)
+            self.assertEqual(0, result.returncode, result.stderr.decode(errors='replace'))
+            self.assertTrue(os.path.getsize(os.path.join(tmp, 'out.jsonl')) > 0)
+            with open(log_path, encoding='utf-8', errors='replace') as f:
+                log_text = f.read()
+            self.assertIn('Could not write to stdout', log_text)
+            self.assertIn('Plugins:', log_text)  # the plugins still ran
 
     def test_plugins_that_break_are_reported_and_the_run_finishes(self):
         # A copy of hindsight.py, so its "plugins" folder beside it can hold the broken
