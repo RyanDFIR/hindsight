@@ -125,6 +125,25 @@ jobs:
             done
           done
 
+      # A slim container has no system zoneinfo database, so the binary must carry its
+      # own (tzdata), or no named timezone loads, not even the default UTC (#440).
+      # PYTHONTZPATH pointed at an empty directory hides the system database from
+      # zoneinfo. TZDIR would not: zoneinfo does not read it.
+      - name: Check named timezones load without the system zoneinfo
+        shell: bash
+        run: |
+          empty="$RUNNER_TEMP/no-zoneinfo"
+          mkdir -p "$empty"
+          for tz in America/New_York UTC; do
+            out="$PWD/smoke/tz-${tz//\//-}"
+            mkdir -p "$out"
+            if ! PYTHONTZPATH="$empty" ./dist-ci/hindsight -i tests/fixtures/profiles/60 \
+                -o "$out/out" -f jsonl -t "$tz" -l "$out/hindsight.log" --temp_dir "$out/temp"; then
+              echo "::error::The binary could not load timezone $tz without the system zoneinfo"
+              exit 1
+            fi
+          done
+
       # The server only has to start and serve its first page. Nobody looks at it here.
       - name: Check the web interface starts
         shell: bash
