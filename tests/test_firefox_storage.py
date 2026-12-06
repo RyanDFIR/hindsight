@@ -222,6 +222,33 @@ class TestIDBKeyDecoder(unittest.TestCase):
         encoded = bytes([0x30]) + bytes(c + 1 for c in b'hello') + b'\x00'
         self.assertEqual(Firefox._decode_idb_key(encoded), 'hello')
 
+    @staticmethod
+    def _encode_string_key(text):
+        # Key::EncodeAsString in Gecko's dom/indexedDB/Key.cpp, one UTF-16 code unit at a time.
+        out = bytearray([0x30])
+        units = text.encode('utf-16-le', 'surrogatepass')
+        for i in range(0, len(units), 2):
+            val = int.from_bytes(units[i:i + 2], 'little')
+            if val <= 0x7E:
+                out.append(val + 1)
+            elif val <= 0x3FFF + 0x7F:
+                out += (val - 0x7F + 0x8000).to_bytes(2, 'big')
+            else:
+                out += ((val << 6) | 0xC00000).to_bytes(3, 'big')
+        return bytes(out) + b'\x00'
+
+    def test_string_key_with_two_and_three_byte_characters(self):
+        # U+407E is the last character stored in two bytes and U+407F the first in three.
+        for text in ('caf\u00e9', '\u407e\u407f', '\u4e2d\u6587', '\uffff',
+                     'key \U0001F600'):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    Firefox._decode_idb_key(self._encode_string_key(text)), text)
+
+    def test_string_key_with_unpaired_surrogate(self):
+        encoded = self._encode_string_key('a\ud800b')
+        self.assertEqual(Firefox._decode_idb_key(encoded), 'a\ufffdb')
+
     def test_empty_key(self):
         self.assertEqual(Firefox._decode_idb_key(b''), '')
 
