@@ -347,6 +347,23 @@ def format_http_headers(pairs):
     return json.dumps(headers, ensure_ascii=False)
 
 
+class ObjectMapKey(object):
+    """A JS object or array used as a Map key.
+
+    Python can't use a dict or list as a dict key, but a JS Map can, and it holds such
+    a key by identity: two Map keys that look alike are still two entries. This wrapper
+    hashes and compares by identity too, so a reader can keep every entry, and
+    render_indexeddb_value writes the value it wraps.
+    """
+    __slots__ = ('value',)
+
+    def __init__(self, value):
+        self.value = value
+
+    def __repr__(self):
+        return f'ObjectMapKey({self.value!r})'
+
+
 def render_indexeddb_value(value):
     """Render a deserialized IndexedDB value as one line of strict JSON.
 
@@ -373,6 +390,8 @@ def render_indexeddb_value(value):
     - a map whose keys collide once made strings (a JS Map holding both 1 and "1"):
       {"<map entries>": [[key, value], ...]}, each key keeping its own JSON type, since
       an object would keep only one of the colliding entries.
+    - an ObjectMapKey (a JS object or array used as a Map key): the value it wraps. As
+      a key its name is that value's JSON text; two that render alike collide as above.
     - anything else, JavaScript's undefined among them: its str() as a JSON string.
 
     A value nested too deeply for Python's recursion limit renders as the JSON string
@@ -396,6 +415,8 @@ def _jsonable(value, active):
     # Before the str check: a str-backed enum member is a str too, and renders by name.
     if isinstance(value, enum.Enum):
         return value.name if value.name is not None else _jsonable(value.value, active)
+    if isinstance(value, ObjectMapKey):
+        return _jsonable(value.value, active)
     if value is None or isinstance(value, (str, bool)):
         return value
     if isinstance(value, int):
