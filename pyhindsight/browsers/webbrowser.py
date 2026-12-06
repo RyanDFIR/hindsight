@@ -2,6 +2,7 @@ import abc
 import dataclasses
 import datetime
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -1267,6 +1268,83 @@ class WebBrowser(object):
             self.name = name
             self.parent_folder = parent_folder
             self.sync_transaction_version = sync_transaction_version
+
+    class TopSiteItem(HistoryItem):
+        """One row of the Top Sites database: a site in Chrome's most-visited list.
+
+        Only the oldest schema (v3, the `thumbnails` table) has a time; on later ones the
+        timestamp is None and the row sorts after every timed row in the Timeline.
+        """
+        def __init__(self, profile, url, title, rank, redirects=None, last_updated=None,
+                     unreadable_last_updated=None, interpretation=None):
+            super(WebBrowser.TopSiteItem, self).__init__(
+                'top site', timestamp=last_updated, profile=profile, url=url, name=title,
+                value=self.summary(rank, redirects, unreadable_last_updated), interpretation=interpretation)
+            self.title = title
+            self.rank = rank
+            self.redirects = redirects
+            self.last_updated = last_updated
+            self.unreadable_last_updated = unreadable_last_updated
+
+        @staticmethod
+        def summary(rank, redirects, unreadable_last_updated=None):
+            """The row's fields on one line, for outputs with a single value column.
+
+            For example: rank=0, redirects=https://gmail.com/ https://mail.google.com/mail/.
+            Labeled with the JSONL field names. A rank of -1 (a URL not yet ranked) says so.
+            A rank that is not an integer (a REAL or TEXT in a damaged database) is shown
+            as Python writes it, quotes and all, so the rest of the row is still kept.
+            """
+            parts = []
+            if isinstance(rank, int) and not isinstance(rank, bool):
+                parts.append(f'rank={rank}' + (' (unranked)' if rank == -1 else ''))
+            elif rank is not None:
+                parts.append(f'rank={rank!r}')
+            if redirects is not None:
+                parts.append(f'redirects={redirects}')
+            if unreadable_last_updated is not None:
+                parts.append(f'unreadable_last_updated={unreadable_last_updated!r}')
+            return ', '.join(parts) or None
+
+    class NtpCustomLinkItem(HistoryItem):
+        """One user-managed ("My shortcuts") tile on the New Tab Page, from Preferences.
+
+        Preferences records no time for these, so the timestamp is always None.
+        custom_links_visible and shortcuts_auto_removal_disabled are the ntp.* prefs of
+        the same name, kept on desktop rows only.
+        """
+        def __init__(self, profile, url, title, list_index, is_most_visited, pref_name,
+                     custom_links_visible=None, shortcuts_auto_removal_disabled=None, interpretation=None):
+            super(WebBrowser.NtpCustomLinkItem, self).__init__(
+                'ntp custom link', timestamp=None, profile=profile, url=url, name=title,
+                value=self.summary(list_index, is_most_visited, pref_name, custom_links_visible,
+                                   shortcuts_auto_removal_disabled),
+                interpretation=interpretation)
+            self.title = title
+            self.list_index = list_index
+            self.is_most_visited = is_most_visited
+            self.pref_name = pref_name
+            self.custom_links_visible = custom_links_visible
+            self.shortcuts_auto_removal_disabled = shortcuts_auto_removal_disabled
+
+        @staticmethod
+        def summary(list_index, is_most_visited, pref_name, custom_links_visible,
+                    shortcuts_auto_removal_disabled):
+            """The row's fields on one line, for outputs with a single value column.
+
+            For example: list_index=0, is_most_visited=true, pref_name=custom_links.list,
+            custom_links_visible=false. Labeled with the JSONL field names; values read
+            from Preferences are written as JSON writes them. A missing field is left out.
+            """
+            parts = [f'list_index={list_index}']
+            if is_most_visited is not None:
+                parts.append(f'is_most_visited={json.dumps(is_most_visited)}')
+            parts.append(f'pref_name={pref_name}')
+            for name, field in (('custom_links_visible', custom_links_visible),
+                                ('shortcuts_auto_removal_disabled', shortcuts_auto_removal_disabled)):
+                if field is not None:
+                    parts.append(f'{name}={json.dumps(field)}')
+            return ', '.join(parts)
 
     class BrowserExtension(object):
         # Extension details that Hindsight does not read for this browser at all. The
