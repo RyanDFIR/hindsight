@@ -716,13 +716,13 @@ class WebBrowser(object):
 
         Used in place of open() for the JSON, binary and lz4 files a parser reads, so that
         a live profile is read through a copy in copy_dir() rather than in place, as its
-        databases are. The copy gets a unique name, since files from different folders
-        (a profile's and a cache directory outside it) can share one, and it is deleted
+        databases are. The copy gets a short unique name, since files from different
+        folders (a profile's and a cache directory outside it) can share one, and the
+        source's own name, with more added, could pass the temp volume's limit. It is deleted
         once the file is closed so a cache of thousands of entries never piles up in the
         temp directory. A failed copy raises OSError, as open() would.
         """
-        fd, copy_path = tempfile.mkstemp(
-            prefix='file-', suffix=f'-{os.path.basename(path)}', dir=self.copy_dir())
+        fd, copy_path = tempfile.mkstemp(prefix='file-', dir=self.copy_dir())
         os.close(fd)
         try:
             shutil.copyfile(path, copy_path)

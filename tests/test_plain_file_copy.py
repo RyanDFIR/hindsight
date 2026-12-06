@@ -118,6 +118,15 @@ class TestOpenCopy(CopyTestCase):
             self.assertEqual('{"logins": []}', first.read())
             self.assertEqual('other', second.read())
 
+    def test_the_copy_name_does_not_grow_with_the_source_name(self):
+        # A source name near the filesystem's limit must not push its copy's name past it.
+        long_source = os.path.join(self.root, 'b' * 120 + '.json')
+        with open(long_source, 'w', encoding='utf-8') as f:
+            f.write('long')
+        with self.ff.open_copy(long_source, 'r') as fh:
+            self.assertEqual('long', fh.read())
+            self.assertLess(len(os.path.basename(fh.name)), 32)
+
     def test_a_missing_file_raises_oserror_and_leaves_nothing(self):
         with self.assertRaises(OSError):
             with self.ff.open_copy(os.path.join(self.root, 'gone.json')):
