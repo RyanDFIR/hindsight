@@ -2244,7 +2244,10 @@ class Firefox(WebBrowser):
 
     def _decode_ls_value(self, raw, conversion_type, compression_type, source_path):
         # compression_type=1: snappy-compressed value blob.
-        # conversion_type=0: real UTF-16-LE; =1: narrow (Latin-1, 1 byte per UTF-16 code unit).
+        # conversion_type=1 (Gecko's UTF16_UTF8): the value was converted to UTF-8 to store it.
+        # conversion_type=0 (NONE): the raw UTF-16-LE bytes, which Gecko keeps only for a value
+        # that is not well-formed UTF-16 (an unpaired surrogate), so it cannot be converted.
+        # See LSValue::InitFromString in Gecko's dom/localstorage/LSValue.cpp.
         data = bytes(raw) if raw is not None else b''
 
         if compression_type == 1:
@@ -2254,12 +2257,13 @@ class Firefox(WebBrowser):
                 log.debug(f'localStorage snappy decompress failed for {source_path}: {e}')
                 return f'<snappy decompression failed: {len(data)} bytes>'
 
+        encoding = 'utf-16-le' if conversion_type == 0 else 'utf-8'
         try:
-            if conversion_type == 0:
-                return data.decode('utf-16-le')
-            return data.decode('utf-8')
-        except UnicodeDecodeError:
-            return data.decode('utf-8', errors='replace')
+            return data.decode(encoding)
+        except UnicodeDecodeError as e:
+            log.warning(f'localStorage value in {source_path} is not valid {encoding} ({e}); '
+                        f'undecodable code units are shown as U+FFFD')
+            return data.decode(encoding, errors='replace')
 
     def get_local_storage(self, path):
         storage_root = os.path.join(path, 'storage', 'default')
