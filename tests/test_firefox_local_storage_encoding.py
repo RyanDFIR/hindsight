@@ -73,7 +73,7 @@ class TestFirefoxLocalStorageEncoding(unittest.TestCase):
         self.assertFalse(result.is_partial)
 
     def test_replacement_characters_are_recorded_and_logged_not_silent(self):
-        with self.assertLogs('pyhindsight.browsers.firefox', logging.WARNING) as logs:
+        with self.assertLogs('pyhindsight', logging.DEBUG) as logs:
             items, result = self._run_local_storage([
                 ('bad_utf8', 4, 1, 0, 0, b'ab\xffd'),
                 ('odd_utf16', 2, 0, 0, 0, b'a\x00\xff'),
@@ -85,6 +85,26 @@ class TestFirefoxLocalStorageEncoding(unittest.TestCase):
         self.assertTrue(result.is_partial)
         self.assertEqual(2, result.unparsed_records)
         self.assertTrue(any('decode error' in msg for msg in logs.output))
+        self.assertTrue(
+            any('decoded with replacement characters' in msg for msg in logs.output)
+        )
+
+    def test_snappy_decompression_failure_is_not_reported_as_replacement_decoding(self):
+        with self.assertLogs('pyhindsight', logging.DEBUG) as logs:
+            items, result = self._run_local_storage([
+                ('bad_snappy', 5, 1, 1, 0, b'\xff\xff\xff\xff\xff'),
+            ])
+
+        self.assertEqual(1, len(items))
+        self.assertEqual('<snappy decompression failed: 5 bytes>', items[0].value)
+        self.assertTrue(result.is_partial)
+        self.assertEqual(1, result.unparsed_records)
+        self.assertTrue(
+            any('snappy decompression failed' in msg for msg in logs.output)
+        )
+        self.assertFalse(
+            any('decoded with replacement characters' in msg for msg in logs.output)
+        )
 
 
 if __name__ == '__main__':
