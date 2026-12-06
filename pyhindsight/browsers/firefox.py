@@ -191,6 +191,20 @@ class Firefox(WebBrowser):
         return utils.open_sqlite_db(self, path, database) or None
 
     @staticmethod
+    def _table_columns(cursor, table):
+        """Return the names of ``table``'s columns, or an empty set if it doesn't exist.
+
+        Older profiles lack columns and tables later Firefox versions added, and a
+        query naming one fails outright. Asking the database what it has works on
+        partial profiles where a version number would not.
+        """
+        try:
+            cursor.execute(f'PRAGMA table_info({table})')
+            return {row['name'] for row in cursor}
+        except sqlite3.Error:
+            return set()
+
+    @staticmethod
     def _visit_type_friendly(visit_type):
         if visit_type is None:
             return None
@@ -390,10 +404,13 @@ class Firefox(WebBrowser):
 
         try:
             cursor = conn.cursor()
+            # Older profiles predate the sameSite column.
+            same_site = 'sameSite' if 'sameSite' in self._table_columns(cursor, 'moz_cookies') \
+                else 'NULL AS sameSite'
             try:
                 cursor.execute(
                     "SELECT name, value, host, path, expiry, lastAccessed, creationTime, "
-                    "       isSecure, isHttpOnly, sameSite "
+                    f"       isSecure, isHttpOnly, {same_site} "
                     "FROM moz_cookies"
                 )
             except Exception as e:
@@ -609,12 +626,22 @@ class Firefox(WebBrowser):
 
         try:
             cursor = conn.cursor()
+            # Firefox 42 replaced moz_hosts, keyed by host, with moz_perms, keyed by
+            # origin. Older profiles have only moz_hosts, and its oldest versions
+            # predate modificationTime.
+            if self._table_columns(cursor, 'moz_perms'):
+                query = ("SELECT origin, type, permission, expireType, expireTime, "
+                         "       modificationTime "
+                         "FROM moz_perms")
+            else:
+                host_cols = self._table_columns(cursor, 'moz_hosts')
+                mod_time = 'modificationTime' if 'modificationTime' in host_cols \
+                    else 'NULL AS modificationTime'
+                query = ("SELECT host AS origin, type, permission, expireType, expireTime, "
+                         f"       {mod_time} "
+                         "FROM moz_hosts")
             try:
-                cursor.execute(
-                    "SELECT origin, type, permission, expireType, expireTime, "
-                    "       modificationTime "
-                    "FROM moz_perms"
-                )
+                cursor.execute(query)
             except Exception as e:
                 log.error(f' - Could not query permissions: {e}')
                 return None
@@ -2871,13 +2898,18 @@ class Firefox(WebBrowser):
                 except Exception:
                     pass
 
+                # Older profiles predate response_body_disk_size; a missing size
+                # is read as 0 below.
+                body_size_col = 'response_body_disk_size' \
+                    if 'response_body_disk_size' in self._table_columns(cursor, 'entries') \
+                    else 'NULL AS response_body_disk_size'
                 try:
                     cursor.execute(
                         'SELECT id, cache_id, request_method, '
                         '       request_url_no_query, request_url_query, '
                         '       request_referrer, response_status, '
                         '       response_status_text, response_body_id, '
-                        '       response_body_disk_size '
+                        f'       {body_size_col} '
                         'FROM entries'
                     )
                 except Exception as e:
