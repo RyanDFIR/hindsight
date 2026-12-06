@@ -2526,11 +2526,16 @@ class Firefox(WebBrowser):
                         break
                     k = self._value(t2, d2, p2)
                     t3, d3, p3 = self._pair()
-                    # A Date key stays a datetime, as Chrome's reader keeps it, so it
-                    # renders as a date and can't merge with a string key that reads
-                    # like str() of it.
-                    m[k if isinstance(k, datetime.datetime) else str(k)] = \
-                        self._value(t3, d3, p3)
+                    # A key stays typed, as Chrome's reader keeps it, so a Date, the
+                    # number 1 or null can't merge with a string key that reads like
+                    # str() of it ('1970-01-01 00:00:00', '1', 'None'). Only a key a
+                    # dict can't hold (an object or array used as a Map key) becomes
+                    # its text.
+                    try:
+                        hash(k)
+                    except TypeError:
+                        k = str(k)
+                    m[k] = self._value(t3, d3, p3)
                 return m
             if tag == sc._SC_SET_OBJECT:
                 s = []
