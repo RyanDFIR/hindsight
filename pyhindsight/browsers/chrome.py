@@ -1368,6 +1368,7 @@ class Chrome(WebBrowser):
         chrome/browser/ui/omnibox/chrome_omnibox_client.cc (OnSuccessfulNavigation).
         """
         results = []
+        unparsed = ParseFailures('Shortcuts')
 
         log.info(f'Shortcuts items from {database}:')
 
@@ -1387,23 +1388,28 @@ class Chrome(WebBrowser):
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone() is None
 
             for row in rows:
-                text = row.get('text')
-                fill_into_edit = row.get('fill_into_edit')
-                match_type = self.shortcut_match_type(row.get('type'), pre_v1)
-                document_type = self.shortcut_document_type(row.get('document_type'))
-                transition = utils.decode_page_transition(row.get('transition'))
-                item = Chrome.OmniboxShortcutItem(
-                    self.profile_path,
-                    utils.to_datetime(row.get('last_access_time'), self.timezone, none_if_unset=True),
-                    text, fill_into_edit, row.get('url'), contents=row.get('contents'),
-                    description=row.get('description'), keyword=row.get('keyword'),
-                    transition=transition, match_type=match_type, document_type=document_type,
-                    number_of_hits=row.get('number_of_hits'))
+                # A damaged or edited row (a REAL or text type, say) costs only that row.
+                try:
+                    text = row.get('text')
+                    fill_into_edit = row.get('fill_into_edit')
+                    match_type = self.shortcut_match_type(row.get('type'), pre_v1)
+                    document_type = self.shortcut_document_type(row.get('document_type'))
+                    transition = utils.decode_page_transition(row.get('transition'))
+                    item = Chrome.OmniboxShortcutItem(
+                        self.profile_path,
+                        utils.to_datetime(row.get('last_access_time'), self.timezone, none_if_unset=True),
+                        text, fill_into_edit, row.get('url'), contents=row.get('contents'),
+                        description=row.get('description'), keyword=row.get('keyword'),
+                        transition=transition, match_type=match_type, document_type=document_type,
+                        number_of_hits=row.get('number_of_hits'))
+                except Exception as e:
+                    unparsed.record(f'shortcut {row.get("id")}', f'exception while processing ({e})')
+                    continue
                 item.source_item = source_item
                 results.append(item)
 
         self.parsed_artifacts.extend(results)
-        return len(results)
+        return unparsed.result(len(results))
 
     def get_dips(self, path, database, version):
         # Set up empty return array

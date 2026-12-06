@@ -694,7 +694,8 @@ class HindsightEncoder(json.JSONEncoder):
         if isinstance(obj, Chrome.OmniboxShortcutItem):
             item = HindsightEncoder.base_encoder(obj)
 
-            item['timestamp_desc'] = 'Last Access Time'
+            # With no last_access_time the datetime is base_encoder's epoch placeholder.
+            item['timestamp_desc'] = 'Last Access Time' if obj.timestamp else 'Not a time'
             item['data_type'] = 'chrome:omnibox:shortcut'
             item['source_long'] = 'Chrome Omnibox Shortcuts'
             # A NULL field is left out rather than shown as "" or None; an empty string

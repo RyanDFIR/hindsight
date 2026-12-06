@@ -73,7 +73,7 @@ class TestShortcuts(unittest.TestCase):
     def test_rows(self):
         self._make(SCHEMA_V2, [MAIL, OCTOPUS])
         count, rows = self._parse()
-        self.assertEqual(count, 2)
+        self.assertEqual(count, (2, 0, 0))
 
         mail = rows['mail']
         self.assertEqual(mail.row_type, 'omnibox (shortcut)')
@@ -100,7 +100,7 @@ class TestShortcuts(unittest.TestCase):
     def test_v1_schema_without_document_type(self):
         self._make(SCHEMA_V1, [_v1_row(MAIL)])
         count, rows = self._parse()
-        self.assertEqual(count, 1)
+        self.assertEqual(count, (1, 0, 0))
         self.assertIsNone(rows['mail'].document_type)
         self.assertEqual(rows['mail'].match_type, 'history-url')
 
@@ -125,6 +125,23 @@ class TestShortcuts(unittest.TestCase):
     def test_missing_table_is_a_failed_artifact(self):
         sqlite3.connect(os.path.join(self.tmp, 'Shortcuts')).close()
         self.assertIsNone(self.chrome.get_shortcuts(self.tmp, 'Shortcuts', [130]))
+
+    def test_malformed_row_costs_only_that_row(self):
+        # SQLite keeps 1.5 as REAL in an INTEGER column; it can't index the type names.
+        bad_type = ('b1', 'type') + OCTOPUS[2:10] + (1.5,) + OCTOPUS[11:]
+        bad_doc = ('b2', 'doc') + OCTOPUS[2:4] + (1.5,) + OCTOPUS[5:]
+        self._make(SCHEMA_V2, [MAIL, bad_type, bad_doc, OCTOPUS])
+        count, rows = self._parse()
+        self.assertEqual(count, (2, 0, 2))
+        self.assertEqual(set(rows), {'mail', 'new octopus'})
+
+    def test_jsonl_without_a_time(self):
+        row = MAIL[:12] + (0,) + MAIL[13:]
+        self._make(SCHEMA_V2, [row])
+        _, rows = self._parse()
+        self.assertIsNone(rows['mail'].timestamp)
+        encoded = json.loads(json.dumps(rows['mail'], cls=HindsightEncoder))
+        self.assertEqual(encoded['timestamp_desc'], 'Not a time')
 
     def test_jsonl(self):
         self._make(SCHEMA_V2, [MAIL])
