@@ -349,6 +349,31 @@ class TestTypesJsonCannotHold(unittest.TestCase):
         self.assertEqual('123456789012345678901234567890',
                          render_indexeddb_value(123456789012345678901234567890))
 
+    def test_an_integer_too_long_for_decimal_renders_as_hex(self):
+        # Python won't write more than sys.get_int_max_str_digits() decimal digits;
+        # json.dumps raising there would abort the whole SQLite or JSONL export.
+        huge = 1 << 20000  # about 6,000 decimal digits
+        for cls in (Chrome, Firefox):
+            with self.subTest(browser=cls.__name__):
+                self.assertEqual(hex(huge), json.loads(item(cls, huge).value))
+        self.assertEqual(hex(-huge), self.render(-huge))
+
+    def test_a_long_integer_python_can_still_write_stays_a_number(self):
+        just_under = 10 ** (sys.get_int_max_str_digits() - 1)
+        self.assertEqual(just_under, self.render(just_under))
+
+    def test_a_firefox_bigint_too_long_for_decimal_renders_as_hex(self):
+        # A BigInt of 300 64-bit words, about 5,780 digits, as a Map key and as a value.
+        # As a key, it used to fail at decode time, which kept a diagnostic for that
+        # record; typed keys moved the failure to export time (#444).
+        words = 300
+        bigint = sc_pair(Firefox._SC_BIGINT, words) + b'\xff' * (8 * words)
+        expected = hex((1 << (64 * words)) - 1)
+        self.assertEqual({expected: 'key'},
+                         self.render(firefox_map((bigint, sc_string('key')))))
+        self.assertEqual({'value': expected},
+                         self.render(firefox_map((sc_string('value'), bigint))))
+
     def test_a_cyclic_value_renders(self):
         # V8 and Firefox's structured clone keep back-references, so a value can contain
         # itself. json.dumps raises on that.

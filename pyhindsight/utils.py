@@ -393,6 +393,9 @@ def render_indexeddb_value(value):
       an object would keep only one of the colliding entries.
     - an ObjectMapKey (a Map key held by identity): the value it wraps. As a key its
       name is that value's JSON text; two that render alike collide as above.
+    - an integer too long for Python to write in decimal (a BigInt past
+      sys.get_int_max_str_digits(), 4,300 digits by default): its hex text as a JSON
+      string, such as "0x1f...". Hex has no such limit.
     - anything else, JavaScript's undefined among them: its str() as a JSON string.
 
     A value nested too deeply for Python's recursion limit renders as the JSON string
@@ -421,7 +424,18 @@ def _jsonable(value, active):
     if value is None or isinstance(value, (str, bool)):
         return value
     if isinstance(value, int):
-        return int(value)
+        value = int(value)
+        # Python refuses to write an int longer than sys.get_int_max_str_digits()
+        # decimal digits (4,300 by default), and json.dumps would raise ValueError at
+        # export time, aborting the whole SQLite or JSONL output. A JS BigInt can be
+        # that long. Below about 3 bits a digit it can't be, so only long ones are tried.
+        limit = sys.get_int_max_str_digits()
+        if limit and value.bit_length() > limit * 3:
+            try:
+                str(value)
+            except ValueError:
+                return hex(value)
+        return value
     if isinstance(value, float):
         if math.isnan(value):
             return 'NaN'
