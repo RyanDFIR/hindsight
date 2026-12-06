@@ -12,6 +12,7 @@
     "chrome:indexeddb:entry": 35268,
     "chrome:local_storage:entry": 4066,
     "chrome:login_item:entry": 8,
+    "chrome:omnibox:shortcut": 17,
     "chrome:preferences:entry": 121,
     "chrome:service_worker:cache_entry": 1830,
     "chrome:service_worker:registration": 301,
@@ -29,7 +30,7 @@
     "chrome:sync_data:entry": 3715
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T01:08:32Z",
+    "generated_utc": "2026-12-06T15:28:10Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -211,6 +212,12 @@
         },
         "Sessions": {
           "count": 509,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Shortcuts": {
+          "count": 16,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -406,6 +413,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Shortcuts": {
+          "count": 1,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Site Characteristics": {
           "count": 2,
           "status": null,
@@ -435,5 +448,5 @@
     }
   },
   "root": "bf4sa_2025_bob-1",
-  "total_records": 65610
+  "total_records": 65627
 }

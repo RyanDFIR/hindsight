@@ -691,6 +691,28 @@ class HindsightEncoder(json.JSONEncoder):
                 item.pop(key, None)
             return item
 
+        if isinstance(obj, Chrome.OmniboxShortcutItem):
+            item = HindsightEncoder.base_encoder(obj)
+
+            item['timestamp_desc'] = 'Last Access Time'
+            item['data_type'] = 'chrome:omnibox:shortcut'
+            item['source_long'] = 'Chrome Omnibox Shortcuts'
+            # A NULL field is left out rather than shown as "" or None; an empty string
+            # Chrome stored is still quoted.
+            text, chosen = item.get('text'), item.get('fill_into_edit')
+            if chosen is None:
+                chosen = item.get('url')
+            hits = item.get('number_of_hits')
+            item['message'] = f'Omnibox text "{text}"' if text is not None else 'Omnibox shortcut'
+            if chosen is not None:
+                item['message'] += f' -> "{chosen}"'
+            if hits is not None:
+                item['message'] += f' (times chosen: {hits})'
+
+            for key in ('name', 'value', 'row_type'):
+                item.pop(key, None)
+            return item
+
         if isinstance(obj, Chrome.PreferenceItem):
             item = HindsightEncoder.base_encoder(obj)
 
@@ -2122,6 +2144,17 @@ class AnalysisSession(object):
                     w.write_string(row_number, 5, item.interpretation, red_value_format)  # interpretation
                     w.write(row_number, 6, item.profile, red_value_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', red_value_format)  # Source Item
+
+                elif item.row_type.startswith("omnibox (shortcut)"):
+                    w.write_string(row_number, 0, item.row_type, red_type_format)  # record_type
+                    w.write(row_number, 1, friendly_date(item.timestamp), red_date_format)  # last chosen
+                    w.write_string(row_number, 2, item.url, red_url_format)  # URL opened
+                    w.write_string(row_number, 3, item.name, red_field_format)  # omnibox text
+                    w.write_string(row_number, 4, item.value, red_value_format)  # match type, hits, suggestion
+                    w.write(row_number, 5, item.interpretation, red_value_format)  # Interpretation
+                    w.write(row_number, 6, item.profile, red_type_format)  # Profile
+                    w.write(row_number, 7, item.source_item or '', red_type_format)  # Source Item
+                    w.write(row_number, 16, item.transition, red_value_format)  # Transition
 
                 elif item.row_type.startswith("session"):
                     w.write_string(row_number, 0, item.row_type, blue_type_format)  # record_type
@@ -3747,6 +3780,14 @@ class AnalysisSession(object):
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                         (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
+
+                elif item.row_type.startswith('omnibox (shortcut)'):
+                    c.execute(
+                        'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item, '
+                        'transition) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
+                         item.interpretation, item.profile, item.source_item, item.transition))
 
                 elif item.row_type.startswith('session ('):
                     c.execute(
