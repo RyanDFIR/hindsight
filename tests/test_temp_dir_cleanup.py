@@ -149,12 +149,14 @@ class TestRemoveTempDir(TempDirAssertions):
             browser.remove_temp_dir()
         self.assertFalse(os.path.exists(copy_dir))
 
-    def test_no_copy_reads_in_place_and_creates_nothing(self):
+    def test_no_copy_still_copies_and_cleans_up(self):
+        # Opening a database in place can change it, so no_copy no longer skips the copy.
         with tempfile.TemporaryDirectory() as tmp:
             browser = self.browser(tmp, no_copy=True)
             conn = utils.open_sqlite_db(browser, FIREFOX_PROFILE, 'places.sqlite')
             self.assertTrue(conn)
             conn.close()
+            self.assertTrue(os.path.isfile(os.path.join(browser.copy_dir(), 'places.sqlite')))
             browser.remove_temp_dir()
             self.assert_only_left(tmp, [])
 
