@@ -83,6 +83,64 @@ class TestJavaScriptDates(unittest.TestCase):
         self.assertEqual({'1970-01-01T00:00:00.000': 'date', '1970-01-01 00:00:00': 'string'},
                          json.loads(render_indexeddb_value(value)))
 
+    @staticmethod
+    def firefox_map(*encoded):
+        """A JS Map as Firefox's structured clone reader decodes it, from the bytes of
+        its keys and values in order."""
+        raw = (struct.pack('<Q', Firefox._SC_HEADER << 32 | 8) +
+               struct.pack('<Q', Firefox._SC_MAP_OBJECT << 32) + b''.join(encoded) +
+               struct.pack('<Q', Firefox._SC_END_OF_KEYS << 32))
+        return Firefox._StructuredCloneReader(Firefox, raw).read()
+
+    @staticmethod
+    def sc_string(text):
+        body = text.encode('latin-1')
+        return (struct.pack('<Q', Firefox._SC_STRING << 32 | 0x80000000 | len(body)) +
+                body + b'\x00' * (-len(body) % 8))
+
+    @staticmethod
+    def sc_int(number):
+        return struct.pack('<Q', Firefox._SC_INT32 << 32 | (number & 0xFFFFFFFF))
+
+    def test_a_firefox_map_keeps_a_number_key_apart_from_a_string_key(self):
+        # new Map([[1, 'number'], ['1', 'string']]): the number key used to become '1',
+        # so the second entry replaced the first before it reached the renderer (#444).
+        value = self.firefox_map(self.sc_int(1), self.sc_string('number'),
+                                 self.sc_string('1'), self.sc_string('string'))
+        self.assertEqual({'<map entries>': [[1, 'number'], ['1', 'string']]},
+                         json.loads(render_indexeddb_value(value)))
+
+    def test_a_firefox_map_keeps_a_null_key_apart_from_the_string_none(self):
+        # new Map([[null, 'a'], ['None', 'b']]): str(None) is 'None', so one entry was lost.
+        value = self.firefox_map(struct.pack('<Q', Firefox._SC_NULL << 32), self.sc_string('a'),
+                                 self.sc_string('None'), self.sc_string('b'))
+        self.assertEqual({'null': 'a', 'None': 'b'}, json.loads(render_indexeddb_value(value)))
+
+    def test_a_firefox_map_keeps_a_null_key_apart_from_the_string_null(self):
+        # Typed keys that still collide once rendered are written as pairs (#426).
+        value = self.firefox_map(struct.pack('<Q', Firefox._SC_NULL << 32), self.sc_string('a'),
+                                 self.sc_string('null'), self.sc_string('b'))
+        self.assertEqual({'<map entries>': [[None, 'a'], ['null', 'b']]},
+                         json.loads(render_indexeddb_value(value)))
+
+    def test_a_firefox_map_still_renders_as_an_object_when_keys_do_not_collide(self):
+        value = self.firefox_map(self.sc_int(1), self.sc_string('number'),
+                                 self.sc_string('x'), self.sc_string('string'))
+        self.assertEqual({'1': 'number', 'x': 'string'}, json.loads(render_indexeddb_value(value)))
+
+    def test_a_firefox_map_with_an_object_key_keeps_the_entry(self):
+        # new Map([[{}, 'object']]): a dict can't be a dict key, so it falls back to its text.
+        empty_object = (struct.pack('<Q', Firefox._SC_OBJECT_OBJECT << 32) +
+                        struct.pack('<Q', Firefox._SC_END_OF_KEYS << 32))
+        value = self.firefox_map(empty_object, self.sc_string('object'))
+        self.assertEqual({'{}': 'object'}, json.loads(render_indexeddb_value(value)))
+
+    def test_a_firefox_map_with_an_array_key_keeps_the_entry(self):
+        empty_array = (struct.pack('<Q', Firefox._SC_ARRAY_OBJECT << 32) +
+                       struct.pack('<Q', Firefox._SC_END_OF_KEYS << 32))
+        value = self.firefox_map(empty_array, self.sc_string('array'))
+        self.assertEqual({'[]': 'array'}, json.loads(render_indexeddb_value(value)))
+
     def test_a_datetime_already_marked_keeps_its_precision(self):
         dt = with_precision(datetime.datetime(2023, 1, 2, 3, 4, 5), 's')
         self.assertEqual('2023-01-02T03:04:05', self.render(dt))
