@@ -333,8 +333,11 @@ class TestPluginsThatBreak(unittest.TestCase):
                 if line.startswith('Plugin: ')], session
 
     def test_a_custom_plugin_that_raises_on_load_is_shown_as_failed(self):
-        lines, _ = self.run_plugins(['raises_on_load'])
+        lines, session = self.run_plugins(['raises_on_load'])
         self.assertEqual(['Plugin: raises_on_load (vunknown): import failed'], lines)
+        # And in the report, as a plugin that fails when run is.
+        self.assertEqual(['raises_on_load', 'unknown', 'import failed'],
+                         session.plugin_results['raises_on_load'])
 
     def test_a_plugin_without_a_name_or_version_is_reported_not_fatal(self):
         lines, session = self.run_plugins(['unnamed_fails', 'unnamed_works'])
@@ -347,8 +350,17 @@ class TestPluginsThatBreak(unittest.TestCase):
         name = pyhindsight.plugins.__all__[0]
         with mock.patch('pyhindsight.analysis.importlib.import_module',
                         side_effect=RuntimeError('broken on load')):
-            lines, _ = self.run_plugins([name])
+            lines, session = self.run_plugins([name])
         self.assertEqual([f'Plugin: {name} (vunknown): import failed'], lines)
+        self.assertEqual([name, 'unknown', 'import failed'], session.plugin_results[name])
+
+    def test_a_built_in_plugin_that_cannot_be_imported_is_in_the_report(self):
+        name = pyhindsight.plugins.__all__[0]
+        with mock.patch('pyhindsight.analysis.importlib.import_module',
+                        side_effect=ImportError('no module')):
+            lines, session = self.run_plugins([name])
+        self.assertEqual([f'Plugin: {name} (vunknown): import failed'], lines)
+        self.assertEqual([name, 'unknown', 'import failed'], session.plugin_results[name])
 
 
 class TestTheCommandLine(unittest.TestCase):

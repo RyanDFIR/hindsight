@@ -1743,6 +1743,9 @@ class AnalysisSession(object):
             log.info(f' - Applied originator cache info to {updated_count} URL visit sources')
 
     def run_plugins(self):
+        # Each plugin that is tried gets a row in plugin_results, which is what the
+        # report lists: one that failed to load as "import failed", one that failed
+        # when run as "failed".
         log.info("Selected plugins: " + str(self.selected_plugins))
         completed_plugins = []
         console = rich.console.Console()
@@ -1772,10 +1775,12 @@ class AnalysisSession(object):
                         except ImportError as e:
                             log.error(f" - Error: {e}")
                             display.finished(plugin, "unknown", "import failed", failed=True)
+                            self.plugin_results[plugin] = [plugin, "unknown", "import failed"]
                             continue
                         except Exception as e:
                             log.error(f" - Exception in {plugin} plugin: {e}")
                             display.finished(plugin, "unknown", "import failed", failed=True)
+                            self.plugin_results[plugin] = [plugin, "unknown", "import failed"]
                             continue
                         friendly_name, version = pyhindsight.plugins.plugin_identity(module, plugin)
                         try:
@@ -1809,10 +1814,12 @@ class AnalysisSession(object):
                     except ImportError as e:
                         log.error(f" - Error: {e}")
                         display.finished(plugin, "unknown", "import failed", failed=True)
+                        self.plugin_results[plugin] = [plugin, "unknown", "import failed"]
                         continue
                     except Exception as e:
                         log.error(f" - Exception in {plugin} plugin: {e}")
                         display.finished(plugin, "unknown", "import failed", failed=True)
+                        self.plugin_results[plugin] = [plugin, "unknown", "import failed"]
                         continue
                     friendly_name, version = pyhindsight.plugins.plugin_identity(module, plugin)
                     try:
