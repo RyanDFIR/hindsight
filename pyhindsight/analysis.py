@@ -583,8 +583,9 @@ class HindsightEncoder(json.JSONEncoder):
             item['timestamp_desc'] = 'Not a time'
             item['data_type'] = 'chrome:omnibox:prediction'
             item['source_long'] = 'Chrome Network Action Predictor'
-            item['message'] = (f'Omnibox text "{item.get("user_text", "")}" -> {item.get("url", "")} '
-                               f'(hits: {item.get("number_of_hits")}, misses: {item.get("number_of_misses")})')
+            item['message'] = f'Omnibox text "{item.get("user_text", "")}" -> {item.get("url", "")}'
+            if item.get('value'):
+                item['message'] += f' ({item["value"]})'
 
             for key in ('name', 'value', 'row_type'):
                 item.pop(key, None)
@@ -2048,9 +2049,9 @@ class AnalysisSession(object):
                 elif item.row_type.startswith("omnibox (prediction)"):
                     w.write_string(row_number, 0, item.row_type, red_type_format)  # record_type
                     w.write(row_number, 1, friendly_date(item.timestamp), red_date_format)  # date (none recorded)
-                    w.write_string(row_number, 2, item.url or '', red_url_format)  # suggested URL
-                    w.write_string(row_number, 3, item.name or '', red_field_format)  # omnibox text
-                    w.write_string(row_number, 4, item.value or '', red_value_format)  # hits / misses
+                    w.write_string(row_number, 2, item.url, red_url_format)  # suggested URL
+                    w.write_string(row_number, 3, item.name, red_field_format)  # omnibox text
+                    w.write_string(row_number, 4, item.value, red_value_format)  # hits / misses
                     w.write(row_number, 5, item.interpretation, red_value_format)  # Interpretation
                     w.write(row_number, 6, item.profile, red_type_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', red_type_format)  # Source Item

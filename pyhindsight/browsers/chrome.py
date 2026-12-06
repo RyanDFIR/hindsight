@@ -1420,16 +1420,18 @@ class Chrome(WebBrowser):
             if cursor is None:
                 return None
 
-            for row in cursor:
-                user_text = row.get('user_text') or ''
-                hits = row.get('number_of_hits') or 0
-                misses = row.get('number_of_misses') or 0
-                item = Chrome.OmniboxPredictionItem(
-                    self.profile_path, user_text, row.get('url'), hits, misses)
-                item.source_item = source_item
-                results.append(item)
+            # Rows read before a later read error still go out, so the driver can report
+            # the artifact as partial instead of failed.
+            try:
+                for row in cursor:
+                    item = Chrome.OmniboxPredictionItem(
+                        self.profile_path, row.get('user_text'), row.get('url'),
+                        row.get('number_of_hits'), row.get('number_of_misses'))
+                    item.source_item = source_item
+                    results.append(item)
+            finally:
+                self.parsed_artifacts.extend(results)
 
-        self.parsed_artifacts.extend(results)
         return len(results)
 
     def get_bookmarks(self, path, file, version):

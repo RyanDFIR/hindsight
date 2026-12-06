@@ -1236,9 +1236,12 @@ class WebBrowser(object):
         every timed row in the Timeline.
         """
         def __init__(self, profile, user_text, url, number_of_hits, number_of_misses, interpretation=None):
+            # A NULL count is left out rather than shown as 0, which would be a recorded count.
+            counts = [f'{label}: {count}' for label, count in
+                      (('hits', number_of_hits), ('misses', number_of_misses)) if count is not None]
             super(WebBrowser.OmniboxPredictionItem, self).__init__(
                 'omnibox (prediction)', timestamp=None, profile=profile, url=url, name=user_text,
-                value=f'hits: {number_of_hits}, misses: {number_of_misses}', interpretation=interpretation)
+                value=', '.join(counts) or None, interpretation=interpretation)
             self.user_text = user_text
             self.number_of_hits = number_of_hits
             self.number_of_misses = number_of_misses

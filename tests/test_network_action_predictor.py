@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 import io
 import json
@@ -6,6 +7,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 import openpyxl
 
@@ -18,7 +20,7 @@ UTC = datetime.timezone.utc
 SCHEMA = '''CREATE TABLE network_action_predictor (
     id TEXT PRIMARY KEY, user_text TEXT, url TEXT, number_of_hits INTEGER, number_of_misses INTEGER)'''
 
-# Shaped like bf4sa_2025_bob-1/Default: "mail" typed a letter at a time and the Gmail
+# Modeled on bf4sa_2025_bob-1/Default: "mail" typed a letter at a time and the Gmail
 # suggestion taken three times, plus a suggestion that was shown and never taken.
 ROWS = [
     ('a1', 'm', 'https://mail.google.com/', 3, 0),
@@ -120,6 +122,52 @@ class TestNetworkActionPredictor(unittest.TestCase):
 
         self.assertEqual(len(rows), 3)
         self.assertIn((None, 'https://mail.google.com/', 'mail', 'hits: 3, misses: 0'), rows)
+
+    def test_null_values_stay_empty(self):
+        con = sqlite3.connect(os.path.join(self.tmp, 'Network Action Predictor'))
+        con.execute("INSERT INTO network_action_predictor VALUES ('n1', NULL, 'https://example.com/', NULL, 2)")
+        con.execute("INSERT INTO network_action_predictor VALUES ('n2', 'ex', NULL, NULL, NULL)")
+        con.commit()
+        con.close()
+
+        count, rows = self._parse()
+        self.assertEqual(count, 5)
+        no_text = rows[(None, 'https://example.com/')]
+        self.assertIsNone(no_text.user_text)
+        self.assertIsNone(no_text.number_of_hits)
+        self.assertEqual(no_text.number_of_misses, 2)
+        self.assertEqual(no_text.value, 'misses: 2')
+
+        no_counts = rows[('ex', None)]
+        self.assertIsNone(no_counts.value)
+        encoded = json.loads(json.dumps(no_counts, cls=HindsightEncoder))
+        self.assertNotIn('number_of_hits', encoded)
+        self.assertNotIn('number_of_misses', encoded)
+        self.assertNotIn('hits', encoded['message'])
+
+        buffer = io.BytesIO()
+        session = self._session()
+        session.generate_excel(buffer)
+        buffer.seek(0)
+        timeline = openpyxl.load_workbook(buffer)['Timeline']
+        written = [r for r in timeline.iter_rows(min_row=3, values_only=True) if r[0] == 'omnibox (prediction)']
+        self.assertIn(('ex', None, None), [(r[3], r[2], r[4]) for r in written])
+        self.assertIn((None, 'https://example.com/', 'misses: 2'), [(r[3], r[2], r[4]) for r in written])
+
+    def test_rows_read_before_an_error_are_delivered(self):
+        def failing_rows():
+            yield {'user_text': 'm', 'url': 'https://mail.google.com/', 'number_of_hits': 3, 'number_of_misses': 0}
+            raise sqlite3.DatabaseError('database disk image is malformed')
+
+        @contextlib.contextmanager
+        def fake_query(*args, **kwargs):
+            yield failing_rows()
+
+        with mock.patch.object(self.chrome, '_execute_compatible_query', fake_query):
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.chrome.get_network_action_predictor(self.tmp, 'Network Action Predictor', [130])
+        self.assertEqual([(r.name, r.url) for r in self.chrome.parsed_artifacts],
+                         [('m', 'https://mail.google.com/')])
 
 
 if __name__ == '__main__':
