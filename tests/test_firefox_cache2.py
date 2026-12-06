@@ -122,7 +122,10 @@ class TestCacheSourceItem(unittest.TestCase):
         os.chdir(self.root)
         self.addCleanup(os.chdir, old_cwd)
         ff.get_cache(os.path.join('export', 'cache2', 'entries'))
-        self.assertEqual(os.path.abspath(entries), ff.parsed_artifacts[0].source_item)
+        # Expected from the working directory as the OS reports it, as abspath() does:
+        # on macOS the temp folder /var/... is a symlink, and that reads /private/var/...
+        expected = os.path.join(os.getcwd(), 'export', 'cache2', 'entries')
+        self.assertEqual(expected, ff.parsed_artifacts[0].source_item)
 
     def test_a_cache_elsewhere_keeps_its_full_path(self):
         entries = os.path.join(self.root, 'Cache', 'abc.default', 'cache2', 'entries')

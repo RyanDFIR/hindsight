@@ -267,7 +267,10 @@ class TestChromeCacheSourceItem(unittest.TestCase):
         old_cwd = os.getcwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, old_cwd)
-        self.assertEqual(os.path.abspath(cache_dir), self.source_item('export'))
+        # Expected from the working directory as the OS reports it, as abspath() does:
+        # on macOS the temp folder /var/... is a symlink, and that reads /private/var/...
+        expected = os.path.join(os.getcwd(), 'export', os.path.basename(cache_dir))
+        self.assertEqual(expected, self.source_item('export'))
 
     @unittest.skipUnless(os.name == 'nt', 'drives are Windows')
     def test_a_cache_on_another_drive_keeps_its_full_path(self):
