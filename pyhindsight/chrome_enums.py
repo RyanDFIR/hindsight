@@ -133,7 +133,10 @@ DOWNLOAD_STATE = {
     # Download has been canceled.
     2: 'Canceled',
 
-    # '3' was the old 'Interrupted' code until a bugfix in Chrome v22. 22+ it's '4'
+    # 3 was DownloadItem::REMOVING in the old enum, and a bug wrote it to the database in
+    # place of INTERRUPTED (crbug.com/140687). Chrome 23's migration rewrote those rows to
+    # 4, so a 3 that survives in a profile is one of those leftovers, and it is read as an
+    # interruption.
     3: 'Interrupted',
 
     # This state indicates that the download has been interrupted.
