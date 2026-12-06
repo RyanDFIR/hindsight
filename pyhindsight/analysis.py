@@ -3714,7 +3714,7 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('download'):
