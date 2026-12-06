@@ -2132,8 +2132,18 @@ class Firefox(WebBrowser):
             log.error(f' - Could not read cache directory: {e}')
             return None
 
-        source_item = utils.relpath(cache_entries_dir, self.profile_path) \
-            if cache_entries_dir.startswith(self.profile_path) else cache_entries_dir
+        # Relative only when the cache directory is really inside the profile. A
+        # bare startswith() also matched a sibling that merely shares the prefix, so
+        # <profile>-backup/cache2/entries came out as '..\\abc.default-backup\\...'
+        # rather than as its own path. utils.relpath() compares like with like, so a
+        # plain path still matches the extended-length profile_path Windows gives us.
+        try:
+            relative = utils.relpath(cache_entries_dir, self.profile_path)
+        except ValueError:  # a different drive on Windows
+            relative = os.pardir
+        inside = relative != os.pardir and not relative.startswith(os.pardir + os.sep)
+        source_item = relative if inside else cache_entries_dir
+
         skipped = 0
         recovery_counts = {}
         for name in names:
