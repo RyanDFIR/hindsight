@@ -182,6 +182,38 @@ class TestFirefoxMapKeys(unittest.TestCase):
         value = firefox_map((sc_pair(Firefox._SC_BACK_REFERENCE, 0), sc_string('self')))
         self.assertEqual({'<circular reference>': 'self'}, self.render(value))
 
+    def test_a_boolean_key_stays_apart_from_one_and_zero(self):
+        # Python treats True as 1 and False as 0, so typed keys alone would merge them.
+        value = firefox_map((sc_int(1), sc_string('one')),
+                            (sc_pair(Firefox._SC_BOOLEAN, 1), sc_string('true')),
+                            (sc_int(0), sc_string('zero')),
+                            (sc_pair(Firefox._SC_BOOLEAN, 0), sc_string('false')))
+        self.assertEqual({'1': 'one', 'true': 'true', '0': 'zero', 'false': 'false'},
+                         self.render(value))
+
+    def test_a_bigint_key_stays_apart_from_the_same_number(self):
+        # new Map([[1, 'number'], [1n, 'bigint']]): both read as the Python int 1.
+        bigint_one = sc_pair(Firefox._SC_BIGINT, 1) + struct.pack('<Q', 1)
+        value = firefox_map((sc_int(1), sc_string('number')),
+                            (bigint_one, sc_string('bigint')))
+        self.assertEqual({'<map entries>': [[1, 'number'], [1, 'bigint']]},
+                         self.render(value))
+
+    def test_two_equal_date_keys_keep_both_entries(self):
+        # Two Date objects are two keys, even holding the same time.
+        date_zero = sc_pair(Firefox._SC_DATE_OBJECT) + struct.pack('<d', 0)
+        value = firefox_map((date_zero, sc_string('first')), (date_zero, sc_string('second')))
+        self.assertEqual({'<map entries>': [['1970-01-01T00:00:00.000', 'first'],
+                                            ['1970-01-01T00:00:00.000', 'second']]},
+                         self.render(value))
+
+    def test_an_undefined_key_stays_apart_from_its_marker_string(self):
+        value = firefox_map((sc_pair(Firefox._SC_UNDEFINED), sc_string('undefined')),
+                            (sc_string('<undefined>'), sc_string('string')))
+        self.assertEqual({'<map entries>': [['<undefined>', 'undefined'],
+                                            ['<undefined>', 'string']]},
+                         self.render(value))
+
 
 class TestBothBrowsersRenderTheSameJson(unittest.TestCase):
     """Chrome wrote an IndexedDB value as Python's repr, Firefox as JSON cut at 2,000

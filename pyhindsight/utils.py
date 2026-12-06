@@ -348,12 +348,13 @@ def format_http_headers(pairs):
 
 
 class ObjectMapKey(object):
-    """A JS object or array used as a Map key.
+    """A JS Map key a Python dict would mishandle as a plain key.
 
-    Python can't use a dict or list as a dict key, but a JS Map can, and it holds such
-    a key by identity: two Map keys that look alike are still two entries. This wrapper
-    hashes and compares by identity too, so a reader can keep every entry, and
-    render_indexeddb_value writes the value it wraps.
+    A Map holds an object key by identity, so two that look alike (two {} or two equal
+    Dates) are two entries, and Python can't use a dict or list as a key at all. Some
+    primitives would merge in Python though they are distinct in a Map: true with 1,
+    the BigInt 1n with the number 1. This wrapper hashes and compares by identity, so a
+    reader keeps every entry, and render_indexeddb_value writes the value it wraps.
     """
     __slots__ = ('value',)
 
@@ -390,8 +391,8 @@ def render_indexeddb_value(value):
     - a map whose keys collide once made strings (a JS Map holding both 1 and "1"):
       {"<map entries>": [[key, value], ...]}, each key keeping its own JSON type, since
       an object would keep only one of the colliding entries.
-    - an ObjectMapKey (a JS object or array used as a Map key): the value it wraps. As
-      a key its name is that value's JSON text; two that render alike collide as above.
+    - an ObjectMapKey (a Map key held by identity): the value it wraps. As a key its
+      name is that value's JSON text; two that render alike collide as above.
     - anything else, JavaScript's undefined among them: its str() as a JSON string.
 
     A value nested too deeply for Python's recursion limit renders as the JSON string

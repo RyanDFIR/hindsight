@@ -2528,11 +2528,13 @@ class Firefox(WebBrowser):
                     t3, d3, p3 = self._pair()
                     # Keys stay typed, as Chrome's reader keeps them, so the number 1
                     # and the string "1" are two entries, as they are in the Map, and
-                    # the renderer can write both (#444). An object or array key can't
-                    # be a dict key, so it is held by identity, as JS holds it.
-                    try:
-                        hash(k)
-                    except TypeError:
+                    # the renderer can write both (#444). Only numbers, strings and
+                    # null are keyed by value. Any other key is held by identity:
+                    # objects because a Map holds them that way (two equal Dates are
+                    # two keys), and booleans, BigInts and undefined because Python
+                    # would merge them with a number or a marker string (True == 1).
+                    if not (t2 < sc._SC_HEADER or
+                            t2 in (sc._SC_INT32, sc._SC_STRING, sc._SC_NULL)):
                         k = utils.ObjectMapKey(k)
                     m[k] = self._value(t3, d3, p3)
                 return m
