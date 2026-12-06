@@ -349,9 +349,17 @@ class TestTypesJsonCannotHold(unittest.TestCase):
         self.assertEqual('123456789012345678901234567890',
                          render_indexeddb_value(123456789012345678901234567890))
 
+    def use_digit_limit(self, limit):
+        """Set Python's int-to-decimal digit limit for this test, and restore it after.
+        It is process-wide and can be changed by PYTHONINTMAXSTRDIGITS or -X
+        int_max_str_digits, so the tests below must not rely on the default."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(limit)
+
     def test_an_integer_too_long_for_decimal_renders_as_hex(self):
         # Python won't write more than sys.get_int_max_str_digits() decimal digits;
         # json.dumps raising there would abort the whole SQLite or JSONL export.
+        self.use_digit_limit(4300)
         huge = 1 << 20000  # about 6,000 decimal digits
         for cls in (Chrome, Firefox):
             with self.subTest(browser=cls.__name__):
@@ -359,13 +367,20 @@ class TestTypesJsonCannotHold(unittest.TestCase):
         self.assertEqual(hex(-huge), self.render(-huge))
 
     def test_a_long_integer_python_can_still_write_stays_a_number(self):
-        just_under = 10 ** (sys.get_int_max_str_digits() - 1)
+        self.use_digit_limit(4300)
+        just_under = 10 ** 4299  # 4,300 digits
         self.assertEqual(just_under, self.render(just_under))
+
+    def test_with_no_digit_limit_a_huge_integer_stays_a_number(self):
+        self.use_digit_limit(0)
+        huge = 1 << 20000
+        self.assertEqual(huge, self.render(huge))
 
     def test_a_firefox_bigint_too_long_for_decimal_renders_as_hex(self):
         # A BigInt of 300 64-bit words, about 5,780 digits, as a Map key and as a value.
         # As a key, it used to fail at decode time, which kept a diagnostic for that
         # record; typed keys moved the failure to export time (#444).
+        self.use_digit_limit(4300)
         words = 300
         bigint = sc_pair(Firefox._SC_BIGINT, words) + b'\xff' * (8 * words)
         expected = hex((1 << (64 * words)) - 1)
