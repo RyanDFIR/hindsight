@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import typing
 import urllib.parse
@@ -40,6 +41,38 @@ def spinner_name(console):
     "dots" frames are Braille. On a cp1252 stream those frames are what raises.
     """
     return 'line' if console.options.ascii_only else 'dots'
+
+
+# What --progress accepts. "auto" resolves to "live" or "plain"; see resolve_progress_mode.
+PROGRESS_MODES = ('auto', 'plain', 'none')
+
+
+def resolve_progress_mode(mode, stream=None):
+    """The progress output to use: "live", "plain" or "none".
+
+    "auto" (or None) is the live table when `stream` (stdout by default) is a terminal
+    and plain lines otherwise, as ls, git and pip decide. A table redrawn in place is
+    for someone watching it; piped, redirected or in CI, it is not a log, and one line
+    per artifact can be grepped and diffed across runs.
+    """
+    if mode not in (None, 'auto'):
+        return mode
+    stream = sys.stdout if stream is None else stream
+    try:
+        return 'live' if stream.isatty() else 'plain'
+    except (AttributeError, ValueError):  # no isatty(), or a closed stream
+        return 'plain'
+
+
+def write_plain_line(text):
+    """Write one line of plain progress to stdout.
+
+    ASCII by construction, so it is safe on any stream encoding without relying on
+    utils.make_stdout_resilient() to rescue it: anything else, such as a non-ASCII
+    profile path, is written as a backslash escape. Flushed at once, so a reader of the
+    pipe sees each artifact as it finishes.
+    """
+    print(text.encode('ascii', 'backslashreplace').decode('ascii'), flush=True)
 
 
 # Every collection a parser can deliver results into. The driver snapshots their sizes
@@ -294,15 +327,15 @@ class ProcessingDisplay:
         artifact_filter = self.browser.artifact_filter
         if artifact_filter and not artifact_filter.should_parse(artifact):
             artifact_filter.note_skipped(artifact)
-            self.browser.record_artifact(
+            result = self.browser.record_artifact(
                 count_key, label=display_label, status=ARTIFACT_STATUS_SKIPPED)
             log.info(f' - Skipping {label} ({artifact}); excluded by artifact filter')
             group_rows.append((display_label, 'skipped', None))
-            self._live.update(self._build_live_view())
+            self._row_finished(display_label, 'skipped', result)
             return
 
         group_rows.append((display_label, _SPINNER, None))
-        self._live.update(self._build_live_view())
+        self._row_started(display_label)
 
         sizes_before = self.browser.collection_sizes()
         self.browser.last_open_failure = None
@@ -371,6 +404,18 @@ class ProcessingDisplay:
             log.info(f' - {display_label}: parsed {result.count}')
 
         group_rows[-1] = (display_label, cell, self._unparsed_note(result))
+        self._row_finished(display_label, cell, result)
+
+    # How a row is shown. run() records every result the same way whichever display is
+    # in use; only these, and entering and leaving, differ between them.
+
+    def _row_started(self, label):
+        """An artifact's parser is about to run."""
+        self._live.update(self._build_live_view())
+
+    def _row_finished(self, label, cell, result):
+        """An artifact is done. `cell` is what its Parsed column shows: a count,
+        "Failed" or "skipped"."""
         self._live.update(self._build_live_view())
 
     @staticmethod
@@ -522,6 +567,132 @@ class ProcessingDisplay:
         return text
 
 
+class PlainProcessingDisplay(ProcessingDisplay):
+    """One line per artifact as it finishes, for output that is not a terminal (#339).
+
+    The same results as the live table, in the same order: the profile once, then for
+    each artifact its group, label, what the Parsed column shows, and what went unparsed.
+    Nothing is written while a parser runs, so two runs over the same evidence write the
+    same lines and can be diffed.
+    """
+
+    def __enter__(self):
+        write_plain_line(f'Profile: {self.browser.display_profile_path} '
+                         f'({self.browser.browser_name} v{self.browser.display_version})')
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def _row_started(self, label):
+        pass
+
+    def _row_finished(self, label, cell, result):
+        line = f'[{self.current_group}] {label}: {cell}'
+        unparsed = result.describe_unparsed() if result is not None else ''
+        if unparsed:
+            line += f' ({unparsed})'
+        write_plain_line(line)
+
+
+class QuietProcessingDisplay(ProcessingDisplay):
+    """No progress output at all. Results are recorded exactly as with the others."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def _row_started(self, label):
+        pass
+
+    def _row_finished(self, label, cell, result):
+        pass
+
+
+PROCESSING_DISPLAYS = {
+    'live': ProcessingDisplay,
+    'plain': PlainProcessingDisplay,
+    'none': QuietProcessingDisplay,
+}
+
+
+class PluginDisplay:
+    """Progress for the plugin runs, in the same three modes as ProcessingDisplay.
+
+    The command line and the web interface each run the plugins with their own loop;
+    both report through this, so --progress covers the whole run and not only the
+    parsers. Used as a context manager:
+
+        with PluginDisplay(mode) as display:
+            display.started(name, version)
+            display.finished(name, version, items)          # or failed=True
+    """
+
+    def __init__(self, mode='live', console=None):
+        self.mode = mode
+        self.console = console or rich.console.Console()
+        self.rows = []
+        self._live = None
+
+    def __enter__(self):
+        if self.mode == 'live':
+            self._live = rich.live.Live(self._build_table(), console=self.console,
+                                        refresh_per_second=6)
+            self._live.__enter__()
+        return self
+
+    def __exit__(self, *exc_info):
+        # As in ProcessingDisplay.__exit__: tearing down must not replace an exception
+        # that is already propagating.
+        if self._live is not None:
+            try:
+                self._live.__exit__(*exc_info)
+            except Exception:
+                log.debug('Could not tear down the live plugin display', exc_info=True)
+        return False
+
+    def started(self, name, version):
+        self.rows.append((name, version, _SPINNER, False))
+        self._refresh()
+
+    def finished(self, name, version, result, failed=False):
+        """A plugin is done: `result` is what it returned, or why it failed."""
+        row = (name, version, result, failed)
+        if self.rows and self.rows[-1][:2] == (name, version) and self.rows[-1][2] is _SPINNER:
+            self.rows[-1] = row
+        else:
+            self.rows.append(row)  # one that failed to import never started
+        self._refresh()
+        if self.mode == 'plain':
+            write_plain_line(f'Plugin: {name} (v{version}): {result}')
+
+    def _refresh(self):
+        if self._live is not None:
+            self._live.update(self._build_table())
+
+    def _build_table(self):
+        table = rich.table.Table(show_header=False, box=None, expand=False)
+        table.add_column(justify="right", min_width=44)
+        table.add_column(justify="center", min_width=30)
+        for name, version, result, failed in self.rows:
+            label = rich.text.Text()
+            label.append(f"{name} ")
+            label.append(f"(v{version}):", style="dim")
+            if result is _SPINNER:
+                cell = rich.spinner.Spinner(spinner_name(self.console))
+            elif failed:
+                cell = rich.text.Text(f"- {result} -", style="red")
+            else:
+                cell = rich.text.Text()
+                cell.append("- ", style="dim")
+                cell.append(f"{result}")
+                cell.append(" -", style="dim")
+            table.add_row(label, cell)
+        return rich.align.Align.center(table)
+
+
 class _DisplayPathFilter(logging.Filter):
     """Put a browser's paths back in the form they were given, in each record logged.
 
@@ -571,6 +742,9 @@ class WebBrowser(object):
         # (read through, shown as) for any other directory a parser finds outside both,
         # such as a Firefox cache that Windows keeps beside the profile.
         self.display_path_aliases = []
+        # "live", "plain" or "none": which progress display processing_display() gives.
+        # AnalysisSession sets it from --progress; see resolve_progress_mode.
+        self.progress_mode = 'live'
         self.version = version
         self.display_version = display_version
         self.timezone = timezone
@@ -814,14 +988,15 @@ class WebBrowser(object):
         return pretty_name
 
     def processing_display(self, group_order):
-        """Return a live, grouped progress display for use as a context manager.
+        """Return the grouped progress display for use as a context manager.
 
         ``group_order`` is this browser's own ordered list of group labels. The
         browser's ``process()`` keeps full ownership of file-presence gating and
-        which parsers run; this only drives the shared presentation. See
+        which parsers run; this only drives the shared presentation. Which display
+        follows ``progress_mode``: the live table, plain lines, or none. See
         ``ProcessingDisplay``.
         """
-        return ProcessingDisplay(self, group_order)
+        return PROCESSING_DISPLAYS[self.progress_mode](self, group_order)
 
     @staticmethod
     def format_profile_path(profile_path):

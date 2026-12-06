@@ -21,14 +21,13 @@ import pyhindsight
 import pyhindsight.plugins
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.artifact_filter import ArtifactFilter, UnknownArtifactError, format_catalog
+from pyhindsight.browsers.webbrowser import PROGRESS_MODES, PluginDisplay, resolve_progress_mode
 from pyhindsight.logging_setup import DEFAULT_LOG_LEVEL, LOG_LEVELS, configure_logging
 from pyhindsight.utils import (default_work_dir, get_rich_banner, make_stdout_resilient,
                                normalize_profile_path, parse_timezone)
 
 import rich.align
 import rich.console
-import rich.live
-import rich.spinner
 import rich.table
 import rich.text
 
@@ -125,6 +124,11 @@ The Chrome Profile folder default locations are:
                              'opened, as opening one in place can change it.')
     parser.add_argument('--temp_dir', default=os.path.join(default_work_dir(), 'hindsight-temp'),
                         help='If files are copied before being opened, use this directory as the copy destination')
+    parser.add_argument('--progress', choices=PROGRESS_MODES, default='auto',
+                        help='How to show progress while parsing and running plugins. "plain" writes one '
+                             'line per artifact and plugin as it finishes, in ASCII, for logs, pipes and '
+                             'CI; "none" shows no progress; "auto" (the default) shows the live table on '
+                             'a terminal and plain lines when stdout is redirected.')
 
     # --list-artifacts is informational and shouldn't require -i, so handle it before
     # argparse enforces the required arguments.
@@ -244,6 +248,9 @@ def main():
     analysis_session.no_copy = args.nocopy
     analysis_session.temp_dir = args.temp_dir
     analysis_session.log_path = args.log
+    # Resolved once, so the parsers and the plugins below show the same kind of progress.
+    progress_mode = resolve_progress_mode(args.progress)
+    analysis_session.progress_mode = progress_mode
 
     # Set up logging. See pyhindsight.logging_setup for why the root logger is left
     # at WARNING and only Hindsight's own loggers carry the requested level.
@@ -301,45 +308,16 @@ def main():
             console.print(f"\n Fatal Error '{analysis_session.fatal_error}'", style="bold red")
         sys.exit(1)
 
-    console.rule("Running Plugins", style="green")
-    console.print()
+    if progress_mode != 'none':
+        console.rule("Running Plugins", style="green")
+        console.print()
     log.info("Plugins:")
     completed_plugins = []
-    plugin_rows = []
-
-    def build_plugin_table():
-        table = rich.table.Table(show_header=False, box=None, expand=False)
-        table.add_column(justify="right", min_width=44)
-        table.add_column(justify="center", min_width=30)
-        for row in plugin_rows:
-            table.add_row(*row)
-        return rich.align.Align.center(table)
-
-    def update_plugin_table(live):
-        if live:
-            live.update(build_plugin_table())
-
-    def format_plugin_name(name, version):
-        text = rich.text.Text()
-        text.append(f"{name} ")
-        text.append(f"(v{version}):", style="dim")
-        return text
-
-    def format_plugin_result(items):
-        text = rich.text.Text()
-        text.append("- ", style="dim")
-        text.append(f"{items}")
-        text.append(" -", style="dim")
-        return text
-
-    def running_status():
-        return rich.spinner.Spinner("dots")
-
-    live = rich.live.Live(build_plugin_table(), console=console, refresh_per_second=6)
-
-    # First run built-in plugins that ship with Hindsight
-    log.info(" Built-in Plugins:")
-    with live:
+    # Built-in and custom plugins share one display. The custom ones used to run after
+    # the live table had closed, so their rows were never shown.
+    with PluginDisplay(progress_mode, console) as display:
+        # First run built-in plugins that ship with Hindsight
+        log.info(" Built-in Plugins:")
         for plugin in pyhindsight.plugins.__all__:
             # Check to see if we've already run this plugin (likely from a different path)
             if plugin in completed_plugins:
@@ -350,8 +328,7 @@ def main():
                 module = importlib.import_module(f'pyhindsight.plugins.{plugin}')
             except ImportError as e:
                 log.error(f' - Error: {e}')
-                plugin_rows.append((format_plugin_name(plugin, "unknown"), rich.text.Text("- import failed -", style="red")))
-                update_plugin_table(live)
+                display.finished(plugin, "unknown", "import failed", failed=True)
                 continue
             except Exception as e:
                 log.error(f' - Exception in {plugin} plugin: {e}')
@@ -359,49 +336,42 @@ def main():
 
             try:
                 log.info(f" - Running '{module.friendlyName}' plugin")
-                plugin_rows.append((format_plugin_name(module.friendlyName, module.version), running_status()))
-                update_plugin_table(live)
+                display.started(module.friendlyName, module.version)
                 parsed_items = module.plugin(analysis_session)
-                plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), format_plugin_result(parsed_items))
-                update_plugin_table(live)
+                display.finished(module.friendlyName, module.version, parsed_items)
                 log.info(f' - Completed; {parsed_items}')
                 completed_plugins.append(plugin)
             except Exception as e:
-                plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), rich.text.Text("- failed -", style="red"))
-                update_plugin_table(live)
+                display.finished(module.friendlyName, module.version, "failed", failed=True)
                 log.info(f' - Failed; {e}')
 
-    # Then run any custom user-provided plugins. pyhindsight.plugins.custom_plugin_dirs()
-    # says where they are looked for.
-    log.info(" Custom Plugins:")
+        # Then run any custom user-provided plugins. pyhindsight.plugins.custom_plugin_dirs()
+        # says where they are looked for.
+        log.info(" Custom Plugins:")
 
-    for plugin, plugin_dir in pyhindsight.plugins.find_custom_plugins():
-        # The full path, so the log shows which file ran.
-        log.info(f" - Loading custom plugin '{plugin}' from {os.path.join(plugin_dir, plugin + '.py')}")
-        try:
-            module = pyhindsight.plugins.load_custom_plugin(plugin, plugin_dir)
-        except ImportError as e:
-            log.error(f' - Error: {e}')
-            plugin_rows.append((format_plugin_name(plugin, "unknown"), rich.text.Text("- import failed -", style="red")))
-            update_plugin_table(None)
-            continue
-        except Exception as e:
-            log.error(f' - Exception in {plugin} plugin: {e}')
-            continue
+        for plugin, plugin_dir in pyhindsight.plugins.find_custom_plugins():
+            # The full path, so the log shows which file ran.
+            log.info(f" - Loading custom plugin '{plugin}' from {os.path.join(plugin_dir, plugin + '.py')}")
+            try:
+                module = pyhindsight.plugins.load_custom_plugin(plugin, plugin_dir)
+            except ImportError as e:
+                log.error(f' - Error: {e}')
+                display.finished(plugin, "unknown", "import failed", failed=True)
+                continue
+            except Exception as e:
+                log.error(f' - Exception in {plugin} plugin: {e}')
+                continue
 
-        try:
-            log.info(f" - Running '{module.friendlyName}' plugin")
-            plugin_rows.append((format_plugin_name(module.friendlyName, module.version), running_status()))
-            update_plugin_table(None)
-            parsed_items = module.plugin(analysis_session)
-            plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), format_plugin_result(parsed_items))
-            update_plugin_table(None)
-            log.info(f' - Completed; {parsed_items}')
-            completed_plugins.append(plugin)
-        except Exception as e:
-            plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), rich.text.Text("- failed -", style="red"))
-            update_plugin_table(None)
-            log.info(f' - Failed; {e}')
+            try:
+                log.info(f" - Running '{module.friendlyName}' plugin")
+                display.started(module.friendlyName, module.version)
+                parsed_items = module.plugin(analysis_session)
+                display.finished(module.friendlyName, module.version, parsed_items)
+                log.info(f' - Completed; {parsed_items}')
+                completed_plugins.append(plugin)
+            except Exception as e:
+                display.finished(module.friendlyName, module.version, "failed", failed=True)
+                log.info(f' - Failed; {e}')
 
     # Check if output directory exists; attempt to create if it doesn't
     if os.path.dirname(analysis_session.output_name) != "" \

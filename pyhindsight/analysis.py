@@ -17,17 +17,12 @@ from pyhindsight.browsers import chromium_schema_versions
 from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.firefox import Firefox
 from pyhindsight.browsers.webbrowser import (
-    ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, WebBrowser, spinner_name,
-    timeline_sort_key)
+    ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, PluginDisplay, WebBrowser,
+    resolve_progress_mode, timeline_sort_key)
 from pyhindsight.lib import etag
 from pyhindsight.utils import friendly_date, normalize_profile_path, parse_timezone, to_datetime
 import pyhindsight.plugins
-import rich.align
 import rich.console
-import rich.live
-import rich.spinner
-import rich.table
-import rich.text
 
 log = logging.getLogger(__name__)
 
@@ -948,6 +943,9 @@ class AnalysisSession(object):
         # by every profile's browser object, so its record of what was skipped covers
         # the whole run.
         self.artifact_filter = artifact_filter or ArtifactFilter()
+        # --progress: "auto", "plain" or "none". "auto" is the live table on a terminal
+        # and plain lines otherwise; see webbrowser.resolve_progress_mode.
+        self.progress_mode = 'auto'
         self.parsed_storage = parsed_storage
         self.parsed_extension_data = []
         self.parsed_sync_data = parsed_sync_data
@@ -1604,6 +1602,7 @@ class AnalysisSession(object):
                                           no_copy=self.no_copy, temp_dir=self.temp_dir,
                                           originator_guids=self.originator_guids,
                                           artifact_filter=self.artifact_filter)
+                browser_analysis.progress_mode = resolve_progress_mode(self.progress_mode)
                 browser_analysis.process(api_keys=self.api_keys)
                 self.absorb_browser_analysis(found_profile_path, browser_analysis)
 
@@ -1613,6 +1612,7 @@ class AnalysisSession(object):
                                            timezone=self.timezone,
                                            no_copy=self.no_copy, temp_dir=self.temp_dir,
                                            artifact_filter=self.artifact_filter)
+                browser_analysis.progress_mode = resolve_progress_mode(self.progress_mode)
                 browser_analysis.process()
                 self.absorb_browser_analysis(found_profile_path, browser_analysis)
 
@@ -1745,43 +1745,16 @@ class AnalysisSession(object):
     def run_plugins(self):
         log.info("Selected plugins: " + str(self.selected_plugins))
         completed_plugins = []
-        plugin_rows = []
         console = rich.console.Console()
+        mode = resolve_progress_mode(self.progress_mode)
 
-        def format_plugin_name(name, version):
-            text = rich.text.Text()
-            text.append(f"{name} ")
-            text.append(f"(v{version}):", style="dim")
-            return text
-
-        def format_plugin_result(items):
-            text = rich.text.Text()
-            text.append("- ", style="dim")
-            text.append(f"{items}")
-            text.append(" -", style="dim")
-            return text
-
-        def running_status():
-            return rich.spinner.Spinner(spinner_name(console))
-
-        def build_plugin_table():
-            table = rich.table.Table(show_header=False, box=None, expand=False)
-            table.add_column(justify="right", min_width=44)
-            table.add_column(justify="center", min_width=30)
-            for row in plugin_rows:
-                table.add_row(*row)
-            return rich.align.Align.center(table)
-
-        def update_plugin_table(live):
-            if live:
-                live.update(build_plugin_table())
-
-        console.rule("Running Plugins", style="green")
-        console.print()
+        if mode != 'none':
+            console.rule("Running Plugins", style="green")
+            console.print()
 
         custom_plugins = pyhindsight.plugins.find_custom_plugins()
 
-        with rich.live.Live(build_plugin_table(), console=console, refresh_per_second=6) as live:
+        with PluginDisplay(mode, console) as display:
             for plugin in self.selected_plugins:
 
                 # First check built-in plugins that ship with Hindsight
@@ -1798,23 +1771,19 @@ class AnalysisSession(object):
                             module = importlib.import_module(f"pyhindsight.plugins.{plugin}")
                         except ImportError as e:
                             log.error(f" - Error: {e}")
-                            plugin_rows.append((format_plugin_name(plugin, "unknown"), rich.text.Text("- import failed -", style="red")))
-                            update_plugin_table(live)
+                            display.finished(plugin, "unknown", "import failed", failed=True)
                             continue
                         try:
                             log.info(f" - Running '{module.friendlyName}' plugin")
-                            plugin_rows.append((format_plugin_name(module.friendlyName, module.version), running_status()))
-                            update_plugin_table(live)
+                            display.started(module.friendlyName, module.version)
                             parsed_items = module.plugin(self)
-                            plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), format_plugin_result(parsed_items))
-                            update_plugin_table(live)
+                            display.finished(module.friendlyName, module.version, parsed_items)
                             self.plugin_results[plugin] = [module.friendlyName, module.version, parsed_items]
                             log.info(f" - Completed; {parsed_items}")
                             completed_plugins.append(plugin)
                             break
                         except Exception as e:
-                            plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), rich.text.Text("- failed -", style="red"))
-                            update_plugin_table(live)
+                            display.finished(module.friendlyName, module.version, "failed", failed=True)
                             self.plugin_results[plugin] = [module.friendlyName, module.version, 'failed']
                             log.info(f" - Failed; {e}")
 
@@ -1834,25 +1803,21 @@ class AnalysisSession(object):
                         module = pyhindsight.plugins.load_custom_plugin(plugin, plugin_dir)
                     except ImportError as e:
                         log.error(f" - Error: {e}")
-                        plugin_rows.append((format_plugin_name(plugin, "unknown"), rich.text.Text("- import failed -", style="red")))
-                        update_plugin_table(live)
+                        display.finished(plugin, "unknown", "import failed", failed=True)
                         continue
                     except Exception as e:
                         log.error(f" - Exception in {plugin} plugin: {e}")
                         continue
                     try:
                         log.info(f" - Running '{module.friendlyName}' plugin")
-                        plugin_rows.append((format_plugin_name(module.friendlyName, module.version), running_status()))
-                        update_plugin_table(live)
+                        display.started(module.friendlyName, module.version)
                         parsed_items = module.plugin(self)
-                        plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), format_plugin_result(parsed_items))
-                        update_plugin_table(live)
+                        display.finished(module.friendlyName, module.version, parsed_items)
                         self.plugin_results[plugin] = [module.friendlyName, module.version, parsed_items]
                         log.info(f" - Completed; {parsed_items}")
                         completed_plugins.append(plugin)
                     except Exception as e:
-                        plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), rich.text.Text("- failed -", style="red"))
-                        update_plugin_table(live)
+                        display.finished(module.friendlyName, module.version, "failed", failed=True)
                         self.plugin_results[plugin] = [module.friendlyName, module.version, 'failed']
                         log.info(f" - Failed; {e}")
 
