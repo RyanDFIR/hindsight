@@ -146,5 +146,42 @@ class TestXlsxNoneSafety(unittest.TestCase):
         self.assertEqual(rows[0][1], 42)
 
 
+class TestXlsxNonTextValues(unittest.TestCase):
+    """A number or BLOB in a text column is written as text, and the row is kept.
+
+    SQLite doesn't enforce column types. A number used to stop the row at that column
+    (len() raised), and short bytes got past write_string but failed the whole workbook
+    when it was saved.
+    """
+
+    def _row(self, value, writer='write_string'):
+        workbook, buffer = _build_workbook()
+        worksheet = workbook.add_worksheet('values')
+        worksheet.write_string(0, 0, 'before')
+        getattr(worksheet, writer)(0, 1, value)
+        worksheet.write_string(0, 2, 'after')
+        workbook.close()
+        return next(openpyxl.load_workbook(io.BytesIO(buffer.getvalue())).active.iter_rows(values_only=True))
+
+    def test_numbers_are_written_as_their_text(self):
+        for value, shown in ((12345, '12345'), (1.5, '1.5'), (True, 'True')):
+            with self.subTest(value=value):
+                self.assertEqual(self._row(value), ('before', shown, 'after'))
+
+    def test_bytes_are_written_escaped(self):
+        for value in (b'abc', bytearray(b'a\x00\xff'), memoryview(b' x ')):
+            with self.subTest(value=value):
+                self.assertEqual(self._row(value), ('before', repr(bytes(value)), 'after'))
+
+    def test_long_bytes_are_truncated_like_text(self):
+        cell = self._row(b'x' * 40000)[1]
+        self.assertEqual(len(cell), NoneSafeWorksheet.MAX_CELL_LENGTH)
+        self.assertTrue(cell.startswith("b'xxx"))
+        self.assertTrue(cell.endswith(NoneSafeWorksheet.TRUNCATION_SUFFIX))
+
+    def test_bytes_through_generic_write(self):
+        self.assertEqual(self._row(b'abc', writer='write'), ('before', "b'abc'", 'after'))
+
+
 if __name__ == '__main__':
     unittest.main()

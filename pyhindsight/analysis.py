@@ -63,9 +63,27 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
             return self.write_blank(row, col, None, cell_format)
         return super().write_string(row, col, string, cell_format)
 
+    @staticmethod
+    def cell_text(value):
+        """A non-text value from a text column, as the text the cell shows.
+
+        SQLite doesn't enforce column types, so a damaged or edited database can leave
+        a number or a BLOB in a column Chrome only writes text to. A number would stop
+        the row partway (len() raises), and bytes would get past write_string and then
+        fail the whole workbook when it is saved. Bytes are shown as Python's escaped
+        form (b'...'), which keeps every byte and marks the value as binary; anything
+        else as str(). Only the cell changes: the parsed value, and JSONL and SQLite,
+        keep the original.
+        """
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            return repr(bytes(value))
+        return str(value)
+
     def _write_string(self, row, col, string, cell_format=None):
         # write_string() and write()'s string branch both funnel through here, so
         # patching this one spot marks truncation for every string-writing path.
+        if not isinstance(string, str):
+            string = self.cell_text(string)
         max_units = self.MAX_CELL_LENGTH
         # Each code point costs at most two units, so short strings always fit.
         if len(string) > max_units // 2 and (
