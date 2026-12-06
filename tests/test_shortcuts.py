@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 import io
 import json
@@ -169,6 +170,41 @@ class TestShortcuts(unittest.TestCase):
         self.assertIsNone(rows['mail'].timestamp)
         encoded = json.loads(json.dumps(rows['mail'], cls=HindsightEncoder))
         self.assertEqual(encoded['timestamp_desc'], 'Not a time')
+
+    def test_jsonl_infinite_hits_are_text(self):
+        # SQLite reads 1e999 in the INTEGER column as REAL infinity; strict JSON has no number for it.
+        self._make(SCHEMA_V2, [MAIL[:13] + (1e999,), OCTOPUS[:13] + (-1e999,)])
+        _, rows = self._parse()
+        mail = json.loads(json.dumps(rows['mail'], cls=HindsightEncoder), parse_constant=self.fail)
+        octopus = json.loads(json.dumps(rows['new octopus'], cls=HindsightEncoder),
+                             parse_constant=self.fail)
+        self.assertEqual(mail['number_of_hits'], 'Infinity')
+        self.assertTrue(mail['message'].endswith('(times chosen: Infinity)'))
+        self.assertEqual(octopus['number_of_hits'], '-Infinity')
+
+    def test_rows_read_before_a_read_error_are_kept(self):
+        self._make(SCHEMA_V2, [MAIL, OCTOPUS])
+        real_query = self.chrome._execute_compatible_query
+
+        class FailingCursor:
+            # Yields the first row, then fails as a corrupt later page would.
+            def __init__(self, cursor):
+                self.cursor = cursor
+                self.connection = cursor.connection
+
+            def __iter__(self):
+                yield next(iter(self.cursor))
+                raise sqlite3.DatabaseError('database disk image is malformed')
+
+        @contextlib.contextmanager
+        def failing_query(*args, **kwargs):
+            with real_query(*args, **kwargs) as cursor:
+                yield FailingCursor(cursor)
+
+        with mock.patch.object(self.chrome, '_execute_compatible_query', failing_query):
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.chrome.get_shortcuts(self.tmp, 'Shortcuts', [130])
+        self.assertEqual([r.name for r in self.chrome.parsed_artifacts], ['mail'])
 
     def test_jsonl(self):
         self._make(SCHEMA_V2, [MAIL])

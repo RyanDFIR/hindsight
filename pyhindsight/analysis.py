@@ -4,6 +4,7 @@ import collections
 import json
 import re
 import logging
+import math
 import os
 import sqlite3
 import sys
@@ -756,6 +757,11 @@ class HindsightEncoder(json.JSONEncoder):
             if chosen is None:
                 chosen = item.get('url')
             hits = item.get('number_of_hits')
+            # A REAL a damaged database left in the column can be infinite or NaN, which
+            # strict JSON has no number for; it is written as text, as utils does.
+            if isinstance(hits, float) and not math.isfinite(hits):
+                hits = 'NaN' if math.isnan(hits) else ('Infinity' if hits > 0 else '-Infinity')
+                item['number_of_hits'] = hits
             item['message'] = f'Omnibox text "{text}"' if text is not None else 'Omnibox shortcut'
             if chosen is not None:
                 item['message'] += f' -> "{chosen}"'

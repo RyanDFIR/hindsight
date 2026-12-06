@@ -1389,40 +1389,44 @@ class Chrome(WebBrowser):
             if cursor is None:
                 return None
 
-            rows = cursor.fetchall()
             pre_v1 = cursor.connection.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone() is None
 
-            for position, row in enumerate(rows):
-                # A damaged or edited row (a REAL or text type, say) costs only that row.
-                try:
-                    text = row.get('text')
-                    fill_into_edit = row.get('fill_into_edit')
-                    match_type = self.shortcut_match_type(row.get('type'), pre_v1)
-                    document_type = self.shortcut_document_type(row.get('document_type'))
-                    transition = utils.decode_page_transition(row.get('transition'))
-                    # An unreadable time stays empty rather than becoming the 1970 epoch.
-                    raw_time = row.get('last_access_time')
-                    last_access = utils.to_datetime(
-                        raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
-                    if last_access is None and raw_time not in (None, 0, 0xffffffffffffffff):
-                        log.warning(f' - Shortcut row {position} (id {row.get("id")}): '
-                                    f'could not read last_access_time {raw_time!r}')
-                    item = Chrome.OmniboxShortcutItem(
-                        self.profile_path, last_access,
-                        text, fill_into_edit, row.get('url'), contents=row.get('contents'),
-                        description=row.get('description'), keyword=row.get('keyword'),
-                        transition=transition, match_type=match_type, document_type=document_type,
-                        number_of_hits=row.get('number_of_hits'))
-                except Exception as e:
-                    # The position keeps two rows with a NULL id from collapsing into one failure.
-                    unparsed.record(f'shortcut row {position} (id {row.get("id")})',
-                                    f'exception while processing ({e})')
-                    continue
-                item.source_item = source_item
-                results.append(item)
+            # Rows read before a later read error (a corrupt page, say) still go out, so the
+            # driver can report the artifact as partial instead of failed.
+            try:
+                for position, row in enumerate(cursor):
+                    # A damaged or edited row (a REAL or text type, say) costs only that row.
+                    try:
+                        text = row.get('text')
+                        fill_into_edit = row.get('fill_into_edit')
+                        match_type = self.shortcut_match_type(row.get('type'), pre_v1)
+                        document_type = self.shortcut_document_type(row.get('document_type'))
+                        transition = utils.decode_page_transition(row.get('transition'))
+                        # An unreadable time stays empty rather than becoming the 1970 epoch.
+                        raw_time = row.get('last_access_time')
+                        last_access = utils.to_datetime(
+                            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
+                        if last_access is None and raw_time not in (None, 0, 0xffffffffffffffff):
+                            log.warning(f' - Shortcut row {position} (id {row.get("id")}): '
+                                        f'could not read last_access_time {raw_time!r}')
+                        item = Chrome.OmniboxShortcutItem(
+                            self.profile_path, last_access,
+                            text, fill_into_edit, row.get('url'), contents=row.get('contents'),
+                            description=row.get('description'), keyword=row.get('keyword'),
+                            transition=transition, match_type=match_type,
+                            document_type=document_type, number_of_hits=row.get('number_of_hits'))
+                    except Exception as e:
+                        # The position keeps two rows with a NULL id from collapsing into one
+                        # failure.
+                        unparsed.record(f'shortcut row {position} (id {row.get("id")})',
+                                        f'exception while processing ({e})')
+                        continue
+                    item.source_item = source_item
+                    results.append(item)
+            finally:
+                self.parsed_artifacts.extend(results)
 
-        self.parsed_artifacts.extend(results)
         return unparsed.result(len(results))
 
     def get_dips(self, path, database, version):
