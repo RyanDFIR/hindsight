@@ -354,7 +354,9 @@ class ChromiumProfileFolder:
 
         :param host: the host to get
         """
-        if host not in self._indexeddb_databases:
+        if not self._indexeddb_databases or host not in self._indexeddb_databases:
+            # None when the IndexedDB folder is absent and missing_data_ok is set:
+            # asking for a database is then the same as asking for an unknown host.
             raise KeyError(host)
 
         self._lazy_load_indexeddb(host)
