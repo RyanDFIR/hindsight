@@ -2526,11 +2526,17 @@ class Firefox(WebBrowser):
                         break
                     k = self._value(t2, d2, p2)
                     t3, d3, p3 = self._pair()
-                    # A Date key stays a datetime, as Chrome's reader keeps it, so it
-                    # renders as a date and can't merge with a string key that reads
-                    # like str() of it.
-                    m[k if isinstance(k, datetime.datetime) else str(k)] = \
-                        self._value(t3, d3, p3)
+                    # Keys stay typed, as Chrome's reader keeps them, so the number 1
+                    # and the string "1" are two entries, as they are in the Map, and
+                    # the renderer can write both (#444). Only numbers, strings and
+                    # null are keyed by value. Any other key is held by identity:
+                    # objects because a Map holds them that way (two equal Dates are
+                    # two keys), and booleans, BigInts and undefined because Python
+                    # would merge them with a number or a marker string (True == 1).
+                    if not (t2 < sc._SC_HEADER or
+                            t2 in (sc._SC_INT32, sc._SC_STRING, sc._SC_NULL)):
+                        k = utils.ObjectMapKey(k)
+                    m[k] = self._value(t3, d3, p3)
                 return m
             if tag == sc._SC_SET_OBJECT:
                 s = []
