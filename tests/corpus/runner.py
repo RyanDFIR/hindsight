@@ -74,7 +74,8 @@ def run_root(root, temp_dir=None):
         jsonl_path = os.path.join(scratch, 'out.jsonl')
         session.generate_jsonl(jsonl_path)
         data_types = collections.Counter()
-        rows_by_type = collections.defaultdict(list)
+        rows_by_type = collections.defaultdict(_new_field_stats)
+        root_prefix = str(root.resolve()).replace('\\', '/').rstrip('/')
         total = 0
         with open(jsonl_path, encoding='utf-8') as f:
             for line in f:
@@ -82,7 +83,7 @@ def run_root(root, temp_dir=None):
                     record = json.loads(line)
                     data_type = record.get('data_type', '<none>')
                     data_types[data_type] += 1
-                    rows_by_type[data_type].append(record)
+                    _add_row(rows_by_type[data_type], record, root_prefix)
                     total += 1
 
     profiles = {}
@@ -106,34 +107,66 @@ def run_root(root, temp_dir=None):
         'total_records': total,
         'data_types': dict(sorted(data_types.items())),
         'fields': {
-            name: _field_stats(rows) for name, rows in sorted(rows_by_type.items())
+            name: _finalize_field_stats(stats)
+            for name, stats in sorted(rows_by_type.items())
         },
         'profiles': dict(sorted(profiles.items())),
     }
 
 
-def _field_stats(rows):
+def _stable_value(value, root_prefix):
+    """A string value with the corpus root removed, so lengths do not depend on the checkout."""
+    if root_prefix and value.startswith(root_prefix):
+        return "<corpus>" + value[len(root_prefix):]
+    return value
+
+
+def _new_field_stats():
+    """Accumulator for one data_type: no decoded row is retained."""
+    return {'rows': 0, 'presence': {}, 'lengths': {}}
+
+
+def _add_row(stats, row, root_prefix):
+    stats['rows'] += 1
+    for key, value in row.items():
+        stats['presence'][key] = stats['presence'].get(key, 0) + 1
+        if isinstance(value, str):
+            stats['lengths'].setdefault(key, []).append(
+                len(_stable_value(value, root_prefix))
+            )
+
+
+def _field_stats(rows, root_prefix=''):
     """Per-field presence and length statistics for one data_type.
 
     Counts prove a parser still finds rows; they say nothing about whether the
     values are intact. A field that starts arriving truncated keeps every count
     identical, which is how the autofill values were cut to 50 characters
-    without a single test moving. Presence and a max length make that visible.
+    without a single test moving. Presence, a max length and a median make that
+    visible.
     """
-    stats = {}
+    stats = _new_field_stats()
     for row in rows:
-        for key, value in row.items():
-            entry = stats.setdefault(key, {'rows': 0, 'lengths': []})
-            entry['rows'] += 1
-            if isinstance(value, str):
-                entry['lengths'].append(len(value))
-    out = {'rows': len(rows), 'keys': 0, 'max_len': {}, 'median_len': {}}
-    out['keys'] = len(stats)
-    for key, entry in stats.items():
-        if entry['lengths']:
-            lengths = sorted(entry['lengths'])
-            out['max_len'][key] = lengths[-1]
-            out['median_len'][key] = lengths[len(lengths) // 2]
+        _add_row(stats, row, root_prefix)
+    return _finalize_field_stats(stats)
+
+
+def _finalize_field_stats(stats):
+    out = {
+        'rows': stats['rows'],
+        'keys': dict(sorted(stats['presence'].items())),
+        'max_len': {},
+        'median_len': {},
+    }
+    for key, lengths in stats['lengths'].items():
+        ordered = sorted(lengths)
+        middle = len(ordered) // 2
+        if len(ordered) % 2:
+            median = ordered[middle]
+        else:
+            median = (ordered[middle - 1] + ordered[middle]) // 2
+        out['max_len'][key] = ordered[-1]
+        out['median_len'][key] = median
     return out
 
 
@@ -152,19 +185,31 @@ def _field_diff(exp_fields, act_fields):
         exp_rows, act_rows = before.get('rows', 0), after.get('rows', 0)
         if exp_rows != act_rows:
             problems.append(f'{data_type}: rows {exp_rows} -> {act_rows}')
-        exp_keys, act_keys = before.get('max_len', {}), after.get('max_len', {})
-        for gone in sorted(set(exp_keys) - set(act_keys)):
+        exp_presence = before.get('keys', {})
+        act_presence = after.get('keys', {})
+        for gone in sorted(set(exp_presence) - set(act_presence)):
+            problems.append(f'{data_type}: field no longer present: {gone}')
+        for new in sorted(set(act_presence) - set(exp_presence)):
+            problems.append(f'{data_type}: new field: {new}')
+        for key in sorted(set(exp_presence) & set(act_presence)):
+            if exp_presence[key] != act_presence[key]:
+                problems.append(
+                    f'{data_type}.{key}: presence {exp_presence[key]} -> {act_presence[key]}'
+                )
+        exp_len, act_len = before.get('max_len', {}), after.get('max_len', {})
+        for gone in sorted(set(exp_len) - set(act_len)):
             problems.append(f'{data_type}: string field no longer present: {gone}')
-        for new in sorted(set(act_keys) - set(exp_keys)):
+        for new in sorted(set(act_len) - set(exp_len)):
             problems.append(f'{data_type}: new string field: {new}')
-        for key in sorted(set(exp_keys) & set(act_keys)):
-            exp_max, act_max = exp_keys[key], act_keys[key]
-            if exp_max != act_max:
-                problems.append(f'{data_type}.{key}: max length {exp_max} -> {act_max}')
+        for key in sorted(set(exp_len) & set(act_len)):
+            if exp_len[key] != act_len[key]:
+                problems.append(f'{data_type}.{key}: max length {exp_len[key]} -> {act_len[key]}')
             exp_med = before.get('median_len', {}).get(key)
             act_med = after.get('median_len', {}).get(key)
             if exp_med is not None and act_med is not None and exp_med != act_med:
-                problems.append(f'{data_type}.{key}: median length {exp_med} -> {act_med}')
+                problems.append(
+                    f'{data_type}.{key}: median length {exp_med} -> {act_med}'
+                )
     return problems
 
 
