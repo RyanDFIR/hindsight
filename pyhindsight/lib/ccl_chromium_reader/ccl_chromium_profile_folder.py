@@ -122,18 +122,28 @@ class ChromiumProfileFolder:
     def close(self):
         """
         Closes any resources currently open in this profile folder.
+
+        One store refusing to close - an SQLite connection opened on another
+        thread raises on the calling one - must not leave the rest open, so every
+        store is attempted and the first error is raised afterwards.
         """
-        if self._local_storage is not None:
-            self._local_storage.close()
-        if self._session_storage is not None:
-            self._session_storage.close()
-        if self._history is not None:
-            self._history.close()
-        if self._cache is not None:
-            self._cache.close()
+        errors: list[Exception] = []
+        stores = (self._local_storage, self._session_storage,
+                  self._history, self._cache)
+        for store in stores:
+            if store is not None:
+                try:
+                    store.close()
+                except Exception as exc:  # noqa: BLE001 - reported after the sweep
+                    errors.append(exc)
         for idb in (self._indexeddb_databases or {}).values():
             if idb is not None:
-                idb.close()
+                try:
+                    idb.close()
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+        if errors:
+            raise errors[0]
 
     @property
     def localstorage_present(self) -> bool:

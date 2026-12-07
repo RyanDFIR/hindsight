@@ -56,6 +56,23 @@ class TestCloseClosesEveryStore(unittest.TestCase):
         for store in (local, session, idb, history, cache):
             store.close.assert_called_once_with()
 
+    def test_one_store_failing_does_not_leave_the_others_open(self):
+        """A SQLite connection opened on another thread raises when closed here."""
+        local = Mock()
+        cache = Mock()
+        idb = Mock()
+        history = Mock()
+        history.close.side_effect = RuntimeError("SQLite objects created in a thread")
+        folder = _folder(local_storage=local, history=history, cache=cache)
+        folder._indexeddb_databases = {"example.com": idb}
+
+        with self.assertRaises(RuntimeError):
+            folder.close()
+
+        local.close.assert_called_once_with()
+        cache.close.assert_called_once_with()
+        idb.close.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()
