@@ -24,7 +24,9 @@ Prebuilt programs for each release are on the [GitHub releases page](https://git
 | macOS (Apple silicon) | `hindsight-macos-arm64` | `hindsight_gui-macos-arm64` |
 | macOS (Intel) | `hindsight-macos-x86_64` | `hindsight_gui-macos-x86_64` |
 
-These do not include the "View SQLite DB in Browser" feature. See the pip route below for how to get it.
+On Linux and macOS, make the file runnable first: `chmod +x hindsight-linux-x86_64` (use the name of the file you downloaded). The macOS programs are unsigned, so Gatekeeper blocks them at first. To clear that, run `xattr -d com.apple.quarantine <file>`.
+
+These do not include the "View SQLite DB in Browser" feature. It needs a clone of this repository; see below.
 
 ## Install with pip (Manual Installation)
 
