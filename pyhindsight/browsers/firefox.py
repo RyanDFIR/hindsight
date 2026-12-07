@@ -1254,7 +1254,8 @@ class Firefox(WebBrowser):
 
         _closedTabs is newest first, so a tab's position in it shifts as more tabs close
         and is no identity. The same closed tab, saved in several snapshots, is
-        recognised by its window, close time, selected entry and history, recorded once
+        recognised by its window, close time, selected entry, pinned flag and history,
+        recorded once
         with every snapshot it survives in, and given one id, so its Timeline rows from
         each snapshot collapse. Firefox's closedId is not part of that: it can be
         renumbered between sessions, which would split one tab in two. The window is: a
@@ -1283,24 +1284,33 @@ class Firefox(WebBrowser):
         ts_ms = closed.get('closedAt')
         closed_at = None
         if ts_ms:
-            # Only a number is a time: to_datetime turns anything it can't read into
-            # 1970-01-01, which would put a false close on the Timeline.
+            # Firefox saves closedAt as Unix milliseconds (Date.now()), so it is converted
+            # as exactly that. to_datetime guesses the unit from the size of the number
+            # and turns what it can't place into 1970-01-01 or 9999-12-31, either of
+            # which would put a false close on the Timeline. Only a number is a time.
             if isinstance(ts_ms, (int, float)) and not isinstance(ts_ms, bool):
                 try:
-                    closed_at = utils.with_precision(
-                        utils.to_datetime(ts_ms * 1000, self.timezone), 'ms')
-                except (TypeError, ValueError, OverflowError):
+                    closed_at = utils.UNIX_EPOCH + datetime.timedelta(milliseconds=ts_ms)
+                    if self.timezone is not None:
+                        closed_at = closed_at.astimezone(self.timezone)
+                    closed_at = utils.with_precision(closed_at, 'ms')
+                except (ValueError, OverflowError):
                     closed_at = None
             if closed_at is None:
                 # Recorded without a time, not dropped, and said so.
                 log.warning(f' - A closed tab in {source_item} has a closedAt that is not '
                             f'a time ({ts_ms!r}); it is recorded without a close time')
 
+        # As saved: None when Firefox did not say, rather than False.
+        pinned = state.get('pinned')
+        pinned = pinned if isinstance(pinned, bool) else None
+
         closed_tabs = structure.setdefault('closed_tabs', {})
         seen = structure.setdefault('closed_tab_ids', {})
         # As text, so a field of any JSON type, however malformed, can be part of it.
+        # A closed tab's saved state doesn't change, so pinned is part of it too.
         content = json.dumps(
-            [window_id, ts_ms, selected,
+            [window_id, ts_ms, selected, pinned,
              [[nav_idx, e.get('url'), e.get('title')] for nav_idx, e in entries.items()]],
             sort_keys=True, default=repr)
         occurrence = occurrences.get(content, 0)
@@ -1311,13 +1321,11 @@ class Firefox(WebBrowser):
         if tab_id is None:
             tab_id = f'{window_id}.closed{len(seen)}'
             seen[signature] = tab_id
-            pinned = state.get('pinned')
             closed_tabs[tab_id] = {
                 'window_id': window_id,
                 'closed_at': closed_at,
                 'selected_nav_index': selected,
-                # As saved: None when Firefox did not say, rather than False.
-                'pinned': pinned if isinstance(pinned, bool) else None,
+                'pinned': pinned,
                 'sources': [source_label],
             }
             structure['tab_nav_stacks'][tab_id] = {

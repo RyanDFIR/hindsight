@@ -334,6 +334,36 @@ class TestWalkingOneClosedTab(unittest.TestCase):
         self.assertEqual(['https://shop.example/product/a'], [r.url for r in rows])
         self.assertIn("'yesterday'", logs.output[0])
 
+    def test_a_close_time_out_of_range_is_no_close_time(self):
+        for value in (1e100, 2 ** 62, -2 ** 62, float('nan'), float('inf')):
+            with self.subTest(value=value):
+                with self.assertLogs('pyhindsight', 'WARNING'):
+                    structure, rows = self.walk_snapshots(
+                        [('current', _doc([dict(_closed_tab_a(), closedAt=value)]))])
+                self.assertEqual([None], [t['closed_at'] for t in structure['closed_tabs'].values()])
+                self.assertEqual([], rows)
+
+    def test_a_close_time_is_read_as_milliseconds_whatever_its_size(self):
+        # 2001 and 2100: outside the years to_datetime would take as milliseconds.
+        for value, expected in ((1000000000000, datetime.datetime(2001, 9, 9, 1, 46, 40, tzinfo=UTC)),
+                                (4102444800000, datetime.datetime(2100, 1, 1, tzinfo=UTC))):
+            with self.subTest(value=value):
+                structure, rows = self.walk_snapshots(
+                    [('current', _doc([dict(_closed_tab_a(), closedAt=value)]))])
+                self.assertEqual([expected], [r.timestamp for r in rows])
+
+    def test_tabs_alike_but_for_pinned_are_two_tabs(self):
+        # The later snapshot keeps only the unpinned one: it is matched to that tab, not
+        # to the pinned one that came first.
+        pinned, unpinned = _closed_tab_a(), _closed_tab_a()
+        del unpinned['state']['pinned']
+        structure, rows = self.walk_snapshots([('current', _doc([pinned, unpinned])),
+                                               ('recovery.jsonlz4', _doc([unpinned]))])
+        sightings = sorted((t['pinned'] is True, t['sources'])
+                           for t in structure['closed_tabs'].values())
+        self.assertEqual([(False, ['current', 'recovery.jsonlz4']), (True, ['current'])],
+                         sightings)
+
     def test_tabs_alike_but_for_the_page_showing_are_two_tabs(self):
         on_a = _closed_tab_a()
         on_b = _closed_tab_a()
