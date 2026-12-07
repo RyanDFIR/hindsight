@@ -1602,7 +1602,12 @@ class Chrome(WebBrowser):
         try:
             with open(bookmarks_path, encoding='utf-8', errors='replace') as f:
                 decoded_json = json.loads(f.read())
+        except Exception as e:
+            log.error(f' - Error parsing "{bookmarks_path}": {e} '
+                      f'({self.describe_file_contents(bookmarks_path)})')
+            return None
 
+        try:
             log.info(f' - Reading from file "{bookmarks_path}"')
 
             # TODO: sync_id
@@ -3281,7 +3286,8 @@ class Chrome(WebBrowser):
                 prefs = json.loads(f.read())
 
         except Exception as e:
-            log.exception(f' - Error decoding Preferences file {pref_path}: {e}')
+            log.exception(f' - Error decoding Preferences file {pref_path}: {e} '
+                          f'({self.describe_file_contents(pref_path)})')
             return None
 
         # Account Information
@@ -5084,6 +5090,58 @@ class Chrome(WebBrowser):
         output_list.append(output_row)
         for child_node in node['children'].values():
             self.flatten_nodes_to_list(output_list, child_node)
+
+    @staticmethod
+    def describe_file_contents(file_path, preview_length=16):
+        """Say what a file that could not be decoded holds: its size, first bytes and type.
+
+        A JSON or UTF-8 error on a profile file usually means it is empty, zero-filled
+        or not JSON at all, which is a finding about the evidence (wiped, carved,
+        overwritten) rather than a parser failure. This lets the log tell those apart.
+        """
+        if os.path.isdir(file_path):
+            # getsize() returns 0 for a directory on Windows, which would read as an empty file.
+            return 'path is a directory, not a file'
+        try:
+            file_size = os.path.getsize(file_path)
+            if not file_size:
+                return 'file is 0 bytes'
+            with open(file_path, 'rb') as f:
+                preview = f.read(preview_length)
+                leading_nulls = None
+                if not preview.strip(b'\x00'):
+                    # Count how far the nulls go: a file zeroed only at the start is a
+                    # different finding from one that is null throughout.
+                    leading_nulls = len(preview)
+                    while True:
+                        chunk = f.read(65536)
+                        if not chunk:
+                            break
+                        rest = chunk.lstrip(b'\x00')
+                        leading_nulls += len(chunk) - len(rest)
+                        if rest:
+                            break
+        except OSError as e:
+            return f'file could not be read: {e}'
+
+        # puremagic matches a run of nulls to some format or other, which would only
+        # mislead, so it is skipped when the file starts with nulls.
+        if leading_nulls is not None:
+            if leading_nulls >= file_size:
+                return f'file is {file_size} bytes, all null bytes'
+            return f'file is {file_size} bytes, first {leading_nulls} bytes are null'
+
+        description = f'file is {file_size} bytes, starting {preview.hex(" ")}'
+        try:
+            candidates = puremagic.magic_file(file_path)
+        except (puremagic.PureError, ValueError, OSError):
+            candidates = None
+        if candidates:
+            best = candidates[0]
+            description += f', identified as {best.name or best.mime_type} ({best.confidence:.0%})'
+        else:
+            description += ', not identified'
+        return description
 
     @staticmethod
     def get_local_file_info(file_path):
