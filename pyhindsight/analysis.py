@@ -3259,6 +3259,7 @@ class AnalysisSession(object):
                     active_window = session.get('active_window')
                     tab_current_urls = session.get('tab_current_urls', {})
                     tab_nav_stacks = session.get('tab_nav_stacks', {})
+                    closed_tabs = session.get('closed_tabs', {})
                     profile = session.get('profile', '')
 
                     # Sort windows: active first, then by ID
@@ -3340,6 +3341,46 @@ class AnalysisSession(object):
                                     sess_ws.write_string(row_number, 4, nav_url[:500] if nav_url else '', nav_fmt)
                                     sess_ws.write_string(row_number, 5, nav_title[:200] if nav_title else '', nav_fmt)
                                     sess_ws.write_string(row_number, 6, current_marker, nav_fmt)
+                                    row_number += 1
+
+                        # The window's closed tabs, after its open ones: when each closed,
+                        # the page it was showing then, and the rest of its history, which
+                        # the Timeline leaves out (one row per closed tab there).
+                        window_closed = sorted(
+                            ((tid, t) for tid, t in closed_tabs.items()
+                             if t.get('window_id') == window_id),
+                            key=lambda x: (x[1].get('closed_at') is None,
+                                           x[1].get('closed_at') or 0, x[0]))
+                        for tab_id, tab in window_closed:
+                            url, title = tab_current_urls.get(tab_id, ('', ''))
+                            sel_nav = tab.get('selected_nav_index', '')
+                            closed_at = tab.get('closed_at')
+                            props = (f'Closed {friendly_date(closed_at)}' if closed_at
+                                     else 'Closed (no time saved)')
+                            if tab.get('sources'):
+                                props += f'; seen in: {", ".join(tab["sources"])}'
+                            sess_ws.write(row_number, 0, '', black_type_format)
+                            sess_ws.write(row_number, 1, '', tab_num_format)
+                            sess_ws.write(row_number, 2, tab_id, tab_num_format)
+                            sess_ws.write(row_number, 3, sel_nav, tab_num_format)
+                            sess_ws.write_string(row_number, 4, url[:500] if url else '', black_type_format)
+                            sess_ws.write_string(row_number, 5, title[:200] if title else '', black_type_format)
+                            sess_ws.write_string(row_number, 6, props, black_type_format)
+                            sess_ws.write_string(row_number, 7, '', black_type_format)
+                            sess_ws.write_string(row_number, 8, profile, black_type_format)
+                            row_number += 1
+
+                            nav_stack = tab_nav_stacks.get(tab_id, {})
+                            if len(nav_stack) > 1:
+                                for nav_idx in sorted(nav_stack.keys()):
+                                    nav_url, nav_title, _ = nav_stack[nav_idx]
+                                    is_current = (nav_idx == sel_nav)
+                                    nav_fmt = nav_current_format if is_current else nav_history_format
+                                    nav_num_fmt = nav_current_num_format if is_current else nav_history_num_format
+                                    sess_ws.write(row_number, 3, nav_idx, nav_num_fmt)
+                                    sess_ws.write_string(row_number, 4, nav_url[:500] if nav_url else '', nav_fmt)
+                                    sess_ws.write_string(row_number, 5, nav_title[:200] if nav_title else '', nav_fmt)
+                                    sess_ws.write_string(row_number, 6, '<< when closed' if is_current else '', nav_fmt)
                                     row_number += 1
 
                         row_number += 1  # blank row between windows
@@ -3634,7 +3675,10 @@ class AnalysisSession(object):
             c.execute(
                 'CREATE TABLE session_tabs(profile TEXT, window_id TEXT, tab_id TEXT, tab_index INT, '
                 'selected BOOL, pinned BOOL, tab_group TEXT, extension_app_id TEXT, user_agent_override TEXT, '
-                'selected_nav_index INT, navigation_count INT, url TEXT, title TEXT)')
+                'selected_nav_index INT, navigation_count INT, url TEXT, title TEXT, '
+                # Set only for a closed tab: when it closed, and its history as JSON
+                # ([{nav_index, url, title}]), which the timeline leaves out.
+                'closed_at TEXT, navigation TEXT)')
 
             c.execute(
                 'CREATE TABLE storage(type TEXT, origin TEXT, key TEXT, value TEXT, '
@@ -4109,6 +4153,17 @@ class AnalysisSession(object):
                          tab.get('extension_app_id'), tab.get('user_agent_override'),
                          tab.get('selected_nav_index'), tab.get('navigation_count'),
                          tab.get('url'), tab.get('title')))
+                for tab in window.get('closed_tabs', []):
+                    c.execute(
+                        'INSERT INTO session_tabs (profile, window_id, tab_id, selected, pinned, '
+                        'selected_nav_index, navigation_count, url, title, closed_at, navigation) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        (window.get('profile'), window['window_id'], tab['tab_id'], False, False,
+                         tab.get('selected_nav_index'), tab.get('navigation_count'),
+                         tab.get('url'), tab.get('title'),
+                         sql_date(datetime.datetime.fromisoformat(tab['closed_at']))
+                         if tab.get('closed_at') else None,
+                         json.dumps(tab.get('navigation', []), ensure_ascii=False)))
 
         output_db.close()
 
@@ -4243,6 +4298,31 @@ class AnalysisSession(object):
                     }
                     tab_records.append({k: v for k, v in tab_record.items() if v is not None})
 
+                # Its closed tabs, each with its whole history: the Timeline carries only
+                # the page each was showing when it closed (#327).
+                closed_records = []
+                for tab_id, tab in sorted(
+                        ((tid, t) for tid, t in session.get('closed_tabs', {}).items()
+                         if t.get('window_id') == window_id),
+                        key=lambda x: (x[1].get('closed_at') is None,
+                                       x[1].get('closed_at') or 0, x[0])):
+                    url, title = tab_current_urls.get(tab_id, ('', ''))
+                    stack = tab_nav_stacks.get(tab_id, {})
+                    closed_at = tab.get('closed_at')
+                    closed_record = {
+                        'tab_id': tab_id,
+                        'closed_at': closed_at.isoformat() if closed_at else None,
+                        'selected_nav_index': tab.get('selected_nav_index'),
+                        'navigation_count': len(stack),
+                        'url': url or None,
+                        'title': title or None,
+                        'navigation': [{'nav_index': nav_idx, 'url': nav_url,
+                                        'title': nav_title or None}
+                                       for nav_idx, (nav_url, nav_title, _) in sorted(stack.items())],
+                        'seen_in': tab.get('sources') or None,
+                    }
+                    closed_records.append({k: v for k, v in closed_record.items() if v is not None})
+
                 active = window_id == active_window
                 summary = ' | '.join(part for part in (
                     win.get('type'), win.get('show_state'), win.get('bounds')) if part)
@@ -4265,6 +4345,7 @@ class AnalysisSession(object):
                     'selected_tab_index': selected_tab_index,
                     'tab_count': len(tab_records),
                     'tabs': tab_records,
+                    'closed_tabs': closed_records or None,
                     'message': f'Window {window_id}: {summary}, {len(tab_records)} '
                                f'tab{"" if len(tab_records) == 1 else "s"}{" [Active]" if active else ""}',
                 }
