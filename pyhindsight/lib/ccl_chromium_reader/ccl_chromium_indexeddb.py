@@ -707,7 +707,11 @@ class IndexedDb:
                 # process the key first as they define what we'll do later
                 o = len(prefix)
                 metadata_byte = record.user_key[o]
-                assert metadata_byte in (0, 1, 2)  # TODO: replace with real exception
+                if metadata_byte not in (0, 1, 2):
+                    # A record this code does not know, from a newer Chromium layout.
+                    # Validating profile bytes with assert also means -O changes the
+                    # behaviour, so skip the record and keep the rest of the database.
+                    continue
 
                 o += 1
 
@@ -738,8 +742,7 @@ class IndexedDb:
                         root_tag_raw = read_le_varint(value_stream)
                         root_number = root_tag_raw >> 3
                         if root_tag_raw & 0x07 != 2 or root_number != 1:
-                            assert root_number in (2, 3)  # TODO: remove?
-                            continue  # I don't think I need to raise an exception here?
+                            continue  # not a Put undo task: nothing to read here
                         data_length = read_le_varint(value_stream)
                         inner_value_bytes = value_stream.read(data_length)
                         if len(inner_value_bytes) != data_length:
