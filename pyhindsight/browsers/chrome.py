@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import collections
 import copy
 import hashlib
 import hmac
@@ -148,6 +149,16 @@ def iterate_cache_entries(profile, decompress=True):
             continue
         for entry in entries:
             yield key, entry, None
+
+
+def log_unknown_download_codes(unknown_codes):
+    """Log one line per download code Hindsight couldn't decode, with how many downloads had it.
+
+    unknown_codes is the Counter of (kind, code) filled by the DownloadItem decode_* methods.
+    """
+    for (kind, code), count in unknown_codes.items():
+        noun = 'download' if count == 1 else 'downloads'
+        log.error(f' - Error decoding {kind} {code} for {count} {noun}')
 
 
 class Chrome(WebBrowser):
@@ -720,6 +731,7 @@ class Chrome(WebBrowser):
         # Set up empty return array
         results = []
         unparsed = ParseFailures('Downloads')
+        unknown_codes = collections.Counter()
 
         log.info(f'Download items from {database}:')
 
@@ -823,9 +835,9 @@ class Chrome(WebBrowser):
                     unparsed.record('download record', 'exception while processing')
                     continue
 
-                new_row.decode_interrupt_reason()
-                new_row.decode_danger_type()
-                new_row.decode_download_state()
+                new_row.decode_interrupt_reason(unknown_codes)
+                new_row.decode_danger_type(unknown_codes)
+                new_row.decode_download_state(unknown_codes)
                 new_row.timestamp = new_row.start_time
                 new_row.create_friendly_status()
 
@@ -853,6 +865,7 @@ class Chrome(WebBrowser):
                     opened_row.row_type = f'{row_type} (opened)'
                     results.append(opened_row)
 
+        log_unknown_download_codes(unknown_codes)
         self.parsed_artifacts.extend(results)
         return unparsed.result(len(results))
 
@@ -875,6 +888,7 @@ class Chrome(WebBrowser):
 
         results = []
         unparsed = ParseFailures('shared_proto_db downloads')
+        unknown_codes = collections.Counter()
         ldb_path = os.path.join(path, dir_name)
         log.info('Downloads (shared_proto_db):')
         log.info(f' - Reading from {ldb_path}')
@@ -973,9 +987,9 @@ class Chrome(WebBrowser):
                 unparsed.record('shared_proto_db download', 'exception while processing')
                 continue
 
-            new_row.decode_interrupt_reason()
-            new_row.decode_danger_type()
-            new_row.decode_download_state()
+            new_row.decode_interrupt_reason(unknown_codes)
+            new_row.decode_danger_type(unknown_codes)
+            new_row.decode_download_state(unknown_codes)
             new_row.timestamp = new_row.start_time
             new_row.create_friendly_status()
 
@@ -986,6 +1000,7 @@ class Chrome(WebBrowser):
             new_row.source_item = source_item
             results.append(new_row)
 
+        log_unknown_download_codes(unknown_codes)
         self.parsed_artifacts.extend(results)
         return unparsed.result(len(results))
 
@@ -6639,7 +6654,18 @@ class Chrome(WebBrowser):
                 interrupt_reason_friendly=interrupt_reason_friendly, danger_type_friendly=danger_type_friendly,
                 state_friendly=state_friendly, status_friendly=status_friendly, **extra_fields)
 
-        def decode_interrupt_reason(self):
+        def _unknown_code(self, kind, code, unknown_codes):
+            """Note a code Hindsight can't decode.
+
+            With unknown_codes (a Counter), count it there so the caller can log one line
+            per distinct code with log_unknown_download_codes; without, log it now.
+            """
+            if unknown_codes is not None:
+                unknown_codes[(kind, code)] += 1
+            else:
+                log.error(f' - Error decoding {kind} {code} for download "{self.url}"')
+
+        def decode_interrupt_reason(self, unknown_codes=None):
             interrupts = chrome_enums.DOWNLOAD_INTERRUPT_REASON
 
             if self.interrupt_reason in list(interrupts.keys()):
@@ -6649,9 +6675,9 @@ class Chrome(WebBrowser):
             else:
                 # Keep the number so the value can still be looked up in Chromium's source.
                 self.interrupt_reason_friendly = f'[Error - Unknown Interrupt Code: {self.interrupt_reason}]'
-                log.error(f' - Error decoding interrupt code {self.interrupt_reason} for download "{self.url}"')
+                self._unknown_code('interrupt code', self.interrupt_reason, unknown_codes)
 
-        def decode_danger_type(self):
+        def decode_danger_type(self, unknown_codes=None):
             dangers = chrome_enums.DOWNLOAD_DANGER_TYPE
 
             if self.danger_type in list(dangers.keys()):
@@ -6660,16 +6686,16 @@ class Chrome(WebBrowser):
                 self.danger_type_friendly = None
             else:
                 self.danger_type_friendly = f'[Error - Unknown Danger Code: {self.danger_type}]'
-                log.error(f' - Error decoding danger code {self.danger_type} for download "{self.url}"')
+                self._unknown_code('danger code', self.danger_type, unknown_codes)
 
-        def decode_download_state(self):
+        def decode_download_state(self, unknown_codes=None):
             states = chrome_enums.DOWNLOAD_STATE
 
             if self.state in list(states.keys()):
                 self.state_friendly = states[self.state]
             else:
                 self.state_friendly = f'[Error - Unknown State: {self.state}]'
-                log.error(f' - Error decoding download state {self.state} for download "{self.url}"')
+                self._unknown_code('download state', self.state, unknown_codes)
 
         def create_friendly_status(self):
             try:
