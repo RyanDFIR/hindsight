@@ -4347,6 +4347,8 @@ class AnalysisSession(object):
                     'tabs': tab_records,
                     'closed_tabs': closed_records or None,
                     'message': f'Window {window_id}: {summary}, {len(tab_records)} '
-                               f'tab{"" if len(tab_records) == 1 else "s"}{" [Active]" if active else ""}',
+                               f'tab{"" if len(tab_records) == 1 else "s"}'
+                               f'{f", {len(closed_records)} closed" if closed_records else ""}'
+                               f'{" [Active]" if active else ""}',
                 }
                 yield {k: v for k, v in record.items() if v is not None}

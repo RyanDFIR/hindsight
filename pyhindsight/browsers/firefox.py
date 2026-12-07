@@ -1242,7 +1242,7 @@ class Firefox(WebBrowser):
         return collapsed
 
     def _walk_closed_tab(self, closed, window_id, source_label, source_item, results,
-                         structure):
+                         structure, occurrences):
         """Record one of a window's closed tabs: one Timeline event, plus its history.
 
         Closing a tab is one event at one time, closedAt. Only the entry the tab was
@@ -1256,6 +1256,10 @@ class Firefox(WebBrowser):
         and is no identity. The same closed tab, saved in several snapshots, is
         recognised by its close time and history, recorded once with every snapshot it
         survives in, and given one id, so its Timeline rows from each snapshot collapse.
+        Firefox's own closedId is part of that when it is saved. Tabs alike in all of it,
+        such as several new-tab pages closed in the same millisecond, are told apart by
+        their order in the snapshot: `occurrences` counts each within one snapshot, so
+        the second is never merged into the first.
         """
         state = closed.get('state') or {}
         # Keyed by Firefox's own position in the history, which state.index refers to.
@@ -1269,8 +1273,12 @@ class Firefox(WebBrowser):
         ts_ms = closed.get('closedAt')
         closed_tabs = structure.setdefault('closed_tabs', {})
         seen = structure.setdefault('closed_tab_ids', {})
-        signature = (ts_ms, tuple((nav_idx, e.get('url'), e.get('title') or '')
-                                  for nav_idx, e in entries.items()))
+        content = (closed.get('closedId'), ts_ms,
+                   tuple((nav_idx, e.get('url'), e.get('title') or '')
+                         for nav_idx, e in entries.items()))
+        occurrence = occurrences.get(content, 0)
+        occurrences[content] = occurrence + 1
+        signature = (content, occurrence)
         tab_id = seen.get(signature)
 
         # The entry showing when the tab closed: state.index is 1-based. Without a usable
@@ -1387,6 +1395,8 @@ class Firefox(WebBrowser):
                 current = nav_stack.get(sel_nav) or nav_stack[max(nav_stack)]
                 structure['tab_current_urls'][tab_id] = (current[0], current[1])
 
+        # Per snapshot: how many closed tabs alike in everything have been seen so far.
+        closed_tab_occurrences = {}
         for w_idx, window in enumerate(doc.get('windows', []) or []):
             signature = self._window_signature(window)
             known = seen_windows.get(signature)
@@ -1433,7 +1443,7 @@ class Firefox(WebBrowser):
 
             for closed in window.get('_closedTabs', []) or []:
                 self._walk_closed_tab(closed, window_id, source_label, source_item,
-                                      results, structure)
+                                      results, structure, closed_tab_occurrences)
 
         for cw_idx, cwin in enumerate(doc.get('_closedWindows', []) or []):
             for t_idx, tab in enumerate(cwin.get('tabs', []) or []):

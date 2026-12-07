@@ -207,8 +207,9 @@ class TestTheOutputs(_ProfileWithClosedTabs):
              {'nav_index': 2, 'url': 'https://shop.example/', 'title': 'Shop'},
              {'nav_index': 3, 'url': 'https://shop.example/product/b', 'title': 'Product B'}],
             closed[0]['navigation'])
-        # Only the open tab counts as one of the window's tabs.
+        # Only the open tab counts as one of the window's tabs; the message names both.
         self.assertEqual(1, windows[0]['tab_count'])
+        self.assertIn('1 tab, 3 closed', windows[0]['message'])
 
     def test_sqlite_session_tabs_hold_the_closed_tabs(self):
         path = os.path.join(self.directory, 'report.sqlite')
@@ -269,6 +270,44 @@ class TestWalkingOneClosedTab(unittest.TestCase):
                          [(r.url, r.nav_index) for r in rows])
         stack = structure['tab_nav_stacks'][rows[0].session_id]
         self.assertEqual([1, 2, 3, 4], sorted(stack))
+
+    def test_tabs_alike_closed_in_the_same_millisecond_stay_apart(self):
+        # "Close other tabs" on three new-tab pages: same close time, same history. Each
+        # is its own tab in every snapshot that holds them, and never merged.
+        new_tab = {'closedAt': CLOSED_A_MS,
+                   'state': {'entries': [{'url': 'about:newtab', 'title': 'New Tab'}]}}
+        doc = _doc([dict(new_tab) for _ in range(3)])
+        ff = Firefox(os.path.join('tests', 'fixtures', 'firefox'), no_copy=True,
+                     temp_dir=None, timezone=UTC)
+        structure = {'windows': {}, 'tabs': {}, 'tab_groups': {}, 'active_window': None,
+                     'tab_current_urls': {}, 'tab_nav_stacks': {}, 'entries_seen': 0}
+        results, seen_windows = [], {}
+        for label in ('current', 'recovery.jsonlz4'):
+            ff._walk_sessionstore(doc, label, label, results, structure, seen_windows)
+        self.assertEqual(3, len(structure['closed_tabs']))
+        rows = ff._collapse_duplicate_session_items(
+            [r for r in results if r.row_type == 'session (closed tab)'])
+        self.assertEqual(3, len(rows))
+        for tab in structure['closed_tabs'].values():
+            self.assertEqual(['current', 'recovery.jsonlz4'], tab['sources'])
+
+    def test_firefoxs_closed_id_tells_tabs_apart(self):
+        first = {'closedId': 7, 'closedAt': CLOSED_A_MS,
+                 'state': {'entries': [{'url': 'about:newtab', 'title': 'New Tab'}]}}
+        second = dict(first, closedId=8)
+        ff = Firefox(os.path.join('tests', 'fixtures', 'firefox'), no_copy=True,
+                     temp_dir=None, timezone=UTC)
+        structure = {'windows': {}, 'tabs': {}, 'tab_groups': {}, 'active_window': None,
+                     'tab_current_urls': {}, 'tab_nav_stacks': {}, 'entries_seen': 0}
+        results, seen_windows = [], {}
+        # The newer snapshot holds only the second: it is matched to the second, by its
+        # closedId, not to the first by its place in the list.
+        ff._walk_sessionstore(_doc([first, second]), 'current', 'current', results,
+                              structure, seen_windows)
+        ff._walk_sessionstore(_doc([second]), 'recovery.jsonlz4', 'recovery.jsonlz4',
+                              results, structure, seen_windows)
+        sources = sorted(tuple(t['sources']) for t in structure['closed_tabs'].values())
+        self.assertEqual([('current',), ('current', 'recovery.jsonlz4')], sources)
 
     def test_an_index_out_of_range_falls_back_to_the_last_entry(self):
         closed = _closed_tab_a()
