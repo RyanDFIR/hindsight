@@ -1026,6 +1026,70 @@ def make_stdout_resilient():
     return True
 
 
+class GuardedStdout:
+    """stdout for the command line, where a write that fails loses only what it wrote.
+
+    Once a pipe's reader has gone (`hindsight.py ... | head`), or a redirect has filled
+    its disk, every later write to stdout raises. Without this the first heading printed
+    after that ends the run, before the plugins run and before the report is written to
+    its file. The first failure is logged; after it stdout takes nothing more. Anything
+    else is passed to the stream it wraps.
+    """
+
+    def __init__(self, stream):
+        self._stream = stream
+        self.failed = False
+
+    def write(self, text):
+        if self.failed:
+            return len(text)
+        try:
+            return self._stream.write(text)
+        except (OSError, ValueError):  # ValueError: a closed stream
+            self._fail()
+            return len(text)
+
+    def flush(self):
+        if self.failed:
+            return
+        try:
+            self._stream.flush()
+        except (OSError, ValueError):
+            self._fail()
+
+    def _fail(self):
+        self.failed = True
+        log.warning('Could not write to stdout; the run goes on and its output files are '
+                    'still written', exc_info=True)
+        # Point the descriptor at the null device, so the interpreter's own flush of
+        # what is still buffered, at exit, does not fail on it again.
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(null, self._stream.fileno())
+            finally:
+                os.close(null)
+        except (AttributeError, OSError, ValueError):
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def stdout_failed():
+    """Whether stdout is a GuardedStdout that has stopped taking writes, so anything
+    printed since has not been seen."""
+    return getattr(sys.stdout, 'failed', False) is True
+
+
+def guard_stdout():
+    """Wrap sys.stdout in GuardedStdout, once. For the command line, which owns the
+    process's stdout; a library caller keeps its own."""
+    if sys.stdout is not None and not isinstance(sys.stdout, GuardedStdout):
+        sys.stdout = GuardedStdout(sys.stdout)
+    return sys.stdout
+
+
 def get_rich_banner():
     """
     Returns a colored version of the banner using Rich Text.
