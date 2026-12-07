@@ -2,13 +2,16 @@ import abc
 import dataclasses
 import datetime
 import hashlib
+import json
 import logging
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import typing
 import urllib.parse
+import weakref
 import rich.align
 import rich.columns
 import rich.console
@@ -40,6 +43,88 @@ def spinner_name(console):
     "dots" frames are Braille. On a cp1252 stream those frames are what raises.
     """
     return 'line' if console.options.ascii_only else 'dots'
+
+
+# What --progress accepts. "auto" resolves to "live" or "plain"; see resolve_progress_mode.
+# "live" forces the table where auto would not pick it, such as a pipe that is shown live.
+PROGRESS_MODES = ('auto', 'live', 'plain', 'none')
+
+
+def resolve_progress_mode(mode, stream=None):
+    """The progress output to use: "live", "plain" or "none".
+
+    "auto" (or None) is the live table when `stream` (stdout by default) is a terminal
+    and plain lines otherwise, as ls, git and pip decide. A table redrawn in place is
+    for someone watching it; piped, redirected or in CI, it is not a log, and one line
+    per artifact can be grepped and diffed across runs.
+    """
+    if mode not in (None, 'auto'):
+        return mode
+    stream = sys.stdout if stream is None else stream
+    try:
+        return 'live' if stream.isatty() else 'plain'
+    except (AttributeError, ValueError):  # no isatty(), or a closed stream
+        return 'plain'
+
+
+# ASCII control characters, as the escapes write_plain_line() gives them, so a newline in
+# a profile path or a plugin's result cannot split one record across two lines.
+_CONTROL_ESCAPES = {code: f'\\x{code:02x}' for code in [*range(0x20), 0x7f]}
+
+# The streams a plain line has failed on, so later lines to the same stream are not
+# tried. Per stream and not for the whole process: a later run with a working stdout
+# gets its progress. A stream that cannot be weakly referenced or hashed, which any
+# object a caller assigns to sys.stdout may be, is kept in the list instead and found by
+# identity; holding it there keeps its id from passing to another stream.
+_failed_streams = weakref.WeakSet()
+_failed_unhashable_streams = []
+
+
+def _has_failed(stream):
+    try:
+        if stream in _failed_streams:
+            return True
+    except TypeError:  # weakly referenced but not hashable
+        pass
+    return any(failed is stream for failed in _failed_unhashable_streams)
+
+
+def _mark_failed(stream):
+    try:
+        _failed_streams.add(stream)
+    except TypeError:  # cannot be weakly referenced, or not hashable
+        _failed_unhashable_streams.append(stream)
+
+
+def plain_line_text(text):
+    """`text` as write_plain_line() writes it: printable ASCII, everything else escaped."""
+    return (text.encode('ascii', 'backslashreplace').decode('ascii')
+            .translate(_CONTROL_ESCAPES))
+
+
+def write_plain_line(text):
+    """Write one line of plain progress to stdout.
+
+    Printable ASCII by construction, so it is safe on any stream encoding without relying
+    on utils.make_stdout_resilient() to rescue it, and one record is always one line:
+    anything else, such as a non-ASCII profile path or a newline in a plugin's result, is
+    written as a backslash escape. Flushed at once, so a reader of the pipe sees each
+    artifact as it finishes.
+
+    A write that fails, such as to a pipe whose reader has gone (`| head`) or a redirect
+    onto a full disk, loses only the progress line: it is written between parsers, and
+    letting it raise would stop every artifact after it from being parsed. After the
+    first failure on a stream no more lines are tried on it.
+    """
+    stream = sys.stdout
+    if stream is None or _has_failed(stream):
+        return
+    try:
+        print(plain_line_text(text), file=stream, flush=True)
+    except (OSError, ValueError):  # ValueError: a closed stream
+        _mark_failed(stream)
+        log.warning('Could not write progress to stdout; parsing goes on without it',
+                    exc_info=True)
 
 
 # Every collection a parser can deliver results into. The driver snapshots their sizes
@@ -294,15 +379,15 @@ class ProcessingDisplay:
         artifact_filter = self.browser.artifact_filter
         if artifact_filter and not artifact_filter.should_parse(artifact):
             artifact_filter.note_skipped(artifact)
-            self.browser.record_artifact(
+            result = self.browser.record_artifact(
                 count_key, label=display_label, status=ARTIFACT_STATUS_SKIPPED)
             log.info(f' - Skipping {label} ({artifact}); excluded by artifact filter')
             group_rows.append((display_label, 'skipped', None))
-            self._live.update(self._build_live_view())
+            self._row_finished(display_label, 'skipped', result)
             return
 
         group_rows.append((display_label, _SPINNER, None))
-        self._live.update(self._build_live_view())
+        self._row_started(display_label)
 
         sizes_before = self.browser.collection_sizes()
         self.browser.last_open_failure = None
@@ -371,6 +456,18 @@ class ProcessingDisplay:
             log.info(f' - {display_label}: parsed {result.count}')
 
         group_rows[-1] = (display_label, cell, self._unparsed_note(result))
+        self._row_finished(display_label, cell, result)
+
+    # How a row is shown. run() records every result the same way whichever display is
+    # in use; only these, and entering and leaving, differ between them.
+
+    def _row_started(self, label):
+        """An artifact's parser is about to run."""
+        self._live.update(self._build_live_view())
+
+    def _row_finished(self, label, cell, result):
+        """An artifact is done. `cell` is what its Parsed column shows: a count,
+        "Failed" or "skipped"."""
         self._live.update(self._build_live_view())
 
     @staticmethod
@@ -522,6 +619,132 @@ class ProcessingDisplay:
         return text
 
 
+class PlainProcessingDisplay(ProcessingDisplay):
+    """One line per artifact as it finishes, for output that is not a terminal (#339).
+
+    The same results as the live table, in the same order: the profile once, then for
+    each artifact its group, label, what the Parsed column shows, and what went unparsed.
+    Nothing is written while a parser runs, so two runs over the same evidence write the
+    same lines and can be diffed.
+    """
+
+    def __enter__(self):
+        write_plain_line(f'Profile: {self.browser.display_profile_path} '
+                         f'({self.browser.browser_name} v{self.browser.display_version})')
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def _row_started(self, label):
+        pass
+
+    def _row_finished(self, label, cell, result):
+        line = f'[{self.current_group}] {label}: {cell}'
+        unparsed = result.describe_unparsed() if result is not None else ''
+        if unparsed:
+            line += f' ({unparsed})'
+        write_plain_line(line)
+
+
+class QuietProcessingDisplay(ProcessingDisplay):
+    """No progress output at all. Results are recorded exactly as with the others."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def _row_started(self, label):
+        pass
+
+    def _row_finished(self, label, cell, result):
+        pass
+
+
+PROCESSING_DISPLAYS = {
+    'live': ProcessingDisplay,
+    'plain': PlainProcessingDisplay,
+    'none': QuietProcessingDisplay,
+}
+
+
+class PluginDisplay:
+    """Progress for the plugin runs, in the same three modes as ProcessingDisplay.
+
+    The command line and the web interface each run the plugins with their own loop;
+    both report through this, so --progress covers the whole run and not only the
+    parsers. Used as a context manager:
+
+        with PluginDisplay(mode) as display:
+            display.started(name, version)
+            display.finished(name, version, items)          # or failed=True
+    """
+
+    def __init__(self, mode='live', console=None):
+        self.mode = mode
+        self.console = console or rich.console.Console()
+        self.rows = []
+        self._live = None
+
+    def __enter__(self):
+        if self.mode == 'live':
+            self._live = rich.live.Live(self._build_table(), console=self.console,
+                                        refresh_per_second=6)
+            self._live.__enter__()
+        return self
+
+    def __exit__(self, *exc_info):
+        # As in ProcessingDisplay.__exit__: tearing down must not replace an exception
+        # that is already propagating.
+        if self._live is not None:
+            try:
+                self._live.__exit__(*exc_info)
+            except Exception:
+                log.debug('Could not tear down the live plugin display', exc_info=True)
+        return False
+
+    def started(self, name, version):
+        self.rows.append((name, version, _SPINNER, False))
+        self._refresh()
+
+    def finished(self, name, version, result, failed=False):
+        """A plugin is done: `result` is what it returned, or why it failed."""
+        row = (name, version, result, failed)
+        if self.rows and self.rows[-1][:2] == (name, version) and self.rows[-1][2] is _SPINNER:
+            self.rows[-1] = row
+        else:
+            self.rows.append(row)  # one that failed to import never started
+        self._refresh()
+        if self.mode == 'plain':
+            write_plain_line(f'Plugin: {name} (v{version}): {result}')
+
+    def _refresh(self):
+        if self._live is not None:
+            self._live.update(self._build_table())
+
+    def _build_table(self):
+        table = rich.table.Table(show_header=False, box=None, expand=False)
+        table.add_column(justify="right", min_width=44)
+        table.add_column(justify="center", min_width=30)
+        for name, version, result, failed in self.rows:
+            label = rich.text.Text()
+            label.append(f"{name} ")
+            label.append(f"(v{version}):", style="dim")
+            if result is _SPINNER:
+                cell = rich.spinner.Spinner(spinner_name(self.console))
+            elif failed:
+                cell = rich.text.Text(f"- {result} -", style="red")
+            else:
+                cell = rich.text.Text()
+                cell.append("- ", style="dim")
+                cell.append(f"{result}")
+                cell.append(" -", style="dim")
+            table.add_row(label, cell)
+        return rich.align.Align.center(table)
+
+
 class _DisplayPathFilter(logging.Filter):
     """Put a browser's paths back in the form they were given, in each record logged.
 
@@ -571,6 +794,9 @@ class WebBrowser(object):
         # (read through, shown as) for any other directory a parser finds outside both,
         # such as a Firefox cache that Windows keeps beside the profile.
         self.display_path_aliases = []
+        # "live", "plain" or "none": which progress display processing_display() gives.
+        # AnalysisSession sets it from --progress; see resolve_progress_mode.
+        self.progress_mode = 'live'
         self.version = version
         self.display_version = display_version
         self.timezone = timezone
@@ -712,8 +938,8 @@ class WebBrowser(object):
     def remove_temp_dir(self):
         """Delete the directory this browser's database copies were made in.
 
-        Only the directory copy_dir() created is removed. If nothing was copied (including
-        under `no_copy`, where databases are read in place), there is nothing to delete.
+        Only the directory copy_dir() created is removed. If nothing was copied, there is
+        nothing to delete.
         """
         if self._copy_dir is None:
             return
@@ -814,14 +1040,15 @@ class WebBrowser(object):
         return pretty_name
 
     def processing_display(self, group_order):
-        """Return a live, grouped progress display for use as a context manager.
+        """Return the grouped progress display for use as a context manager.
 
         ``group_order`` is this browser's own ordered list of group labels. The
         browser's ``process()`` keeps full ownership of file-presence gating and
-        which parsers run; this only drives the shared presentation. See
+        which parsers run; this only drives the shared presentation. Which display
+        follows ``progress_mode``: the live table, plain lines, or none. See
         ``ProcessingDisplay``.
         """
-        return ProcessingDisplay(self, group_order)
+        return PROCESSING_DISPLAYS[self.progress_mode](self, group_order)
 
     @staticmethod
     def format_profile_path(profile_path):
@@ -893,7 +1120,9 @@ class WebBrowser(object):
     def get_clean_hostnames(self):
         hostnames = set()
         for artifact in self.parsed_artifacts:
-            if not isinstance(artifact, self.HistoryItem) or not artifact.url:
+            # A URL read from SQLite can be bytes (not valid UTF-8) or a number in a
+            # damaged database; it has no hostname to read.
+            if not isinstance(artifact, self.HistoryItem) or not isinstance(artifact.url, str) or not artifact.url:
                 continue
 
             # Some artifact "URLs", often parsed from Preferences, are two
@@ -1229,6 +1458,23 @@ class WebBrowser(object):
             self.value = value
             self.count = count
 
+    class OmniboxPredictionItem(HistoryItem):
+        """One Network Action Predictor row: text typed in the omnibox and a URL suggested for it.
+
+        The table records no time, so the timestamp is always None and the row sorts after
+        every timed row in the Timeline.
+        """
+        def __init__(self, profile, user_text, url, number_of_hits, number_of_misses, interpretation=None):
+            # A NULL count is left out rather than shown as 0, which would be a recorded count.
+            counts = [f'{label}: {count}' for label, count in
+                      (('hits', number_of_hits), ('misses', number_of_misses)) if count is not None]
+            super(WebBrowser.OmniboxPredictionItem, self).__init__(
+                'omnibox (prediction)', timestamp=None, profile=profile, url=url, name=user_text,
+                value=', '.join(counts) or None, interpretation=interpretation)
+            self.user_text = user_text
+            self.number_of_hits = number_of_hits
+            self.number_of_misses = number_of_misses
+
     class BookmarkItem(HistoryItem):
         def __init__(self, profile, date_added, name, url, parent_folder, sync_transaction_version=None):
             super(WebBrowser.BookmarkItem, self).__init__(
@@ -1250,6 +1496,83 @@ class WebBrowser(object):
             self.name = name
             self.parent_folder = parent_folder
             self.sync_transaction_version = sync_transaction_version
+
+    class TopSiteItem(HistoryItem):
+        """One row of the Top Sites database: a site in Chrome's most-visited list.
+
+        Only the oldest schema (v3, the `thumbnails` table) has a time; on later ones the
+        timestamp is None and the row sorts after every timed row in the Timeline.
+        """
+        def __init__(self, profile, url, title, rank, redirects=None, last_updated=None,
+                     unreadable_last_updated=None, interpretation=None):
+            super(WebBrowser.TopSiteItem, self).__init__(
+                'top site', timestamp=last_updated, profile=profile, url=url, name=title,
+                value=self.summary(rank, redirects, unreadable_last_updated), interpretation=interpretation)
+            self.title = title
+            self.rank = rank
+            self.redirects = redirects
+            self.last_updated = last_updated
+            self.unreadable_last_updated = unreadable_last_updated
+
+        @staticmethod
+        def summary(rank, redirects, unreadable_last_updated=None):
+            """The row's fields on one line, for outputs with a single value column.
+
+            For example: rank=0, redirects=https://gmail.com/ https://mail.google.com/mail/.
+            Labeled with the JSONL field names. A rank of -1 (a URL not yet ranked) says so.
+            A rank that is not an integer (a REAL or TEXT in a damaged database) is shown
+            as Python writes it, quotes and all, so the rest of the row is still kept.
+            """
+            parts = []
+            if isinstance(rank, int) and not isinstance(rank, bool):
+                parts.append(f'rank={rank}' + (' (unranked)' if rank == -1 else ''))
+            elif rank is not None:
+                parts.append(f'rank={rank!r}')
+            if redirects is not None:
+                parts.append(f'redirects={redirects}')
+            if unreadable_last_updated is not None:
+                parts.append(f'unreadable_last_updated={unreadable_last_updated!r}')
+            return ', '.join(parts) or None
+
+    class NtpCustomLinkItem(HistoryItem):
+        """One user-managed ("My shortcuts") tile on the New Tab Page, from Preferences.
+
+        Preferences records no time for these, so the timestamp is always None.
+        custom_links_visible and shortcuts_auto_removal_disabled are the ntp.* prefs of
+        the same name, kept on desktop rows only.
+        """
+        def __init__(self, profile, url, title, list_index, is_most_visited, pref_name,
+                     custom_links_visible=None, shortcuts_auto_removal_disabled=None, interpretation=None):
+            super(WebBrowser.NtpCustomLinkItem, self).__init__(
+                'ntp custom link', timestamp=None, profile=profile, url=url, name=title,
+                value=self.summary(list_index, is_most_visited, pref_name, custom_links_visible,
+                                   shortcuts_auto_removal_disabled),
+                interpretation=interpretation)
+            self.title = title
+            self.list_index = list_index
+            self.is_most_visited = is_most_visited
+            self.pref_name = pref_name
+            self.custom_links_visible = custom_links_visible
+            self.shortcuts_auto_removal_disabled = shortcuts_auto_removal_disabled
+
+        @staticmethod
+        def summary(list_index, is_most_visited, pref_name, custom_links_visible,
+                    shortcuts_auto_removal_disabled):
+            """The row's fields on one line, for outputs with a single value column.
+
+            For example: list_index=0, is_most_visited=true, pref_name=custom_links.list,
+            custom_links_visible=false. Labeled with the JSONL field names; values read
+            from Preferences are written as JSON writes them. A missing field is left out.
+            """
+            parts = [f'list_index={list_index}']
+            if is_most_visited is not None:
+                parts.append(f'is_most_visited={json.dumps(is_most_visited)}')
+            parts.append(f'pref_name={pref_name}')
+            for name, field in (('custom_links_visible', custom_links_visible),
+                                ('shortcuts_auto_removal_disabled', shortcuts_auto_removal_disabled)):
+                if field is not None:
+                    parts.append(f'{name}={json.dumps(field)}')
+            return ', '.join(parts)
 
     class BrowserExtension(object):
         # Extension details that Hindsight does not read for this browser at all. The
@@ -1338,6 +1661,56 @@ class WebBrowser(object):
             self.value = value
             self.count = count
             self.interpretation = interpretation
+
+    class OmniboxShortcutItem(HistoryItem):
+        """One Shortcuts row: text typed in the omnibox, the suggestion chosen, and the URL it opened.
+
+        The timestamp is the last time that suggestion was chosen for that text.
+        """
+        def __init__(self, profile, last_access_time, text, fill_into_edit, url, contents=None,
+                     description=None, keyword=None, transition=None, match_type=None,
+                     document_type=None, number_of_hits=None, interpretation=None):
+            super(WebBrowser.OmniboxShortcutItem, self).__init__(
+                'omnibox (shortcut)', timestamp=last_access_time, profile=profile, url=url, name=text,
+                value=self.summary(text, fill_into_edit, description, keyword, match_type,
+                                   document_type, number_of_hits),
+                interpretation=interpretation)
+            self.text = text
+            self.fill_into_edit = fill_into_edit
+            self.contents = contents
+            self.description = description
+            self.keyword = keyword
+            self.transition = transition
+            self.match_type = match_type
+            self.document_type = document_type
+            self.number_of_hits = number_of_hits
+
+        @staticmethod
+        def summary(text, fill_into_edit, description, keyword, match_type, document_type,
+                    number_of_hits):
+            """The row's fields on one line, for outputs with a single value column.
+
+            For example: match_type=search-history, hits=3, keyword=google.com; text "link"
+            -> fill_into_edit "linkedin"; description "Google Search".
+            contents is left out: it is fill_into_edit as the dropdown displayed it (the same
+            text, or the URL without its scheme, "www." or trailing slash), and stays a field
+            of its own. A NULL field is left out. So is an empty keyword or description
+            (Chrome stores an empty keyword on every non-search row); the fields themselves
+            keep the empty string. An empty text or fill_into_edit is still shown as "".
+            """
+            # Labeled with the JSONL field names, so each part can be traced to its field.
+            head = [part for part in (
+                f'match_type={match_type}' if match_type is not None else None,
+                f'hits={number_of_hits}' if number_of_hits is not None else None,
+                f'keyword={keyword}' if keyword else None,
+                f'document_type={document_type}' if document_type is not None else None,
+            ) if part is not None]
+            typed = [f'{name} "{field}"' for name, field in
+                     (('text', text), ('fill_into_edit', fill_into_edit)) if field is not None]
+            sections = [', '.join(head), ' -> '.join(typed)]
+            if description:
+                sections.append(f'description "{description}"')
+            return '; '.join(section for section in sections if section) or None
 
     class PreferenceItem(HistoryItem):
         def __init__(self, profile, url, timestamp, key, value, interpretation):

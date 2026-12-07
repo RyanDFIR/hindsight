@@ -12,6 +12,9 @@
     "chrome:indexeddb:entry": 9228,
     "chrome:local_storage:entry": 10495,
     "chrome:login_item:entry": 13,
+    "chrome:ntp:top_site": 11,
+    "chrome:omnibox:prediction": 131,
+    "chrome:omnibox:shortcut": 13,
     "chrome:preferences:entry": 160,
     "chrome:service_worker:cache_entry": 2691,
     "chrome:service_worker:registration": 760,
@@ -29,7 +32,7 @@
     "chrome:sync_data:entry": 8406
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T01:08:55Z",
+    "generated_utc": "2026-12-06T22:24:09Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -185,6 +188,18 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "NTP Custom Links": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Network Action Predictor": {
+          "count": 7,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Platform Notifications": {
           "count": 8,
           "status": null,
@@ -221,6 +236,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Shortcuts": {
+          "count": 11,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Site Characteristics": {
           "count": 271,
           "status": null,
@@ -247,6 +268,12 @@
         },
         "Sync metadata": {
           "count": 33,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Top Sites": {
+          "count": 8,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -394,6 +421,18 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "NTP Custom Links": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Network Action Predictor": {
+          "count": 124,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Platform Notifications": {
           "count": 0,
           "status": null,
@@ -430,6 +469,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Shortcuts": {
+          "count": 2,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Site Characteristics": {
           "count": 39,
           "status": null,
@@ -448,6 +493,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Top Sites": {
+          "count": 3,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "shared_proto_db downloads": {
           "count": 3,
           "status": null,
@@ -459,5 +510,5 @@
     }
   },
   "root": "bf4sa_2026_bob-2",
-  "total_records": 80277
+  "total_records": 80432
 }

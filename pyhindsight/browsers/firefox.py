@@ -2164,8 +2164,12 @@ class Firefox(WebBrowser):
             log.error(f' - Could not read cache directory: {e}')
             return None
 
-        source_item = utils.relpath(cache_entries_dir, self.profile_path) \
-            if cache_entries_dir.startswith(self.profile_path) else cache_entries_dir
+        # Relative to the profile only when the cache is inside it; a cache elsewhere,
+        # even in a sibling whose name starts with the profile's, keeps its full path.
+        # Full, not as given: a relative path would be relative to the working
+        # directory, not the profile, and name the wrong place.
+        source_item = (utils.relpath_inside(cache_entries_dir, self.profile_path)
+                       or os.path.abspath(cache_entries_dir))
         skipped = 0
         recovery_counts = {}
         for name in names:
@@ -2276,7 +2280,10 @@ class Firefox(WebBrowser):
 
     def _decode_ls_value(self, raw, conversion_type, compression_type, source_path):
         # compression_type=1: snappy-compressed value blob.
-        # conversion_type=0: real UTF-16-LE; =1: narrow (Latin-1, 1 byte per UTF-16 code unit).
+        # conversion_type=1 (Gecko's UTF16_UTF8): the value was converted to UTF-8 to store it.
+        # conversion_type=0 (NONE): the raw UTF-16-LE bytes, which Gecko keeps only for a value
+        # that is not well-formed UTF-16 (an unpaired surrogate), so it cannot be converted.
+        # See LSValue::InitFromString in Gecko's dom/localstorage/LSValue.cpp.
         data = bytes(raw) if raw is not None else b''
 
         if compression_type == 1:
@@ -2286,12 +2293,13 @@ class Firefox(WebBrowser):
                 log.debug(f'localStorage snappy decompress failed for {source_path}: {e}')
                 return f'<snappy decompression failed: {len(data)} bytes>'
 
+        encoding = 'utf-16-le' if conversion_type == 0 else 'utf-8'
         try:
-            if conversion_type == 0:
-                return data.decode('utf-16-le')
-            return data.decode('utf-8')
-        except UnicodeDecodeError:
-            return data.decode('utf-8', errors='replace')
+            return data.decode(encoding)
+        except UnicodeDecodeError as e:
+            log.warning(f'localStorage value in {source_path} is not valid {encoding} ({e}); '
+                        f'undecodable bytes are shown as \\x escapes')
+            return data.decode(encoding, errors='backslashreplace')
 
     def get_local_storage(self, path):
         storage_root = os.path.join(path, 'storage', 'default')
@@ -2558,11 +2566,17 @@ class Firefox(WebBrowser):
                         break
                     k = self._value(t2, d2, p2)
                     t3, d3, p3 = self._pair()
-                    # A Date key stays a datetime, as Chrome's reader keeps it, so it
-                    # renders as a date and can't merge with a string key that reads
-                    # like str() of it.
-                    m[k if isinstance(k, datetime.datetime) else str(k)] = \
-                        self._value(t3, d3, p3)
+                    # Keys stay typed, as Chrome's reader keeps them, so the number 1
+                    # and the string "1" are two entries, as they are in the Map, and
+                    # the renderer can write both (#444). Only numbers, strings and
+                    # null are keyed by value. Any other key is held by identity:
+                    # objects because a Map holds them that way (two equal Dates are
+                    # two keys), and booleans, BigInts and undefined because Python
+                    # would merge them with a number or a marker string (True == 1).
+                    if not (t2 < sc._SC_HEADER or
+                            t2 in (sc._SC_INT32, sc._SC_STRING, sc._SC_NULL)):
+                        k = utils.ObjectMapKey(k)
+                    m[k] = self._value(t3, d3, p3)
                 return m
             if tag == sc._SC_SET_OBJECT:
                 s = []
@@ -2673,12 +2687,17 @@ class Firefox(WebBrowser):
                         chars.append(chr(c + 0x7F))
                         pos += 2
                     elif pos + 2 < len(buf):
+                        # Three bytes hold the code unit itself, shifted left by 6 under
+                        # the 0xC0 marker, with no adjustment (Key::EncodeAsString).
                         c = ((b & 0x3F) << 10) | (buf[pos + 1] << 2) | (buf[pos + 2] >> 6)
-                        chars.append(chr(c + 0x3FFF + 0x80))
+                        chars.append(chr(c))
                         pos += 3
                     else:
                         pos += 1
-                return ''.join(chars), pos
+                # The decoded values are UTF-16 code units: join surrogate pairs into
+                # one character and show an unpaired surrogate as U+FFFD.
+                text = ''.join(chars).encode('utf-16-le', 'surrogatepass')
+                return text.decode('utf-16-le', errors='replace'), pos
             if t == cls._IDB_KEY_FLOAT or t == cls._IDB_KEY_DATE:
                 if pos + 8 > len(buf):
                     return f'<truncated {t:02x}>', len(buf)

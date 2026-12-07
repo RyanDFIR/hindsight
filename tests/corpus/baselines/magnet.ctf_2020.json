@@ -11,6 +11,8 @@
     "chrome:indexeddb:entry": 2384,
     "chrome:local_storage:entry": 880,
     "chrome:login_item:entry": 29,
+    "chrome:ntp:top_site": 3,
+    "chrome:omnibox:shortcut": 39,
     "chrome:preferences:entry": 50,
     "chrome:service_worker:cache_entry": 679,
     "chrome:service_worker:registration": 454,
@@ -22,7 +24,7 @@
     "chrome:sync_data:entry": 2556
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T01:09:04Z",
+    "generated_utc": "2026-12-06T22:24:18Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -124,6 +126,18 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "NTP Custom Links": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Network Action Predictor": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Platform Notifications": {
           "count": 82,
           "status": null,
@@ -154,6 +168,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Shortcuts": {
+          "count": 39,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Site Characteristics": {
           "count": 93,
           "status": null,
@@ -178,6 +198,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Top Sites": {
+          "count": 3,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "shared_proto_db downloads": {
           "count": 0,
           "status": null,
@@ -189,5 +215,5 @@
     }
   },
   "root": "magnet.ctf_2020",
-  "total_records": 17386
+  "total_records": 17428
 }

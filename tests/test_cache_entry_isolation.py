@@ -221,5 +221,66 @@ class TestGetCacheLimitsDecodedSize(unittest.TestCase):
         self.assertEqual(b'x', items['https://small/'].data)
 
 
+class TestChromeCacheSourceItem(unittest.TestCase):
+    """A cache inside the profile is named relative to it; any other keeps its full path.
+
+    get_cache made every cache relative to the profile, so a cache given with --cache
+    from elsewhere was named ..\\export\\Cache_Data, and one on another Windows drive
+    made relpath() raise ValueError (#432)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        self.profile = os.path.join(self.root, 'Default')
+        os.makedirs(self.profile)
+
+    def source_item(self, path):
+        browser = Chrome(self.profile)
+        with mock.patch.object(chrome.ccl_chromium_reader, 'ChromiumProfileFolder',
+                               return_value=FakeProfile(['https://a/'])), \
+                mock.patch('pyhindsight.browsers.webbrowser.log'):
+            browser.get_cache(path, 'Cache_Data')
+        return browser.parsed_artifacts[0].source_item
+
+    def make_cache(self, path):
+        cache_dir = os.path.join(path, 'Cache_Data')
+        os.makedirs(cache_dir)
+        open(os.path.join(cache_dir, 'index'), 'wb').close()
+        return cache_dir
+
+    def test_a_cache_inside_the_profile_is_relative(self):
+        self.make_cache(self.profile)
+        self.assertEqual('Cache_Data', self.source_item(self.profile))
+
+    def test_a_cache_outside_the_profile_keeps_its_full_path(self):
+        for name in ('Default-backup', 'export'):
+            with self.subTest(directory=name):
+                path = os.path.join(self.root, name)
+                cache_dir = self.make_cache(path)
+                self.assertEqual(cache_dir, self.source_item(path))
+
+    def test_a_relative_cache_path_outside_the_profile_is_made_absolute(self):
+        # Given relative to the working directory, it would name the wrong place once
+        # read against the profile.
+        cache_dir = self.make_cache(os.path.join(self.root, 'export'))
+        old_cwd = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, old_cwd)
+        # Expected from the working directory as the OS reports it, as abspath() does:
+        # on macOS the temp folder /var/... is a symlink, and that reads /private/var/...
+        expected = os.path.join(os.getcwd(), 'export', os.path.basename(cache_dir))
+        self.assertEqual(expected, self.source_item('export'))
+
+    @unittest.skipUnless(os.name == 'nt', 'drives are Windows')
+    def test_a_cache_on_another_drive_keeps_its_full_path(self):
+        drive = os.path.splitdrive(os.path.abspath(self.root))[0].upper()
+        other = 'Y:' if drive == 'Z:' else 'Z:'
+        path = other + '\\export'
+        # The other drive need not exist: only the emptiness check touches the disk.
+        with mock.patch('pathlib.Path.iterdir', return_value=iter(['index'])):
+            self.assertEqual(os.path.join(path, 'Cache_Data'), self.source_item(path))
+
+
 if __name__ == '__main__':
     unittest.main()

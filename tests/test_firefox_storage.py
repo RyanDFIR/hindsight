@@ -1,5 +1,6 @@
 import datetime
 import os
+import sqlite3
 import struct
 import tempfile
 import unittest
@@ -222,6 +223,33 @@ class TestIDBKeyDecoder(unittest.TestCase):
         encoded = bytes([0x30]) + bytes(c + 1 for c in b'hello') + b'\x00'
         self.assertEqual(Firefox._decode_idb_key(encoded), 'hello')
 
+    @staticmethod
+    def _encode_string_key(text):
+        # Key::EncodeAsString in Gecko's dom/indexedDB/Key.cpp, one UTF-16 code unit at a time.
+        out = bytearray([0x30])
+        units = text.encode('utf-16-le', 'surrogatepass')
+        for i in range(0, len(units), 2):
+            val = int.from_bytes(units[i:i + 2], 'little')
+            if val <= 0x7E:
+                out.append(val + 1)
+            elif val <= 0x3FFF + 0x7F:
+                out += (val - 0x7F + 0x8000).to_bytes(2, 'big')
+            else:
+                out += ((val << 6) | 0xC00000).to_bytes(3, 'big')
+        return bytes(out) + b'\x00'
+
+    def test_string_key_with_two_and_three_byte_characters(self):
+        # U+407E is the last character stored in two bytes and U+407F the first in three.
+        for text in ('caf\u00e9', '\u407e\u407f', '\u4e2d\u6587', '\uffff',
+                     'key \U0001F600'):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    Firefox._decode_idb_key(self._encode_string_key(text)), text)
+
+    def test_string_key_with_unpaired_surrogate(self):
+        encoded = self._encode_string_key('a\ud800b')
+        self.assertEqual(Firefox._decode_idb_key(encoded), 'a\ufffdb')
+
     def test_empty_key(self):
         self.assertEqual(Firefox._decode_idb_key(b''), '')
 
@@ -254,6 +282,46 @@ class TestLocalStorage(unittest.TestCase):
 
         self.assertIn('recent_articles', by_key['app_state'].value)
         self.assertIn('Computer forensics', by_key['app_state'].value)
+
+    def test_values_decode_to_their_utf16_length(self):
+        # Gecko stores a value as UTF-8 (conversion_type=1) unless it is not well-formed
+        # UTF-16, which it keeps as raw UTF-16-LE (conversion_type=0). utf16_length is the
+        # value's length in UTF-16 code units, so a correct decode has exactly that many.
+        text = 'caf\u00e9 \u2713 \U0001F600'
+        utf8 = text.encode('utf-8')
+        lone_surrogate = 'a\ud800b'.encode('utf-16-le', 'surrogatepass')
+        rows = [
+            ('narrow', 9, 1, 0, utf8),
+            ('narrow_snappy', 9, 1, 1, _snappy_encode_raw(utf8)),
+            ('wide', 3, 0, 0, lone_surrogate),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            ls_dir = os.path.join(tmp, 'storage', 'default', 'https+++example.com', 'ls')
+            os.makedirs(ls_dir)
+            conn = sqlite3.connect(os.path.join(ls_dir, 'data.sqlite'))
+            conn.execute(
+                'CREATE TABLE data (key TEXT PRIMARY KEY, utf16_length INTEGER NOT NULL, '
+                'conversion_type INTEGER NOT NULL, compression_type INTEGER NOT NULL, '
+                'last_access_time INTEGER NOT NULL, value BLOB NOT NULL)')
+            conn.executemany('INSERT INTO data VALUES (?, ?, ?, ?, 0, ?)', rows)
+            conn.commit()
+            conn.close()
+
+            ff = _make_firefox()
+            with mock.patch('pyhindsight.browsers.firefox.log') as log:
+                ff.get_local_storage(tmp)
+            warnings = [call.args[0] for call in log.warning.call_args_list]
+
+        by_key = {item.key: item.value for item in ff.parsed_storage}
+        self.assertEqual(by_key['narrow'], text)
+        self.assertEqual(by_key['narrow_snappy'], text)
+        # The unpaired surrogate's raw bytes are kept as escapes, and the rest of the value too.
+        self.assertEqual(by_key['wide'], 'a\\x00\\xd8b')
+        # The UTF-8 values decode to exactly utf16_length code units.
+        for key, utf16_length, _, _, _ in rows[:2]:
+            self.assertEqual(len(by_key[key].encode('utf-16-le')) // 2, utf16_length, key)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('not valid utf-16-le', warnings[0])
 
     def test_decode_origin_folder(self):
         self.assertEqual(

@@ -239,6 +239,23 @@ def relpath(path, start):
     return os.path.relpath(long_path(path), long_path(start))
 
 
+def relpath_inside(path, start):
+    """`path` relative to `start` when it is `start` or under it, otherwise None.
+
+    A prefix test is not enough: "abc.default-backup" starts with "abc.default" but is
+    beside it, not inside it. Only a first component of exactly ".." means outside, so a
+    child named "..hidden" is still inside. Both paths are compared in the same form
+    (see relpath), and a path on another Windows drive is outside.
+    """
+    try:
+        rel = relpath(path, start)
+    except ValueError:
+        return None  # another drive on Windows
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return None
+    return rel
+
+
 def note_open_failure(browser, database_path, database_name, reason):
     """Remember why a database could not be opened, for the caller to report.
 
@@ -254,6 +271,12 @@ def note_open_failure(browser, database_path, database_name, reason):
         pass
 
 
+# The main file plus everything SQLite reads alongside it. Without the -wal, committed
+# transactions not yet checkpointed are missing; without a hot -journal, a half-written
+# transaction is read as if it had committed.
+SQLITE_SIDECAR_SUFFIXES = ('', '-wal', '-shm', '-journal')
+
+
 def open_sqlite_db(chrome, database_path, database_name):
     log.info(f' - Reading from {database_name} in {database_path}')
 
@@ -262,25 +285,31 @@ def open_sqlite_db(chrome, database_path, database_name):
         note_open_failure(chrome, database_path, database_name, 'file does not exist')
         return False
 
-    if chrome.no_copy:
-        db_path_to_open = os.path.join(database_path, database_name)
-
-    else:
-        try:
-            # Copy database and any WAL/SHM files to this browser's own temp directory
-            db_path_to_open = os.path.join(chrome.copy_dir(), database_name)
-            for suffix in ['', '-wal', '-shm']:
-                src = os.path.join(database_path, database_name + suffix)
-                if os.path.exists(src):
-                    shutil.copyfile(src, db_path_to_open + suffix)
-        except Exception as e:
-            log.error(f' - Error copying {database_name}: {e}')
-            note_open_failure(chrome, database_path, database_name, f'could not be copied ({e})')
-            return None
+    # Always work on a copy, even under no_copy. Opening a database in place changes it:
+    # closing the last connection checkpoints the WAL into the main file and deletes the
+    # -wal and -shm (and with them any frames left from earlier WAL generations), and a
+    # hot -journal is rolled back into the main file. mode=ro is no way around this, as it
+    # still writes the -shm and cannot open a database with a hot journal at all; and
+    # immutable=1 ignores the WAL, so committed rows that only it holds go unseen.
+    try:
+        db_path_to_open = os.path.join(chrome.copy_dir(), database_name)
+        for suffix in SQLITE_SIDECAR_SUFFIXES:
+            src = os.path.join(database_path, database_name + suffix)
+            # The main file is copied without a check, so if it is gone by now the copy
+            # fails; skipped, sqlite3.connect would create an empty database in its place.
+            if not suffix or os.path.exists(src):
+                shutil.copyfile(src, db_path_to_open + suffix)
+            elif os.path.exists(db_path_to_open + suffix):
+                # Left by an earlier copy of a same-named database (Firefox has one
+                # data.sqlite per origin); SQLite would apply it to this one.
+                os.remove(db_path_to_open + suffix)
+    except Exception as e:
+        log.error(f' - Error copying {database_name}: {e}')
+        note_open_failure(chrome, database_path, database_name, f'could not be copied ({e})')
+        return None
 
     db_conn = None
     try:
-        # Connect to copied database
         db_conn = sqlite3.connect(db_path_to_open)
 
         # Use a dictionary cursor
@@ -335,6 +364,24 @@ def format_http_headers(pairs):
     return json.dumps(headers, ensure_ascii=False)
 
 
+class ObjectMapKey(object):
+    """A JS Map key a Python dict would mishandle as a plain key.
+
+    A Map holds an object key by identity, so two that look alike (two {} or two equal
+    Dates) are two entries, and Python can't use a dict or list as a key at all. Some
+    primitives would merge in Python though they are distinct in a Map: true with 1,
+    the BigInt 1n with the number 1. This wrapper hashes and compares by identity, so a
+    reader keeps every entry, and render_indexeddb_value writes the value it wraps.
+    """
+    __slots__ = ('value',)
+
+    def __init__(self, value):
+        self.value = value
+
+    def __repr__(self):
+        return f'ObjectMapKey({self.value!r})'
+
+
 def render_indexeddb_value(value):
     """Render a deserialized IndexedDB value as one line of strict JSON.
 
@@ -361,6 +408,11 @@ def render_indexeddb_value(value):
     - a map whose keys collide once made strings (a JS Map holding both 1 and "1"):
       {"<map entries>": [[key, value], ...]}, each key keeping its own JSON type, since
       an object would keep only one of the colliding entries.
+    - an ObjectMapKey (a Map key held by identity): the value it wraps. As a key its
+      name is that value's JSON text; two that render alike collide as above.
+    - an integer too long for Python to write in decimal (a BigInt past
+      sys.get_int_max_str_digits(), 4,300 digits by default): its hex text as a JSON
+      string, such as "0x1f...". Hex has no such limit.
     - anything else, JavaScript's undefined among them: its str() as a JSON string.
 
     A value nested too deeply for Python's recursion limit renders as the JSON string
@@ -384,10 +436,23 @@ def _jsonable(value, active):
     # Before the str check: a str-backed enum member is a str too, and renders by name.
     if isinstance(value, enum.Enum):
         return value.name if value.name is not None else _jsonable(value.value, active)
+    if isinstance(value, ObjectMapKey):
+        return _jsonable(value.value, active)
     if value is None or isinstance(value, (str, bool)):
         return value
     if isinstance(value, int):
-        return int(value)
+        value = int(value)
+        # Python refuses to write an int longer than sys.get_int_max_str_digits()
+        # decimal digits (4,300 by default), and json.dumps would raise ValueError at
+        # export time, aborting the whole SQLite or JSONL output. A JS BigInt can be
+        # that long. Below about 3 bits a digit it can't be, so only long ones are tried.
+        limit = sys.get_int_max_str_digits()
+        if limit and value.bit_length() > limit * 3:
+            try:
+                str(value)
+            except ValueError:
+                return hex(value)
+        return value
     if isinstance(value, float):
         if math.isnan(value):
             return 'NaN'
@@ -976,6 +1041,70 @@ def make_stdout_resilient():
     except (AttributeError, ValueError, OSError):
         return False
     return True
+
+
+class GuardedStdout:
+    """stdout for the command line, where a write that fails loses only what it wrote.
+
+    Once a pipe's reader has gone (`hindsight.py ... | head`), or a redirect has filled
+    its disk, every later write to stdout raises. Without this the first heading printed
+    after that ends the run, before the plugins run and before the report is written to
+    its file. The first failure is logged; after it stdout takes nothing more. Anything
+    else is passed to the stream it wraps.
+    """
+
+    def __init__(self, stream):
+        self._stream = stream
+        self.failed = False
+
+    def write(self, text):
+        if self.failed:
+            return len(text)
+        try:
+            return self._stream.write(text)
+        except (OSError, ValueError):  # ValueError: a closed stream
+            self._fail()
+            return len(text)
+
+    def flush(self):
+        if self.failed:
+            return
+        try:
+            self._stream.flush()
+        except (OSError, ValueError):
+            self._fail()
+
+    def _fail(self):
+        self.failed = True
+        log.warning('Could not write to stdout; the run goes on and its output files are '
+                    'still written', exc_info=True)
+        # Point the descriptor at the null device, so the interpreter's own flush of
+        # what is still buffered, at exit, does not fail on it again.
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(null, self._stream.fileno())
+            finally:
+                os.close(null)
+        except (AttributeError, OSError, ValueError):
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def stdout_failed():
+    """Whether stdout is a GuardedStdout that has stopped taking writes, so anything
+    printed since has not been seen."""
+    return getattr(sys.stdout, 'failed', False) is True
+
+
+def guard_stdout():
+    """Wrap sys.stdout in GuardedStdout, once. For the command line, which owns the
+    process's stdout; a library caller keeps its own."""
+    if sys.stdout is not None and not isinstance(sys.stdout, GuardedStdout):
+        sys.stdout = GuardedStdout(sys.stdout)
+    return sys.stdout
 
 
 def get_rich_banner():

@@ -4,6 +4,7 @@ import collections
 import json
 import re
 import logging
+import math
 import os
 import sqlite3
 import sys
@@ -17,24 +18,20 @@ from pyhindsight.browsers import chromium_schema_versions
 from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.firefox import Firefox
 from pyhindsight.browsers.webbrowser import (
-    ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, WebBrowser, spinner_name,
-    timeline_sort_key)
+    ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, PluginDisplay, WebBrowser,
+    resolve_progress_mode, timeline_sort_key)
 from pyhindsight.lib import etag
-from pyhindsight.utils import friendly_date, normalize_profile_path, parse_timezone
+from pyhindsight.utils import (friendly_date, normalize_profile_path, parse_timezone,
+                               relpath_inside, to_datetime)
 import pyhindsight.plugins
-import rich.align
 import rich.console
-import rich.live
-import rich.spinner
-import rich.table
-import rich.text
 
 log = logging.getLogger(__name__)
 
 class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
     """Worksheet that renders a None value as an empty (but still formatted) cell.
 
-    xlsxwriter's typed writers raise on None -- write_string() does len(None) and
+    xlsxwriter's typed writers raise on None: write_string() does len(None) and
     write_number() does isnan(None). The XLSX sheets are written column by column
     inside a single try/except per row, so an unguarded None used to abort the row
     *partway through*: the columns already written stayed in place and every column
@@ -42,7 +39,7 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
 
     None is legitimate in this data rather than a parsing failure. Firefox stores NULL
     in moz_places.title (it has no empty-string titles at all), and items read from
-    flat JSON -- e.g. an extension's DNR rules.json -- have no LevelDB seq or offset.
+    flat JSON (such as an extension's DNR rules.json) have no LevelDB seq or offset.
     Those are absences at the source, so they are written as empty cells instead of
     being coerced to '' or 0, which would invent a value the artifact does not contain.
 
@@ -56,6 +53,11 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
     MAX_CELL_LENGTH = 32767
     TRUNCATION_SUFFIX = '<TRUNCATED>'
 
+    def __init__(self):
+        super().__init__()
+        for bytes_type in (bytes, bytearray, memoryview):
+            self.add_write_handler(bytes_type, NoneSafeWorksheet._write_bytes)
+
     # convert_cell_args preserves the base class's support for A1 notation.
     @xlsxwriter.worksheet.convert_cell_args
     def write_string(self, row, col, string=None, cell_format=None):
@@ -63,9 +65,47 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
             return self.write_blank(row, col, None, cell_format)
         return super().write_string(row, col, string, cell_format)
 
+    @staticmethod
+    def cell_text(value):
+        """A non-text value from a text column, as the text the cell shows.
+
+        SQLite doesn't enforce column types, so a damaged or edited database can leave
+        a number or a BLOB in a column Chrome only writes text to. A number would stop
+        the row partway (len() raises), and bytes would get past write_string and then
+        fail the whole workbook when it is saved. Bytes are shown as Python's escaped
+        form (b'...'), which keeps every byte and marks the value as binary; anything
+        else as str(). Only the cell changes: the parsed value, and JSONL and SQLite,
+        keep the original.
+        """
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            # Every byte is at least one character in the escaped form, so a value
+            # longer than the cell is cut first and the escaped copy stays small.
+            # _write_string still marks it truncated.
+            return repr(bytes(value[:NoneSafeWorksheet.MAX_CELL_LENGTH]))
+        return str(value)
+
+    def _write_bytes(self, row, col, *args):
+        # Registered for write(): xlsxwriter would otherwise try float() on bytes, so
+        # b'123' became the number 123 and b'nan' raised, before _write_string ran.
+        return self.write_string(row, col, *args)
+
+    def _write_token_as_string(self, token, row, col, *args):
+        # write() sends every str here to pick a cell type. Turning off
+        # strings_to_formulas only covers a leading "="; xlsxwriter still writes a
+        # string that starts with "{=" and ends with "}" as an array formula, and
+        # these strings come from the evidence (a page title, URL or stored value).
+        # Anything it would make a formula is written as text instead. Hindsight
+        # writes no formulas, and write_formula() is untouched if one is ever needed.
+        if token.startswith('{=') and token.endswith('}') or (
+                self.strings_to_formulas and token.startswith('=')):
+            return self._write_string(row, col, *args)
+        return super()._write_token_as_string(token, row, col, *args)
+
     def _write_string(self, row, col, string, cell_format=None):
         # write_string() and write()'s string branch both funnel through here, so
         # patching this one spot marks truncation for every string-writing path.
+        if not isinstance(string, str):
+            string = self.cell_text(string)
         max_units = self.MAX_CELL_LENGTH
         # Each code point costs at most two units, so short strings always fit.
         if len(string) > max_units // 2 and (
@@ -201,14 +241,10 @@ def profile_relative_path(source, profile):
     if not source:
         return None
     if profile:
-        try:
-            rel = os.path.relpath(source, profile)
-            # Outside the profile only if the first component is .. itself; a child
-            # whose name merely starts with two dots (..hidden) is inside it.
-            if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
-                return rel
-        except ValueError:
-            pass  # different drives on Windows -> keep absolute path
+        # Under the profile only if no .. leads out of it; see relpath_inside.
+        rel = relpath_inside(source, profile)
+        if rel is not None:
+            return rel
     return source
 
 
@@ -253,6 +289,22 @@ class HindsightEncoder(json.JSONEncoder):
         else:
             item['timestamp_desc'] = 'Not a time'
         return item
+
+    @staticmethod
+    def tile_message(label, item):
+        """A New Tab Page tile's message: label "title" (url) [value].
+
+        A NULL title or URL is left out rather than shown as "" or None; an empty string
+        Chrome stored is still quoted.
+        """
+        message = label
+        if item.get('title') is not None:
+            message += f' "{item["title"]}"'
+        if item.get('url') is not None:
+            message += f' ({item["url"]})'
+        if item.get('value'):
+            message += f' [{item["value"]}]'
+        return message
 
     @staticmethod
     def base_encoder(history_item):
@@ -576,6 +628,53 @@ class HindsightEncoder(json.JSONEncoder):
                 item.pop(key, None)
             return item
 
+        if isinstance(obj, Chrome.OmniboxPredictionItem):
+            item = HindsightEncoder.base_encoder(obj)
+
+            # The table records no time; base_encoder dates the row to the epoch.
+            item['timestamp_desc'] = 'Not a time'
+            item['data_type'] = 'chrome:omnibox:prediction'
+            item['source_long'] = 'Chrome Network Action Predictor'
+            # A NULL text or URL is left out rather than shown as "", which reads as a
+            # recorded empty value; an empty string Chrome stored is still quoted.
+            user_text, url = item.get('user_text'), item.get('url')
+            item['message'] = (f'Omnibox text "{user_text}"' if user_text is not None
+                               else 'Omnibox prediction')
+            if url is not None:
+                item['message'] += f' -> {url}'
+            if item.get('value'):
+                item['message'] += f' ({item["value"]})'
+
+            for key in ('name', 'value', 'row_type'):
+                item.pop(key, None)
+            return item
+
+        if isinstance(obj, Chrome.TopSiteItem):
+            item = HindsightEncoder.base_encoder(obj)
+
+            # Only the v3 schema records a time; base_encoder dates the others to the epoch.
+            item['timestamp_desc'] = 'Thumbnail Updated' if obj.timestamp is not None else 'Not a time'
+            item['data_type'] = 'chrome:ntp:top_site'
+            item['source_long'] = 'Chrome Top Sites'
+            item['message'] = HindsightEncoder.tile_message('Most visited site', item)
+
+            for key in ('name', 'value', 'row_type', 'last_updated'):
+                item.pop(key, None)
+            return item
+
+        if isinstance(obj, Chrome.NtpCustomLinkItem):
+            item = HindsightEncoder.base_encoder(obj)
+
+            # Preferences records no time; base_encoder dates the row to the epoch.
+            item['timestamp_desc'] = 'Not a time'
+            item['data_type'] = 'chrome:ntp:custom_link'
+            item['source_long'] = 'Chrome New Tab Page custom links'
+            item['message'] = HindsightEncoder.tile_message('New Tab Page shortcut', item)
+
+            for key in ('name', 'value', 'row_type'):
+                item.pop(key, None)
+            return item
+
         if isinstance(obj, Chrome.BookmarkItem):
             item = HindsightEncoder.base_encoder(obj)
 
@@ -688,6 +787,35 @@ class HindsightEncoder(json.JSONEncoder):
             item['message'] = f'{item.get("name")}: {item.get("value")} used on '                               f'{item.get("url")} (total times used: {item["usage_count"]})'
 
             for key in ('row_type', 'count', 'date_created'):
+                item.pop(key, None)
+            return item
+
+        if isinstance(obj, Chrome.OmniboxShortcutItem):
+            item = HindsightEncoder.base_encoder(obj)
+
+            # With no last_access_time the datetime is base_encoder's epoch placeholder.
+            item['timestamp_desc'] = 'Last Access Time' if obj.timestamp else 'Not a time'
+            item['data_type'] = 'chrome:omnibox:shortcut'
+            item['source_long'] = 'Chrome Omnibox Shortcuts'
+            # A NULL field is left out rather than shown as "" or None; an empty string
+            # Chrome stored is still quoted.
+            text, chosen = item.get('text'), item.get('fill_into_edit')
+            if chosen is None:
+                chosen = item.get('url')
+            # A REAL a damaged or edited database left in any column can be infinite or
+            # NaN, which strict JSON has no number for; it is written as text, as utils does.
+            for key, value in item.items():
+                if isinstance(value, float) and not math.isfinite(value):
+                    item[key] = 'NaN' if math.isnan(value) else (
+                        'Infinity' if value > 0 else '-Infinity')
+            hits = item.get('number_of_hits')
+            item['message'] = f'Omnibox text "{text}"' if text is not None else 'Omnibox shortcut'
+            if chosen is not None:
+                item['message'] += f' -> "{chosen}"'
+            if hits is not None:
+                item['message'] += f' (times chosen: {hits})'
+
+            for key in ('name', 'value', 'row_type'):
                 item.pop(key, None)
             return item
 
@@ -898,6 +1026,9 @@ class AnalysisSession(object):
         # by every profile's browser object, so its record of what was skipped covers
         # the whole run.
         self.artifact_filter = artifact_filter or ArtifactFilter()
+        # --progress: "auto", "live", "plain" or "none". "auto" is the live table on a
+        # terminal and plain lines otherwise; see webbrowser.resolve_progress_mode.
+        self.progress_mode = 'auto'
         self.parsed_storage = parsed_storage
         self.parsed_extension_data = []
         self.parsed_sync_data = parsed_sync_data
@@ -1454,6 +1585,13 @@ class AnalysisSession(object):
                     log.info(f'Exception occurred while analyzing {item} for analysis session promotion: {e}')
 
     def run(self):
+        # Recorded in the output (the SQLite run_metadata table), so a file says when
+        # it was made and what it read. The input path is normalized now, against the
+        # working directory this run reads it from: done at export, a relative path
+        # would resolve against wherever the process is by then.
+        self.run_started = datetime.datetime.now(datetime.UTC)
+        self.run_input_path = normalize_profile_path(self.input_path) if self.input_path else None
+
         if self.selected_output_format is None:
             self.selected_output_format = self.available_output_formats[-1]
 
@@ -1547,6 +1685,7 @@ class AnalysisSession(object):
                                           no_copy=self.no_copy, temp_dir=self.temp_dir,
                                           originator_guids=self.originator_guids,
                                           artifact_filter=self.artifact_filter)
+                browser_analysis.progress_mode = resolve_progress_mode(self.progress_mode)
                 browser_analysis.process(api_keys=self.api_keys)
                 self.absorb_browser_analysis(found_profile_path, browser_analysis)
 
@@ -1556,6 +1695,7 @@ class AnalysisSession(object):
                                            timezone=self.timezone,
                                            no_copy=self.no_copy, temp_dir=self.temp_dir,
                                            artifact_filter=self.artifact_filter)
+                browser_analysis.progress_mode = resolve_progress_mode(self.progress_mode)
                 browser_analysis.process()
                 self.absorb_browser_analysis(found_profile_path, browser_analysis)
 
@@ -1686,45 +1826,21 @@ class AnalysisSession(object):
             log.info(f' - Applied originator cache info to {updated_count} URL visit sources')
 
     def run_plugins(self):
+        # Each plugin that is tried gets a row in plugin_results, which is what the
+        # report lists: one that failed to load as "import failed", one that failed
+        # when run as "failed".
         log.info("Selected plugins: " + str(self.selected_plugins))
         completed_plugins = []
-        plugin_rows = []
         console = rich.console.Console()
+        mode = resolve_progress_mode(self.progress_mode)
 
-        def format_plugin_name(name, version):
-            text = rich.text.Text()
-            text.append(f"{name} ")
-            text.append(f"(v{version}):", style="dim")
-            return text
-
-        def format_plugin_result(items):
-            text = rich.text.Text()
-            text.append("- ", style="dim")
-            text.append(f"{items}")
-            text.append(" -", style="dim")
-            return text
-
-        def running_status():
-            return rich.spinner.Spinner(spinner_name(console))
-
-        def build_plugin_table():
-            table = rich.table.Table(show_header=False, box=None, expand=False)
-            table.add_column(justify="right", min_width=44)
-            table.add_column(justify="center", min_width=30)
-            for row in plugin_rows:
-                table.add_row(*row)
-            return rich.align.Align.center(table)
-
-        def update_plugin_table(live):
-            if live:
-                live.update(build_plugin_table())
-
-        console.rule("Running Plugins", style="green")
-        console.print()
+        if mode != 'none':
+            console.rule("Running Plugins", style="green")
+            console.print()
 
         custom_plugins = pyhindsight.plugins.find_custom_plugins()
 
-        with rich.live.Live(build_plugin_table(), console=console, refresh_per_second=6) as live:
+        with PluginDisplay(mode, console) as display:
             for plugin in self.selected_plugins:
 
                 # First check built-in plugins that ship with Hindsight
@@ -1741,24 +1857,27 @@ class AnalysisSession(object):
                             module = importlib.import_module(f"pyhindsight.plugins.{plugin}")
                         except ImportError as e:
                             log.error(f" - Error: {e}")
-                            plugin_rows.append((format_plugin_name(plugin, "unknown"), rich.text.Text("- import failed -", style="red")))
-                            update_plugin_table(live)
+                            display.finished(plugin, "unknown", "import failed", failed=True)
+                            self.plugin_results[plugin] = [plugin, "unknown", "import failed"]
                             continue
+                        except Exception as e:
+                            log.error(f" - Exception in {plugin} plugin: {e}")
+                            display.finished(plugin, "unknown", "import failed", failed=True)
+                            self.plugin_results[plugin] = [plugin, "unknown", "import failed"]
+                            continue
+                        friendly_name, version = pyhindsight.plugins.plugin_identity(module, plugin)
                         try:
-                            log.info(f" - Running '{module.friendlyName}' plugin")
-                            plugin_rows.append((format_plugin_name(module.friendlyName, module.version), running_status()))
-                            update_plugin_table(live)
+                            log.info(f" - Running '{friendly_name}' plugin")
+                            display.started(friendly_name, version)
                             parsed_items = module.plugin(self)
-                            plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), format_plugin_result(parsed_items))
-                            update_plugin_table(live)
-                            self.plugin_results[plugin] = [module.friendlyName, module.version, parsed_items]
+                            display.finished(friendly_name, version, parsed_items)
+                            self.plugin_results[plugin] = [friendly_name, version, parsed_items]
                             log.info(f" - Completed; {parsed_items}")
                             completed_plugins.append(plugin)
                             break
                         except Exception as e:
-                            plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), rich.text.Text("- failed -", style="red"))
-                            update_plugin_table(live)
-                            self.plugin_results[plugin] = [module.friendlyName, module.version, 'failed']
+                            display.finished(friendly_name, version, "failed", failed=True)
+                            self.plugin_results[plugin] = [friendly_name, version, 'failed']
                             log.info(f" - Failed; {e}")
 
                 # Then the custom plugins. pyhindsight.plugins.custom_plugin_dirs() says
@@ -1777,26 +1896,26 @@ class AnalysisSession(object):
                         module = pyhindsight.plugins.load_custom_plugin(plugin, plugin_dir)
                     except ImportError as e:
                         log.error(f" - Error: {e}")
-                        plugin_rows.append((format_plugin_name(plugin, "unknown"), rich.text.Text("- import failed -", style="red")))
-                        update_plugin_table(live)
+                        display.finished(plugin, "unknown", "import failed", failed=True)
+                        self.plugin_results[plugin] = [plugin, "unknown", "import failed"]
                         continue
                     except Exception as e:
                         log.error(f" - Exception in {plugin} plugin: {e}")
+                        display.finished(plugin, "unknown", "import failed", failed=True)
+                        self.plugin_results[plugin] = [plugin, "unknown", "import failed"]
                         continue
+                    friendly_name, version = pyhindsight.plugins.plugin_identity(module, plugin)
                     try:
-                        log.info(f" - Running '{module.friendlyName}' plugin")
-                        plugin_rows.append((format_plugin_name(module.friendlyName, module.version), running_status()))
-                        update_plugin_table(live)
+                        log.info(f" - Running '{friendly_name}' plugin")
+                        display.started(friendly_name, version)
                         parsed_items = module.plugin(self)
-                        plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), format_plugin_result(parsed_items))
-                        update_plugin_table(live)
-                        self.plugin_results[plugin] = [module.friendlyName, module.version, parsed_items]
+                        display.finished(friendly_name, version, parsed_items)
+                        self.plugin_results[plugin] = [friendly_name, version, parsed_items]
                         log.info(f" - Completed; {parsed_items}")
                         completed_plugins.append(plugin)
                     except Exception as e:
-                        plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), rich.text.Text("- failed -", style="red"))
-                        update_plugin_table(live)
-                        self.plugin_results[plugin] = [module.friendlyName, module.version, 'failed']
+                        display.finished(friendly_name, version, "failed", failed=True)
+                        self.plugin_results[plugin] = [friendly_name, version, 'failed']
                         log.info(f" - Failed; {e}")
 
     def generate_excel(self, output_object):
@@ -2026,6 +2145,16 @@ class AnalysisSession(object):
                     w.write(row_number, 6, item.profile, red_type_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', red_type_format)  # Source Item
 
+                elif item.row_type.startswith("omnibox (prediction)"):
+                    w.write_string(row_number, 0, item.row_type, red_type_format)  # record_type
+                    w.write(row_number, 1, friendly_date(item.timestamp), red_date_format)  # date (none recorded)
+                    w.write_string(row_number, 2, item.url, red_url_format)  # suggested URL
+                    w.write_string(row_number, 3, item.name, red_field_format)  # omnibox text
+                    w.write_string(row_number, 4, item.value, red_value_format)  # hits / misses
+                    w.write(row_number, 5, item.interpretation, red_value_format)  # Interpretation
+                    w.write(row_number, 6, item.profile, red_type_format)  # Profile
+                    w.write(row_number, 7, item.source_item or '', red_type_format)  # Source Item
+
                 elif item.row_type.startswith("download"):
                     w.write_string(row_number, 0, item.row_type, green_type_format)  # record_type
                     w.write(row_number, 1, friendly_date(item.timestamp), green_date_format)  # date
@@ -2069,6 +2198,16 @@ class AnalysisSession(object):
                     w.write_string(row_number, 4, item.value, red_value_format)  # bookmark folder
                     w.write(row_number, 6, item.profile, red_value_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', red_value_format)  # Source Item
+
+                elif item.row_type.startswith(("top site", "ntp custom link")):
+                    w.write_string(row_number, 0, item.row_type, red_type_format)  # record_type
+                    w.write(row_number, 1, friendly_date(item.timestamp), red_date_format)  # date (v3 Top Sites only)
+                    w.write_string(row_number, 2, item.url, red_url_format)  # tile URL
+                    w.write_string(row_number, 3, item.name, red_field_format)  # tile title
+                    w.write_string(row_number, 4, item.value, red_value_format)  # labeled fields
+                    w.write(row_number, 5, item.interpretation, red_value_format)  # Interpretation
+                    w.write(row_number, 6, item.profile, red_type_format)  # Profile
+                    w.write(row_number, 7, item.source_item, red_type_format)  # Source Item
 
                 elif item.row_type.startswith("cookie"):
                     w.write_string(row_number, 0, item.row_type, gray_type_format)  # record_type
@@ -2117,6 +2256,19 @@ class AnalysisSession(object):
                     w.write_string(row_number, 5, item.interpretation, red_value_format)  # interpretation
                     w.write(row_number, 6, item.profile, red_value_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', red_value_format)  # Source Item
+
+                elif item.row_type.startswith("omnibox (shortcut)"):
+                    w.write_string(row_number, 0, item.row_type, red_type_format)  # record_type
+                    w.write(row_number, 1, friendly_date(item.timestamp), red_date_format)  # last chosen
+                    w.write_string(row_number, 2, item.url, red_url_format)  # URL opened
+                    w.write_string(row_number, 3, item.name, red_field_format)  # omnibox text
+                    w.write_string(row_number, 4, item.value, red_value_format)  # match type, hits, suggestion
+                    w.write(row_number, 5, item.interpretation, red_value_format)  # Interpretation
+                    w.write(row_number, 6, item.profile, red_type_format)  # Profile
+                    w.write(row_number, 7, item.source_item or '', red_type_format)  # Source Item
+                    # write_string, not write: a text transition from an edited database
+                    # such as "{=...}" would otherwise become an array formula.
+                    w.write_string(row_number, 16, item.transition, red_value_format)  # Transition
 
                 elif item.row_type.startswith("session"):
                     w.write_string(row_number, 0, item.row_type, blue_type_format)  # record_type
@@ -3543,6 +3695,32 @@ class AnalysisSession(object):
                 'interpretation TEXT, profile TEXT, source_path TEXT, offset INT, seq INT, state INT, '
                 'state_friendly TEXT, was_compressed BOOL, source_item TEXT)')
 
+            # One row describing the run that made this file (#422). Without it a SQLite
+            # file could not say what produced it or how to read it; XLSX names the
+            # timezone in its column headers and JSONL in every value. `timezone` is the
+            # zone the run was given (-z), named as the XLSX headers name it; every
+            # timestamp also carries its own offset. run_started is in UTC.
+            c.execute(
+                'CREATE TABLE run_metadata(hindsight_version TEXT, run_started TEXT, '
+                'timezone TEXT, input_path TEXT)')
+            # getattr: a session built without run(), as a caller writing output for
+            # records it made itself does, may have none of these.
+            run_started = getattr(self, 'run_started', None)
+            run_timezone = getattr(self, 'timezone', None)
+            if hasattr(self, 'run_input_path'):
+                # The path as run() resolved it (see there).
+                input_path = self.run_input_path
+            else:
+                # Never ran: the best available is the path resolved now.
+                input_path = getattr(self, 'input_path', None)
+                input_path = normalize_profile_path(input_path) if input_path else None
+            c.execute(
+                'INSERT INTO run_metadata (hindsight_version, run_started, timezone, input_path) '
+                'VALUES (?, ?, ?, ?)',
+                (__version__, run_started.isoformat() if run_started else None,
+                 str(run_timezone) if run_timezone is not None else None,
+                 input_path))
+
             c.execute(
                 'CREATE TABLE sync_data(type TEXT, key TEXT, value TEXT, interpretation TEXT, profile TEXT, '
                 'source_path TEXT, offset INT, seq INT, state INT, state_friendly TEXT, file_type TEXT, '
@@ -3583,22 +3761,42 @@ class AnalysisSession(object):
                 comparisons and aggregates, which is what a query against this table is
                 expecting, and it lets a consumer say ORDER BY ... NULLS LAST.
 
-                Datetimes are formatted here rather than left to sqlite3's default
-                adapter, which is deprecated since Python 3.12 and due for removal.
-                str() reproduces exactly what that adapter wrote, so stored values are
-                unchanged -- the source artifact's own precision is preserved rather
-                than being reformatted.
+                A datetime is written as ISO 8601 with its UTC offset, the same string
+                JSONL writes for it, with as many fraction digits as its source has
+                (#422). It used to be local time in the run's timezone with no offset,
+                and nothing in the file said which zone that was. SQLite's own date
+                functions read the offset, so datetime(timestamp) or
+                unixepoch(timestamp, 'subsec') compare instants correctly; the text
+                alone sorts in local time, which is out of order only within the hour
+                repeated when a DST zone falls back.
+
+                Those functions keep less precision than the text does: datetime()
+                keeps whole seconds and unixepoch(timestamp, 'subsec') keeps
+                milliseconds, so two times less than a millisecond apart can compare
+                equal. Where that matters, break the tie on the text:
+                ORDER BY unixepoch(timestamp, 'subsec'), timestamp. The text is exact
+                between two times with the same offset.
+
+                Text, such as a Last-Modified header copied from a response, is stored
+                as it is.
                 """
                 if value is None or value == '':
                     return None
                 if isinstance(value, datetime.datetime):
-                    return str(value)
+                    return value.isoformat()
                 return value
+
+            def sql_time(value):
+                """A record's timestamp for a date column. A raw number or numeric
+                string is converted first, as the timeline's formatting always did."""
+                if isinstance(value, (str, int)) and not isinstance(value, bool) and value != '':
+                    value = to_datetime(value)
+                return sql_date(value)
 
             def etag_columns(item):
                 # Set by apply_etag_analysis; absent on items that never went through a run.
                 return (getattr(item, 'etag_format', None),
-                        sql_date(friendly_date(getattr(item, 'etag_modified', None))),
+                        sql_time(getattr(item, 'etag_modified', None)),
                         getattr(item, 'etag_size', None), getattr(item, 'etag_notes', None))
 
             unhandled_timeline = collections.Counter()
@@ -3609,7 +3807,7 @@ class AnalysisSession(object):
                         'visit_source, visit_id, from_visit, opener_visit, visit_duration, visit_count, typed_count, '
                         'url_hidden, transition, tab_id, window_id) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.interpretation,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.interpretation,
                          item.profile, item.source_item, item.visit_source, item.visit_id, item.from_visit,
                          item.opener_visit, item.visit_duration, item.visit_count, item.typed_count, item.hidden,
                          item.transition_friendly, getattr(item, 'tab_id', None), getattr(item, 'window_id', None)))
@@ -3625,15 +3823,22 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.title,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.title,
                          media_message, item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('autofill'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.name, item.value, item.interpretation,
+                        (item.row_type, sql_time(item.timestamp), item.name, item.value, item.interpretation,
                          item.profile, item.source_item))
+
+                elif item.row_type.startswith('omnibox (prediction)'):
+                    c.execute(
+                        'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
+                         item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('download'):
                     c.execute(
@@ -3642,7 +3847,7 @@ class AnalysisSession(object):
                         'mime_type, referrer, tab_url, download_source, hash, guid, http_headers, '
                         'etag_format, etag_modified, etag_size, etag_notes) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.status_friendly, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.status_friendly, item.value,
                          item.interpretation, item.profile, item.source_item, item.interrupt_reason_friendly,
                          item.danger_type_friendly, item.opened, item.etag, sql_date(item.last_modified),
                          getattr(item, 'mime_type', None), getattr(item, 'referrer', None),
@@ -3655,28 +3860,35 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('bookmark'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
+                         item.interpretation, item.profile, item.source_item))
+
+                elif item.row_type.startswith(('top site', 'ntp custom link')):
+                    c.execute(
+                        'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('cookie'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('local storage'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('cache'):
@@ -3685,7 +3897,7 @@ class AnalysisSession(object):
                         'etag, last_modified, http_headers, body_sha256, '
                         'etag_format, etag_modified, etag_size, etag_notes)'
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.data_summary,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.data_summary,
                          item.locations, item.interpretation, item.profile, item.source_item,
                          item.etag, sql_date(item.last_modified), item.http_headers_str,
                          item.body_sha256, *etag_columns(item)))
@@ -3694,15 +3906,23 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
+
+                elif item.row_type.startswith('omnibox (shortcut)'):
+                    c.execute(
+                        'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item, '
+                        'transition) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
+                         item.interpretation, item.profile, item.source_item, item.transition))
 
                 elif item.row_type.startswith('session ('):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item, '
                         'window_id, session_id) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item,
                          getattr(item, 'window_id', None), getattr(item, 'session_id', None)))
 
@@ -3711,7 +3931,7 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        (item.row_type, sql_date(friendly_date(item.timestamp)), item.url, item.name, item.value,
+                        (item.row_type, sql_time(item.timestamp), item.url, item.name, item.value,
                          item.interpretation, item.profile, item.source_item))
 
                 else:
@@ -3874,7 +4094,7 @@ class AnalysisSession(object):
                     (window.get('profile'), window['source_long'].split(' ')[0], window['window_id'],
                      # Written like the timeline's times; NULL rather than the epoch when no
                      # navigation dates the window.
-                     sql_date(friendly_date(datetime.datetime.fromisoformat(window['datetime'])))
+                     sql_date(datetime.datetime.fromisoformat(window['datetime']))
                      if window['timestamp_desc'] != 'Not a time' else None,
                      window.get('window_type'), window.get('window_state'),
                      rect.get('x'), rect.get('y'), rect.get('width'), rect.get('height'),

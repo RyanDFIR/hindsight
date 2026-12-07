@@ -8,6 +8,7 @@ import unittest
 
 import openpyxl
 
+from pyhindsight import utils
 from pyhindsight.analysis import AnalysisSession, profile_relative_path
 
 UTC = datetime.timezone.utc
@@ -46,6 +47,20 @@ class TestProfileRelativePath(unittest.TestCase):
     def test_no_profile_keeps_the_source(self):
         source = os.path.join(self.profile, 'History')
         self.assertEqual(source, profile_relative_path(source, None))
+
+    def test_a_sibling_whose_name_starts_with_the_profiles_stays_absolute(self):
+        # "Default-backup" starts with "Default" but sits beside it (#432).
+        source = self.profile + '-backup' + os.sep + 'History'
+        self.assertEqual(source, profile_relative_path(source, self.profile))
+
+    @unittest.skipUnless(os.name == 'nt', 'the extended-length form is Windows')
+    def test_a_long_form_source_under_a_plain_profile_is_relative(self):
+        # relpath() takes \\?\C: and C: for different drives, so the two forms have to
+        # be compared alike, or a record inside the profile is given its full path.
+        source = utils.long_path(os.path.join(self.profile, 'History'))
+        self.assertEqual('History', profile_relative_path(source, self.profile))
+        self.assertEqual('History', profile_relative_path(
+            os.path.join(self.profile, 'History'), utils.long_path(self.profile)))
 
     @unittest.skipUnless(os.name == 'nt', 'drives are Windows')
     def test_another_drive_stays_absolute(self):

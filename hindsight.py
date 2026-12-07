@@ -21,14 +21,14 @@ import pyhindsight
 import pyhindsight.plugins
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.artifact_filter import ArtifactFilter, UnknownArtifactError, format_catalog
+from pyhindsight.browsers.webbrowser import PROGRESS_MODES, PluginDisplay, resolve_progress_mode
 from pyhindsight.logging_setup import DEFAULT_LOG_LEVEL, LOG_LEVELS, configure_logging
-from pyhindsight.utils import (default_work_dir, get_rich_banner, make_stdout_resilient,
-                               normalize_profile_path, parse_timezone)
+from pyhindsight.utils import (default_work_dir, get_rich_banner, guard_stdout,
+                               make_stdout_resilient, normalize_profile_path, parse_timezone,
+                               stdout_failed)
 
 import rich.align
 import rich.console
-import rich.live
-import rich.spinner
 import rich.table
 import rich.text
 
@@ -120,10 +120,17 @@ The Chrome Profile folder default locations are:
                              'example "--skip cache". Can be combined with --only, which it further narrows.')
     parser.add_argument('--list-artifacts', '--list_artifacts', action='store_true',
                         help='Print the artifact names accepted by --only and --skip, then exit.')
-    parser.add_argument('--nocopy', '--no_copy', help='Don\'t copy files before opening them; this might run faster, '
-                                                      'but some locked files may be inaccessible', action='store_true')
+    parser.add_argument('--nocopy', '--no_copy', action='store_true',
+                        help='Deprecated, and has no effect. SQLite databases are always copied before they are '
+                             'opened, as opening one in place can change it.')
     parser.add_argument('--temp_dir', default=os.path.join(default_work_dir(), 'hindsight-temp'),
                         help='If files are copied before being opened, use this directory as the copy destination')
+    parser.add_argument('--progress', choices=PROGRESS_MODES, default='auto',
+                        help='How to show progress while parsing and running plugins. "plain" writes one '
+                             'line per artifact and plugin as it finishes, in ASCII, for logs, pipes and '
+                             'CI; "none" shows no progress; "live" always shows the live table; "auto" (the '
+                             'default) shows the live table on a terminal and plain lines when '
+                             'stdout is redirected.')
 
     # --list-artifacts is informational and shouldn't require -i, so handle it before
     # argparse enforces the required arguments.
@@ -174,6 +181,9 @@ The Chrome Profile folder default locations are:
 def main():
 
     make_stdout_resilient()
+    # A stdout that stops taking writes, such as a pipe into `head`, loses only what is
+    # printed to it: the run still goes on and writes its report.
+    guard_stdout()
 
     def write_excel(analysis_session):
         import io
@@ -191,13 +201,30 @@ def main():
         with open(f'{analysis_session.output_name}.{analysis_session.selected_output_format}', 'wb') as file_output:
             shutil.copyfileobj(string_buffer, file_output)
 
+    def refuse_unseen_question(output_file):
+        # stdout has stopped taking writes, so the operator cannot have seen the
+        # question; an answer read now could delete their report. Keep it and stop.
+        message = (f'Database file "{output_file}" already exists, and the question '
+                   f'whether to overwrite it could not be shown because stdout is not '
+                   f'taking writes. Nothing was deleted. Give another output name with -o, '
+                   f'or move the existing file.')
+        log.error(message)
+        print(message, file=sys.stderr)
+        sys.exit(1)
+
     def write_sqlite(analysis_session, console):
         output_file = analysis_session.output_name + '.sqlite'
 
         if os.path.exists(output_file):
             if os.path.getsize(output_file) > 0:
                 console.print(f'\nDatabase file "{output_file}" already exists.\n')
+                if stdout_failed():
+                    refuse_unseen_question(output_file)
                 user_input = console.input('Would you like to (O)verwrite it, (R)ename output file, or (E)xit? ')
+                # An answer only counts if the question was shown: stdout can fail while
+                # it is written, and the answer could then delete a report unasked.
+                if stdout_failed():
+                    refuse_unseen_question(output_file)
                 over_re = re.compile(r'(^o$|overwrite)', re.IGNORECASE)
                 rename_re = re.compile(r'(^r$|rename)', re.IGNORECASE)
                 exit_re = re.compile(r'(^e$|exit)', re.IGNORECASE)
@@ -243,11 +270,17 @@ def main():
     analysis_session.no_copy = args.nocopy
     analysis_session.temp_dir = args.temp_dir
     analysis_session.log_path = args.log
+    # Resolved once, so the parsers and the plugins below show the same kind of progress.
+    progress_mode = resolve_progress_mode(args.progress)
+    analysis_session.progress_mode = progress_mode
 
     # Set up logging. See pyhindsight.logging_setup for why the root logger is left
     # at WARNING and only Hindsight's own loggers carry the requested level.
     configure_logging(analysis_session.log_path, args.log_level, extra_loggers=(__name__,))
     log = logging.getLogger(__name__)
+    if args.nocopy:
+        log.warning('--nocopy is deprecated and has no effect: SQLite databases are always copied '
+                    'before they are opened, as opening one in place can change it.')
 
     # Hindsight version info
     log.info(
@@ -297,45 +330,16 @@ def main():
             console.print(f"\n Fatal Error '{analysis_session.fatal_error}'", style="bold red")
         sys.exit(1)
 
-    console.rule("Running Plugins", style="green")
-    console.print()
+    if progress_mode != 'none':
+        console.rule("Running Plugins", style="green")
+        console.print()
     log.info("Plugins:")
     completed_plugins = []
-    plugin_rows = []
-
-    def build_plugin_table():
-        table = rich.table.Table(show_header=False, box=None, expand=False)
-        table.add_column(justify="right", min_width=44)
-        table.add_column(justify="center", min_width=30)
-        for row in plugin_rows:
-            table.add_row(*row)
-        return rich.align.Align.center(table)
-
-    def update_plugin_table(live):
-        if live:
-            live.update(build_plugin_table())
-
-    def format_plugin_name(name, version):
-        text = rich.text.Text()
-        text.append(f"{name} ")
-        text.append(f"(v{version}):", style="dim")
-        return text
-
-    def format_plugin_result(items):
-        text = rich.text.Text()
-        text.append("- ", style="dim")
-        text.append(f"{items}")
-        text.append(" -", style="dim")
-        return text
-
-    def running_status():
-        return rich.spinner.Spinner("dots")
-
-    live = rich.live.Live(build_plugin_table(), console=console, refresh_per_second=6)
-
-    # First run built-in plugins that ship with Hindsight
-    log.info(" Built-in Plugins:")
-    with live:
+    # Built-in and custom plugins share one display. The custom ones used to run after
+    # the live table had closed, so their rows were never shown.
+    with PluginDisplay(progress_mode, console) as display:
+        # First run built-in plugins that ship with Hindsight
+        log.info(" Built-in Plugins:")
         for plugin in pyhindsight.plugins.__all__:
             # Check to see if we've already run this plugin (likely from a different path)
             if plugin in completed_plugins:
@@ -346,58 +350,54 @@ def main():
                 module = importlib.import_module(f'pyhindsight.plugins.{plugin}')
             except ImportError as e:
                 log.error(f' - Error: {e}')
-                plugin_rows.append((format_plugin_name(plugin, "unknown"), rich.text.Text("- import failed -", style="red")))
-                update_plugin_table(live)
+                display.finished(plugin, "unknown", "import failed", failed=True)
                 continue
             except Exception as e:
                 log.error(f' - Exception in {plugin} plugin: {e}')
+                display.finished(plugin, "unknown", "import failed", failed=True)
                 continue
 
+            friendly_name, version = pyhindsight.plugins.plugin_identity(module, plugin)
             try:
-                log.info(f" - Running '{module.friendlyName}' plugin")
-                plugin_rows.append((format_plugin_name(module.friendlyName, module.version), running_status()))
-                update_plugin_table(live)
+                log.info(f" - Running '{friendly_name}' plugin")
+                display.started(friendly_name, version)
                 parsed_items = module.plugin(analysis_session)
-                plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), format_plugin_result(parsed_items))
-                update_plugin_table(live)
+                display.finished(friendly_name, version, parsed_items)
                 log.info(f' - Completed; {parsed_items}')
                 completed_plugins.append(plugin)
             except Exception as e:
-                plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), rich.text.Text("- failed -", style="red"))
-                update_plugin_table(live)
+                display.finished(friendly_name, version, "failed", failed=True)
                 log.info(f' - Failed; {e}')
 
-    # Then run any custom user-provided plugins. pyhindsight.plugins.custom_plugin_dirs()
-    # says where they are looked for.
-    log.info(" Custom Plugins:")
+        # Then run any custom user-provided plugins. pyhindsight.plugins.custom_plugin_dirs()
+        # says where they are looked for.
+        log.info(" Custom Plugins:")
 
-    for plugin, plugin_dir in pyhindsight.plugins.find_custom_plugins():
-        # The full path, so the log shows which file ran.
-        log.info(f" - Loading custom plugin '{plugin}' from {os.path.join(plugin_dir, plugin + '.py')}")
-        try:
-            module = pyhindsight.plugins.load_custom_plugin(plugin, plugin_dir)
-        except ImportError as e:
-            log.error(f' - Error: {e}')
-            plugin_rows.append((format_plugin_name(plugin, "unknown"), rich.text.Text("- import failed -", style="red")))
-            update_plugin_table(None)
-            continue
-        except Exception as e:
-            log.error(f' - Exception in {plugin} plugin: {e}')
-            continue
+        for plugin, plugin_dir in pyhindsight.plugins.find_custom_plugins():
+            # The full path, so the log shows which file ran.
+            log.info(f" - Loading custom plugin '{plugin}' from {os.path.join(plugin_dir, plugin + '.py')}")
+            try:
+                module = pyhindsight.plugins.load_custom_plugin(plugin, plugin_dir)
+            except ImportError as e:
+                log.error(f' - Error: {e}')
+                display.finished(plugin, "unknown", "import failed", failed=True)
+                continue
+            except Exception as e:
+                log.error(f' - Exception in {plugin} plugin: {e}')
+                display.finished(plugin, "unknown", "import failed", failed=True)
+                continue
 
-        try:
-            log.info(f" - Running '{module.friendlyName}' plugin")
-            plugin_rows.append((format_plugin_name(module.friendlyName, module.version), running_status()))
-            update_plugin_table(None)
-            parsed_items = module.plugin(analysis_session)
-            plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), format_plugin_result(parsed_items))
-            update_plugin_table(None)
-            log.info(f' - Completed; {parsed_items}')
-            completed_plugins.append(plugin)
-        except Exception as e:
-            plugin_rows[-1] = (format_plugin_name(module.friendlyName, module.version), rich.text.Text("- failed -", style="red"))
-            update_plugin_table(None)
-            log.info(f' - Failed; {e}')
+            friendly_name, version = pyhindsight.plugins.plugin_identity(module, plugin)
+            try:
+                log.info(f" - Running '{friendly_name}' plugin")
+                display.started(friendly_name, version)
+                parsed_items = module.plugin(analysis_session)
+                display.finished(friendly_name, version, parsed_items)
+                log.info(f' - Completed; {parsed_items}')
+                completed_plugins.append(plugin)
+            except Exception as e:
+                display.finished(friendly_name, version, "failed", failed=True)
+                log.info(f' - Failed; {e}')
 
     # Check if output directory exists; attempt to create if it doesn't
     if os.path.dirname(analysis_session.output_name) != "" \
@@ -411,13 +411,22 @@ def main():
     console.rule("Writing Output", style="green")
     console.print()
 
+    # Whether the report was written, kept apart from whether anything could be shown:
+    # with stdout gone, a failed write must still end the run with a failure status.
+    output_written = True
+
     if analysis_session.selected_output_format == 'xlsx':
         log.info("Writing output; XLSX format selected")
         try:
             write_excel(analysis_session)
         except IOError:
+            output_written = False
             error_type, value, traceback = sys.exc_info()
-            console.print(f"{value} - is the file open?  If so, please close it and try again.")
+            message = f"{value} - is the file open?  If so, please close it and try again."
+            console.print(message)
+            # stderr too, which the stdout guard does not cover: a pipe that has gone
+            # must not hide that the report was not written.
+            print(f"Error: the XLSX report was not written: {message}", file=sys.stderr)
             log.error(f"Error writing XLSX file; type: {error_type}, value: {value}, traceback: {traceback}")
 
     elif args.format == 'jsonl':
@@ -438,6 +447,8 @@ def main():
     output_table.add_column("Item", style="bold", justify="right", no_wrap=True)
     output_table.add_column("Value", overflow="fold")
     output_table.add_row("Output path", output_file)
+    if not output_written:
+        output_table.add_row("Output", rich.text.Text("NOT WRITTEN; see the log", style="bold red"))
     output_table.add_row("Log path", os.path.abspath(analysis_session.log_path))
     output_table.add_row("Format", analysis_session.selected_output_format.upper())
     output_table.add_row("Total items", str(total_items))
@@ -449,6 +460,8 @@ def main():
     output_table.add_row("Finish time", finish_time)
     console.print(rich.align.Align.center(output_table))
     log.info(f'Finish time: {str(datetime.datetime.now())[:-3]}\n\n')
+    if not output_written:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

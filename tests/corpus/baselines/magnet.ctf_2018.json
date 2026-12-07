@@ -10,6 +10,9 @@
     "chrome:indexeddb:entry": 36,
     "chrome:local_storage:entry": 1385,
     "chrome:login_item:entry": 2,
+    "chrome:ntp:top_site": 7,
+    "chrome:omnibox:prediction": 87,
+    "chrome:omnibox:shortcut": 28,
     "chrome:preferences:entry": 43,
     "chrome:service_worker:cache_entry": 8,
     "chrome:service_worker:registration": 49,
@@ -33,7 +36,7 @@
     "firefox:site_setting:entry": 1
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T04:45:19Z",
+    "generated_utc": "2026-12-06T22:24:13Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -105,6 +108,18 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "NTP Custom Links": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Network Action Predictor": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Preferences": {
           "count": 8,
           "status": null,
@@ -117,8 +132,20 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Shortcuts": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Sync metadata": {
           "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Top Sites": {
+          "count": 2,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -307,6 +334,18 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "NTP Custom Links": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Network Action Predictor": {
+          "count": 87,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Preferences": {
           "count": 88,
           "status": null,
@@ -331,6 +370,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Shortcuts": {
+          "count": 28,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Sync Data": {
           "count": 1,
           "status": null,
@@ -345,6 +390,12 @@
         },
         "Sync metadata": {
           "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Top Sites": {
+          "count": 5,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -449,5 +500,5 @@
     }
   },
   "root": "magnet.ctf_2018",
-  "total_records": 14386
+  "total_records": 14508
 }

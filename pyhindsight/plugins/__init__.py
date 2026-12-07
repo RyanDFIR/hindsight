@@ -75,3 +75,13 @@ def load_custom_plugin(name, directory):
         sys.path.remove(directory)
     sys.modules[module_name] = module
     return module
+
+
+def plugin_identity(module, name):
+    """The name and version a plugin is shown and recorded under.
+
+    Its `friendlyName` and `version`, or the name it was loaded by and "unknown" for
+    either one it does not set, so a plugin missing them is reported as failed rather
+    than ending the run when its failure is being reported.
+    """
+    return (getattr(module, 'friendlyName', name), getattr(module, 'version', 'unknown'))

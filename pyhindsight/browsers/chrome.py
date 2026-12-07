@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import collections
 import copy
 import hashlib
 import hmac
@@ -148,6 +149,16 @@ def iterate_cache_entries(profile, decompress=True):
             continue
         for entry in entries:
             yield key, entry, None
+
+
+def log_unknown_download_codes(unknown_codes):
+    """Log one line per download code Hindsight couldn't decode, with how many downloads had it.
+
+    unknown_codes is the Counter of (kind, code) filled by the DownloadItem decode_* methods.
+    """
+    for (kind, code), count in unknown_codes.items():
+        noun = 'download' if count == 1 else 'downloads'
+        log.error(f' - Error decoding {kind} {code} for {count} {noun}')
 
 
 class Chrome(WebBrowser):
@@ -720,6 +731,7 @@ class Chrome(WebBrowser):
         # Set up empty return array
         results = []
         unparsed = ParseFailures('Downloads')
+        unknown_codes = collections.Counter()
 
         log.info(f'Download items from {database}:')
 
@@ -823,9 +835,9 @@ class Chrome(WebBrowser):
                     unparsed.record('download record', 'exception while processing')
                     continue
 
-                new_row.decode_interrupt_reason()
-                new_row.decode_danger_type()
-                new_row.decode_download_state()
+                new_row.decode_interrupt_reason(unknown_codes)
+                new_row.decode_danger_type(unknown_codes)
+                new_row.decode_download_state(unknown_codes)
                 new_row.timestamp = new_row.start_time
                 new_row.create_friendly_status()
 
@@ -853,6 +865,7 @@ class Chrome(WebBrowser):
                     opened_row.row_type = f'{row_type} (opened)'
                     results.append(opened_row)
 
+        log_unknown_download_codes(unknown_codes)
         self.parsed_artifacts.extend(results)
         return unparsed.result(len(results))
 
@@ -875,6 +888,7 @@ class Chrome(WebBrowser):
 
         results = []
         unparsed = ParseFailures('shared_proto_db downloads')
+        unknown_codes = collections.Counter()
         ldb_path = os.path.join(path, dir_name)
         log.info('Downloads (shared_proto_db):')
         log.info(f' - Reading from {ldb_path}')
@@ -973,9 +987,9 @@ class Chrome(WebBrowser):
                 unparsed.record('shared_proto_db download', 'exception while processing')
                 continue
 
-            new_row.decode_interrupt_reason()
-            new_row.decode_danger_type()
-            new_row.decode_download_state()
+            new_row.decode_interrupt_reason(unknown_codes)
+            new_row.decode_danger_type(unknown_codes)
+            new_row.decode_download_state(unknown_codes)
             new_row.timestamp = new_row.start_time
             new_row.create_friendly_status()
 
@@ -986,6 +1000,7 @@ class Chrome(WebBrowser):
             new_row.source_item = source_item
             results.append(new_row)
 
+        log_unknown_download_codes(unknown_codes)
         self.parsed_artifacts.extend(results)
         return unparsed.result(len(results))
 
@@ -1295,6 +1310,146 @@ class Chrome(WebBrowser):
         self.parsed_artifacts.extend(results)
         return len(results)
 
+    # AutocompleteMatchType values, named as AutocompleteMatchType::ToString() names them.
+    # Source: components/omnibox/browser/autocomplete_match_type.{h,cc} at Chrome 145.0.7620.0.
+    SHORTCUT_MATCH_TYPES = (
+        'url-what-you-typed', 'history-url', 'history-title', 'history-body', 'history-keyword',
+        'navsuggest', 'search-what-you-typed', 'search-history', 'search-suggest',
+        'search-suggest-entity', 'search-suggest-infinite', 'search-suggest-personalized',
+        'search-suggest-profile', 'search-other-engine', 'extension-app', 'contact', 'bookmark-title',
+        'navsuggest-personalized', 'search-calculator-answer', 'url-from-clipboard', 'voice-suggest',
+        'physical-web', 'physical-web-overflow', 'tab-search', 'document', 'pedal',
+        'text-from-clipboard', 'image-from-clipboard', 'query-tiles', 'navsuggest-tiles', 'open-tab',
+        'history-cluster', 'null-result-message', 'starter-pack', 'most-visited-site-tile',
+        'organic-repeatable-query-tile', 'history-embeddings', 'featured-enterprise-search',
+        'history-embeddings-answer', 'tab-group')
+
+    # Before Shortcuts schema v1 (which added the meta table), types 9 to 12 meant these.
+    # The v1 migration renumbered them to 13 to 16 (shortcuts_database.cc, DoMigration case 1),
+    # so a database with no meta table still uses the old numbers.
+    SHORTCUT_PRE_V1_MATCH_TYPES = {
+        9: 'search-other-engine', 10: 'extension-app', 11: 'contact', 12: 'bookmark-title'}
+
+    # AutocompleteMatch::DocumentType (components/omnibox/browser/autocomplete_match.h).
+    SHORTCUT_DOCUMENT_TYPES = (
+        None, 'Drive doc', 'Drive form', 'Drive sheet', 'Drive slides', 'Drive image', 'Drive PDF',
+        'Drive video', 'Drive folder', 'Drive file')
+
+    @staticmethod
+    def shortcut_match_type(value, pre_v1=False):
+        # Anything but an integer (a REAL or TEXT a damaged database left in the INTEGER
+        # column) is shown as it is, so the rest of the row is still kept.
+        if value is None:
+            return None
+        if not isinstance(value, int) or isinstance(value, bool):
+            return f'unknown match type {value!r}'
+        if pre_v1 and value in Chrome.SHORTCUT_PRE_V1_MATCH_TYPES:
+            return Chrome.SHORTCUT_PRE_V1_MATCH_TYPES[value]
+        if 0 <= value < len(Chrome.SHORTCUT_MATCH_TYPES):
+            return Chrome.SHORTCUT_MATCH_TYPES[value]
+        return f'unknown match type {value}'
+
+    @staticmethod
+    def shortcut_document_type(value):
+        if value is None or value == 0:
+            return None
+        if not isinstance(value, int) or isinstance(value, bool):
+            return f'unknown document type {value!r}'
+        if 0 < value < len(Chrome.SHORTCUT_DOCUMENT_TYPES):
+            return Chrome.SHORTCUT_DOCUMENT_TYPES[value]
+        return f'unknown document type {value}'
+
+    def get_shortcuts(self, path, database, version):
+        """Parse omni_box_shortcuts: text typed in the omnibox and the suggestion the user chose.
+
+        Chrome writes a row when a suggestion is opened from the omnibox, keyed on the typed
+        text and the chosen URL, and updates last_access_time and number_of_hits each time
+        the same choice is made again. text keeps the case the user typed; fill_into_edit is
+        what the suggestion put in the omnibox; contents and description are what the
+        dropdown showed. last_access_time is a WebKit timestamp in microseconds, although
+        shortcuts_database.h still says seconds.
+
+        Chrome rewrites the type before storing a shortcut (GetTypeForShortcut in
+        shortcuts_backend.cc): every default-engine search type becomes SEARCH_HISTORY
+        ('search-history') and a typed or suggested URL becomes HISTORY_URL ('history-url').
+        Neither means the suggestion came from History; match_type keeps Chrome's name.
+
+        Only the omnibox writes rows, and only after the navigation succeeds: a 404 or an
+        unresolvable host leaves none. The New Tab Page search box, bookmarks, links and
+        Incognito write none either. Pasting a URL and pressing Enter does write one.
+
+        Deleting history removes shortcuts by URL. A search shortcut stores a rebuilt
+        search URL (...search?q=<text>&oq=&sourceid=chrome&ie=UTF-8) that never matches a
+        URL in History, so search shortcuts survive history deletion, including "Clear
+        browsing data". A typed bare domain keeps its pre-redirect URL. These behaviours,
+        and last_access_time falling within 0.3 s of the Enter key press, were observed on
+        Chrome 158 on macOS, December 2026.
+
+        Source: components/omnibox/browser/shortcuts_database.{h,cc}, shortcuts_backend.cc;
+        chrome/browser/ui/omnibox/chrome_omnibox_client.cc (OnSuccessfulNavigation).
+        """
+        results = []
+        unparsed = ParseFailures('Shortcuts')
+
+        log.info(f'Shortcuts items from {database}:')
+
+        # SELECT * because the columns depend on the database's own schema version, not the
+        # Chrome version: fill_into_edit, transition, type and keyword were added in v0 and
+        # document_type in v2. A column the database lacks is just absent from the row.
+        query = {1: 'SELECT * FROM omni_box_shortcuts'}
+
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
+        with self._execute_compatible_query(
+                path, database, query, version, 'Shortcuts items') as cursor:
+            if cursor is None:
+                return None
+
+            pre_v1 = cursor.connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone() is None
+
+            # Rows read before a later read error (a corrupt page, say) still go out, so the
+            # driver can report the artifact as partial instead of failed.
+            try:
+                for position, row in enumerate(cursor):
+                    # A damaged or edited row (a REAL or text type, say) costs only that row.
+                    try:
+                        text = row.get('text')
+                        fill_into_edit = row.get('fill_into_edit')
+                        match_type = self.shortcut_match_type(row.get('type'), pre_v1)
+                        document_type = self.shortcut_document_type(row.get('document_type'))
+                        transition = utils.decode_page_transition(row.get('transition'))
+                        # An unreadable time stays empty rather than becoming the 1970 epoch.
+                        raw_time = row.get('last_access_time')
+                        # to_datetime turns a value too large to convert into datetime.max
+                        # (year 9999) rather than failing, which would read as a real time.
+                        try:
+                            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
+                        except (TypeError, ValueError, OverflowError):
+                            too_large = False
+                        last_access = None if too_large else utils.to_datetime(
+                            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
+                        if last_access is None and raw_time not in (None, 0, 0xffffffffffffffff):
+                            log.warning(f' - Shortcut row {position} (id {row.get("id")}): '
+                                        f'could not read last_access_time {raw_time!r}')
+                        item = Chrome.OmniboxShortcutItem(
+                            self.profile_path, last_access,
+                            text, fill_into_edit, row.get('url'), contents=row.get('contents'),
+                            description=row.get('description'), keyword=row.get('keyword'),
+                            transition=transition, match_type=match_type,
+                            document_type=document_type, number_of_hits=row.get('number_of_hits'))
+                    except Exception as e:
+                        # The position keeps two rows with a NULL id from collapsing into one
+                        # failure.
+                        unparsed.record(f'shortcut row {position} (id {row.get("id")})',
+                                        f'exception while processing ({e})')
+                        continue
+                    item.source_item = source_item
+                    results.append(item)
+            finally:
+                self.parsed_artifacts.extend(results)
+
+        return unparsed.result(len(results))
+
     def get_dips(self, path, database, version):
         # Set up empty return array
         results = []
@@ -1382,6 +1537,58 @@ class Chrome(WebBrowser):
         self.parsed_artifacts.extend(results)
         return len(results)
 
+    def get_network_action_predictor(self, path, database, version):
+        """Parse network_action_predictor: text typed in the omnibox, paired with URLs suggested for it.
+
+        For each string typed while the omnibox dropdown is open, Chrome keeps every URL in
+        the dropdown. When the user opens one of them, each kept (text, URL) pair gets a hit
+        if its URL is the one opened and a miss otherwise. Typing "mail" one letter at a time
+        and choosing mail.google.com therefore leaves a hit on "m", "ma", "mai" and "mail".
+        The text is lowercased first. Pasting a URL and pressing Enter records one row for
+        the whole pasted text and none for its prefixes. There is no time column.
+
+        At each launch Chrome deletes rows whose URL is not in History. After a restart,
+        the remaining rows point to URLs that were in History; rows for searches usually
+        go, because the stored search URL differs from the one History records. Rows for
+        failed navigations (404s, unresolvable hosts) are written, then pruned the same
+        way. Deleting history removes the matching rows too. The New Tab Page search box
+        wrote no rows. All of this was observed on Chrome 158 on macOS, December 2026.
+        Chrome is also meant to drop rows whose URL was last visited long ago; that has not
+        been tested.
+
+        Source: chrome/browser/predictors/autocomplete_action_predictor.cc
+        (RegisterTransitionalMatches, OnOmniboxOpenedUrl, UpdateDatabaseFromTransitionalMatches,
+        DeleteOldEntries).
+        """
+        results = []
+
+        log.info(f'Network Action Predictor items from {database}:')
+
+        # The columns have not changed since the table was added, so one query serves every
+        # version; 1 is the lowest key _execute_compatible_query can select.
+        query = {1: '''SELECT user_text, url, number_of_hits, number_of_misses
+                       FROM network_action_predictor'''}
+
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
+        with self._execute_compatible_query(
+                path, database, query, version, 'Network Action Predictor items') as cursor:
+            if cursor is None:
+                return None
+
+            # Rows read before a later read error still go out, so the driver can report
+            # the artifact as partial instead of failed.
+            try:
+                for row in cursor:
+                    item = Chrome.OmniboxPredictionItem(
+                        self.profile_path, row.get('user_text'), row.get('url'),
+                        row.get('number_of_hits'), row.get('number_of_misses'))
+                    item.source_item = source_item
+                    results.append(item)
+            finally:
+                self.parsed_artifacts.extend(results)
+
+        return len(results)
+
     def get_bookmarks(self, path, file, version):
         # Set up empty return array
         results = []
@@ -1433,6 +1640,194 @@ class Chrome(WebBrowser):
         except:
             log.error(f' - Error parsing "{bookmarks_path}"')
             return None
+
+    def get_top_sites(self, path, database):
+        """Parse the Top Sites database: Chrome's ranked list of most-visited sites.
+
+        Chrome fills the New Tab Page's "Most visited sites" tiles from this list. It is
+        built from History, so a row means the site was visited often or recently, not
+        that its tile was ever clicked. Chrome fills it even if the New Tab Page is never
+        opened (seen on Chrome 158), so an empty or missing file says nothing about New Tab
+        Page use. Removing a tile from the New Tab Page does not remove its URL from this
+        list. url_rank is 0-based (rank=0 is the first tile); -1 marks a URL added but not
+        yet ranked. redirects, when kept, is the space-separated chain of URLs that led to
+        the page.
+
+        The schema has changed with the database's own version number (in its meta table),
+        not with Chrome's, so the columns are read from the table:
+
+        - v3 (deprecated, razed by Chrome since 2022): table `thumbnails`, with
+          `redirects` and `last_updated`, the time Chrome last stored a thumbnail of the
+          page. This is the only schema with a time; it is not a visit time.
+        - v4: table `top_sites(url, url_rank, title, redirects)`.
+        - v5: table `top_sites(url, url_rank, title)`.
+
+        Source: components/history/core/browser/top_sites_database.cc.
+        """
+        results = []
+        log.info(f'Top Sites items from {database}:')
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
+
+        conn = utils.open_sqlite_db(self, path, database)
+        if not conn:
+            return None
+        try:
+            try:
+                tables = {row['name'] for row in conn.execute(
+                    "SELECT name FROM sqlite_schema WHERE type='table'")}
+                table = 'top_sites' if 'top_sites' in tables else 'thumbnails' if 'thumbnails' in tables else None
+                if table is None:
+                    log.warning(f' - No top_sites or thumbnails table in {database}')
+                    return None
+                columns = {row['name'] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+                wanted = [c for c in ('url', 'url_rank', 'title', 'redirects', 'last_updated') if c in columns]
+                cursor = conn.execute(f'SELECT {", ".join(wanted)} FROM "{table}" ORDER BY url_rank')
+            except sqlite3.Error as e:
+                log.error(f' - Error reading {database}: {e}')
+                return None
+
+            # Rows read before a later read error still go out, so the driver can report
+            # the artifact as partial instead of failed.
+            try:
+                for row in cursor:
+                    results.append(self._top_site_item(row, source_item))
+            finally:
+                self.parsed_artifacts.extend(results)
+        finally:
+            conn.close()
+
+        return len(results)
+
+    def _top_site_item(self, row, source_item):
+        """Build one TopSiteItem from a Top Sites row."""
+        # Redirects are stored space-separated and kept as stored, except that a chain
+        # of one that is just the URL itself is not repeated.
+        redirects = row.get('redirects')
+        if isinstance(redirects, str) and redirects.split() == [row.get('url')]:
+            redirects = None
+        # An unreadable time stays empty rather than becoming the 1970 epoch, and the
+        # stored value is kept so it is not lost.
+        raw_time = row.get('last_updated')
+        # to_datetime turns a value too large to convert into datetime.max (year 9999)
+        # rather than failing, which would read as a real time here.
+        try:
+            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
+        except (TypeError, ValueError, OverflowError):
+            too_large = False
+        last_updated = None if too_large else utils.to_datetime(
+            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
+        unreadable_time = None
+        if last_updated is None and raw_time not in (None, 0, 0xffffffffffffffff):
+            unreadable_time = raw_time
+            log.warning(f' - Top Sites row for {row.get("url")}: could not read '
+                        f'last_updated {raw_time!r}')
+
+        item = Chrome.TopSiteItem(
+            self.profile_path, row.get('url'), row.get('title'), row.get('url_rank'),
+            redirects=redirects, last_updated=last_updated,
+            unreadable_last_updated=unreadable_time)
+        item.source_item = source_item
+        return item
+
+    # Where Preferences keeps the "My shortcuts" tiles: desktop, then Android and iOS.
+    # Source: components/ntp_tiles/pref_names.h.
+    NTP_CUSTOM_LINK_PREFS = (('custom_links', 'list'), ('custom_links_mobile', 'list'))
+
+    def get_ntp_custom_links(self, path, preferences_file):
+        """Parse the user-managed ("My shortcuts") New Tab Page tiles from Preferences.
+
+        The first time the user changes a tile (edits, adds or removes one), Chrome copies
+        the most-visited tiles shown at that moment into this list with isMostVisited true.
+        Removing a tile is enough, so a list of only true tiles can mean the user deleted
+        one tile and did nothing else. A tile the user adds or edits has isMostVisited
+        false; dragging a tile does not change the flag. Deleting history later removes
+        only isMostVisited tiles whose URL was deleted (all of them for "all time"), so a
+        surviving false tile is one the user chose. The list is a synced pref, so it can
+        have been set on another device signed in to the same account. There are no times.
+        list_index is the tile's 0-based index in the list. Chrome reads a missing
+        isMostVisited as false; here it is left empty, since the file does not say. A list
+        or entry of the wrong JSON type is counted as unparsed and costs only itself.
+
+        Switching the New Tab Page to "Most visited sites" keeps the list and only sets
+        ntp.custom_links_visible to false; switching back shows the same list again. So a
+        list can exist that the user does not currently see. In testing, removing a tile
+        also set ntp.shortcuts_auto_removal_disabled to true. Both prefs describe the
+        desktop New Tab Page, so they are kept on the custom_links.list rows only.
+
+        Source: components/ntp_tiles/custom_links_manager_impl.cc (Initialize, AddLinkTo,
+        UpdateLink, OnHistoryDeletions), custom_links_store.cc. The lifecycle above
+        (list created on the first change, kept when hidden) was observed on Chrome 158 on
+        macOS, December 2026; older versions created the list when the user picked
+        "My shortcuts" and cleared it when they switched away.
+        """
+        results = []
+        log.info(f'New Tab Page custom links from {preferences_file}:')
+        source_item = utils.relpath(os.path.join(path, preferences_file), self.profile_path)
+
+        try:
+            with open(os.path.join(path, preferences_file), encoding='utf-8', errors='replace') as f:
+                prefs = json.load(f)
+        except (OSError, ValueError) as e:
+            log.error(f' - Error reading {preferences_file}: {e}')
+            return None
+
+        if not isinstance(prefs, dict):
+            log.error(f' - Error reading {preferences_file}: not a JSON object')
+            return None
+
+        def as_text(value):
+            # A URL or title of another JSON type is shown as its JSON text, so the row
+            # is kept and every output can write it.
+            if value is None:
+                return None
+            if not isinstance(value, str):
+                return json.dumps(value)
+            # A \ud800-style escape for half a surrogate pair decodes to a string that
+            # UTF-8 cannot encode, which would fail the XLSX and SQLite outputs. It is
+            # shown as the escape written in the file instead.
+            try:
+                value.encode('utf-8')
+            except UnicodeEncodeError:
+                return value.encode('utf-8', 'backslashreplace').decode('utf-8')
+            return value
+
+        unparsed = ParseFailures('NTP Custom Links')
+        ntp = prefs.get('ntp') if isinstance(prefs.get('ntp'), dict) else {}
+
+        for group, key in self.NTP_CUSTOM_LINK_PREFS:
+            # A wrong type at any level costs only that list.
+            # A missing pref is skipped; one present as null is the wrong type.
+            if group not in prefs:
+                continue
+            container = prefs[group]
+            if not isinstance(container, dict):
+                unparsed.source(group, f'not an object ({type(container).__name__})')
+                continue
+            if key not in container:
+                continue
+            links = container[key]
+            if not isinstance(links, list):
+                unparsed.source(f'{group}.{key}', f'not a list ({type(links).__name__})')
+                continue
+            pref_name = f'{group}.{key}'
+            # The ntp.* prefs describe the desktop New Tab Page only.
+            desktop_prefs = {}
+            if group == 'custom_links':
+                desktop_prefs = {
+                    'custom_links_visible': ntp.get('custom_links_visible'),
+                    'shortcuts_auto_removal_disabled': ntp.get('shortcuts_auto_removal_disabled')}
+            for list_index, link in enumerate(links):
+                if not isinstance(link, dict):
+                    unparsed.record(f'{pref_name} entry {list_index}', f'not an object ({json.dumps(link)})')
+                    continue
+                item = Chrome.NtpCustomLinkItem(
+                    self.profile_path, as_text(link.get('url')), as_text(link.get('title')), list_index,
+                    link.get('isMostVisited'), pref_name, **desktop_prefs)
+                item.source_item = source_item
+                results.append(item)
+
+        self.parsed_artifacts.extend(results)
+        return unparsed.result(len(results))
 
     def get_local_storage(self, path, dir_name):
         results = []
@@ -4039,7 +4434,13 @@ class Chrome(WebBrowser):
 
         # Decompressed below, to keep the MD5 of the body as sent for ETag checks.
         cache_items = iterate_cache_entries(profile, decompress=False)
-        source_item = utils.relpath(os.path.join(path, dir_name), self.profile_path)
+        # Relative to the profile only when the cache is inside it. A cache given with
+        # --cache can be anywhere, even on another drive, where relpath() would raise.
+        # Anywhere else it is named in full: a relative path given here would be relative
+        # to the working directory, not the profile, and name the wrong place.
+        cache_dir = os.path.join(path, dir_name)
+        source_item = (utils.relpath_inside(cache_dir, self.profile_path)
+                       or os.path.abspath(cache_dir))
         unhashed_bodies = 0
         oversized_bodies = 0
         # Decoded bodies stay in memory until the run ends, so a limit on each one is
@@ -5897,6 +6298,13 @@ class Chrome(WebBrowser):
                     display_value='Media History records',
                     artifact='media-history')
 
+            if 'Shortcuts' in input_listing:
+                driver.run(
+                    'Shortcuts', 'Shortcuts', self.get_shortcuts,
+                    self.profile_path, 'Shortcuts', self.version,
+                    display_value='Omnibox shortcut records',
+                    artifact='shortcuts')
+
             if 'Web Data' in input_listing:
                 driver.run(
                     'Autofill', 'Autofill', self.get_autofill,
@@ -5918,12 +6326,34 @@ class Chrome(WebBrowser):
                     display_value='Login Data (Account) records',
                     artifact='logins')
 
+            if 'Network Action Predictor' in input_listing:
+                driver.run(
+                    'Network Action Predictor', 'Network Action Predictor',
+                    self.get_network_action_predictor,
+                    self.profile_path, 'Network Action Predictor', self.version,
+                    display_value='Omnibox prediction records',
+                    artifact='network-action-predictor')
+
             if 'Bookmarks' in input_listing:
                 driver.run(
                     'Bookmarks', 'Bookmarks', self.get_bookmarks,
                     self.profile_path, 'Bookmarks', self.version,
                     display_value='Bookmark records',
                     artifact='bookmarks')
+
+            if 'Top Sites' in input_listing:
+                driver.run(
+                    'Top Sites', 'Top Sites', self.get_top_sites,
+                    self.profile_path, 'Top Sites',
+                    display_value='Top Sites records',
+                    artifact='ntp-tiles')
+
+            if 'Preferences' in input_listing:
+                driver.run(
+                    'NTP Custom Links', 'NTP Custom Links', self.get_ntp_custom_links,
+                    self.profile_path, 'Preferences',
+                    display_value='New Tab Page custom link records',
+                    artifact='ntp-tiles')
 
             if 'Sessions' in input_listing:
                 driver.run(
@@ -6224,7 +6654,18 @@ class Chrome(WebBrowser):
                 interrupt_reason_friendly=interrupt_reason_friendly, danger_type_friendly=danger_type_friendly,
                 state_friendly=state_friendly, status_friendly=status_friendly, **extra_fields)
 
-        def decode_interrupt_reason(self):
+        def _unknown_code(self, kind, code, unknown_codes):
+            """Note a code Hindsight can't decode.
+
+            With unknown_codes (a Counter), count it there so the caller can log one line
+            per distinct code with log_unknown_download_codes; without, log it now.
+            """
+            if unknown_codes is not None:
+                unknown_codes[(kind, code)] += 1
+            else:
+                log.error(f' - Error decoding {kind} {code} for download "{self.url}"')
+
+        def decode_interrupt_reason(self, unknown_codes=None):
             interrupts = chrome_enums.DOWNLOAD_INTERRUPT_REASON
 
             if self.interrupt_reason in list(interrupts.keys()):
@@ -6234,9 +6675,9 @@ class Chrome(WebBrowser):
             else:
                 # Keep the number so the value can still be looked up in Chromium's source.
                 self.interrupt_reason_friendly = f'[Error - Unknown Interrupt Code: {self.interrupt_reason}]'
-                log.error(f' - Error decoding interrupt code {self.interrupt_reason} for download "{self.url}"')
+                self._unknown_code('interrupt code', self.interrupt_reason, unknown_codes)
 
-        def decode_danger_type(self):
+        def decode_danger_type(self, unknown_codes=None):
             dangers = chrome_enums.DOWNLOAD_DANGER_TYPE
 
             if self.danger_type in list(dangers.keys()):
@@ -6245,16 +6686,16 @@ class Chrome(WebBrowser):
                 self.danger_type_friendly = None
             else:
                 self.danger_type_friendly = f'[Error - Unknown Danger Code: {self.danger_type}]'
-                log.error(f' - Error decoding danger code {self.danger_type} for download "{self.url}"')
+                self._unknown_code('danger code', self.danger_type, unknown_codes)
 
-        def decode_download_state(self):
+        def decode_download_state(self, unknown_codes=None):
             states = chrome_enums.DOWNLOAD_STATE
 
             if self.state in list(states.keys()):
                 self.state_friendly = states[self.state]
             else:
                 self.state_friendly = f'[Error - Unknown State: {self.state}]'
-                log.error(f' - Error decoding download state {self.state} for download "{self.url}"')
+                self._unknown_code('download state', self.state, unknown_codes)
 
         def create_friendly_status(self):
             try:
