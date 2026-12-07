@@ -2655,12 +2655,17 @@ class Firefox(WebBrowser):
                         chars.append(chr(c + 0x7F))
                         pos += 2
                     elif pos + 2 < len(buf):
+                        # Three bytes hold the code unit itself, shifted left by 6 under
+                        # the 0xC0 marker, with no adjustment (Key::EncodeAsString).
                         c = ((b & 0x3F) << 10) | (buf[pos + 1] << 2) | (buf[pos + 2] >> 6)
-                        chars.append(chr(c + 0x3FFF + 0x80))
+                        chars.append(chr(c))
                         pos += 3
                     else:
                         pos += 1
-                return ''.join(chars), pos
+                # The decoded values are UTF-16 code units: join surrogate pairs into
+                # one character and show an unpaired surrogate as U+FFFD.
+                text = ''.join(chars).encode('utf-16-le', 'surrogatepass')
+                return text.decode('utf-16-le', errors='replace'), pos
             if t == cls._IDB_KEY_FLOAT or t == cls._IDB_KEY_DATE:
                 if pos + 8 > len(buf):
                     return f'<truncated {t:02x}>', len(buf)
