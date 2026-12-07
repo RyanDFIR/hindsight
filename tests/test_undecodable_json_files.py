@@ -47,6 +47,15 @@ class TestPreferences(UndecodableFileTest):
         self.assertIn('file is 4096 bytes', message)
         self.assertIn('all null bytes', message)
 
+    def test_a_file_zeroed_only_at_the_start_says_how_far_the_nulls_go(self):
+        message = self.preferences_error(b'\x00' * 4096 + b'{"browser": {"enabled": true}}')
+        self.assertIn('file is 4126 bytes, first 4096 bytes are null', message)
+        self.assertNotIn('identified as', message)
+
+    def test_nulls_spanning_several_read_chunks_are_counted(self):
+        message = self.preferences_error(b'\x00' * 70000 + b'\x7b\x22')
+        self.assertIn('file is 70002 bytes, first 70000 bytes are null', message)
+
     def test_a_binary_file_shows_its_first_bytes(self):
         message = self.preferences_error(b'\x8f\x13\xc4\x7e\x02\xaa')
         self.assertIn('file is 6 bytes', message)
@@ -73,6 +82,11 @@ class TestDescribeFile(unittest.TestCase):
         self.assertIn('could not be read',
                       Chrome.describe_file_contents(os.path.join(tempfile.gettempdir(),
                                                                  'no-such-hindsight-file')))
+
+    def test_a_directory_is_not_reported_as_an_empty_file(self):
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        self.assertEqual('path is a directory, not a file', Chrome.describe_file_contents(directory))
 
 
 if __name__ == '__main__':
