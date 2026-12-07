@@ -74,11 +74,15 @@ def run_root(root, temp_dir=None):
         jsonl_path = os.path.join(scratch, 'out.jsonl')
         session.generate_jsonl(jsonl_path)
         data_types = collections.Counter()
+        rows_by_type = collections.defaultdict(list)
         total = 0
         with open(jsonl_path, encoding='utf-8') as f:
             for line in f:
                 if line.strip():
-                    data_types[json.loads(line).get('data_type', '<none>')] += 1
+                    record = json.loads(line)
+                    data_type = record.get('data_type', '<none>')
+                    data_types[data_type] += 1
+                    rows_by_type[data_type].append(record)
                     total += 1
 
     profiles = {}
@@ -101,8 +105,67 @@ def run_root(root, temp_dir=None):
         'root': root.name,
         'total_records': total,
         'data_types': dict(sorted(data_types.items())),
+        'fields': {
+            name: _field_stats(rows) for name, rows in sorted(rows_by_type.items())
+        },
         'profiles': dict(sorted(profiles.items())),
     }
+
+
+def _field_stats(rows):
+    """Per-field presence and length statistics for one data_type.
+
+    Counts prove a parser still finds rows; they say nothing about whether the
+    values are intact. A field that starts arriving truncated keeps every count
+    identical, which is how the autofill values were cut to 50 characters
+    without a single test moving. Presence and a max length make that visible.
+    """
+    stats = {}
+    for row in rows:
+        for key, value in row.items():
+            entry = stats.setdefault(key, {'rows': 0, 'lengths': []})
+            entry['rows'] += 1
+            if isinstance(value, str):
+                entry['lengths'].append(len(value))
+    out = {'rows': len(rows), 'keys': 0, 'max_len': {}, 'median_len': {}}
+    out['keys'] = len(stats)
+    for key, entry in stats.items():
+        if entry['lengths']:
+            lengths = sorted(entry['lengths'])
+            out['max_len'][key] = lengths[-1]
+            out['median_len'][key] = lengths[len(lengths) // 2]
+    return out
+
+
+def _field_diff(exp_fields, act_fields):
+    """Differences in field presence and string lengths between two baselines."""
+    problems = []
+    for data_type in sorted(set(exp_fields) | set(act_fields)):
+        before = exp_fields.get(data_type)
+        after = act_fields.get(data_type)
+        if before is None:
+            problems.append(f'{data_type}: field statistics appeared')
+            continue
+        if after is None:
+            problems.append(f'{data_type}: field statistics no longer reported')
+            continue
+        exp_rows, act_rows = before.get('rows', 0), after.get('rows', 0)
+        if exp_rows != act_rows:
+            problems.append(f'{data_type}: rows {exp_rows} -> {act_rows}')
+        exp_keys, act_keys = before.get('max_len', {}), after.get('max_len', {})
+        for gone in sorted(set(exp_keys) - set(act_keys)):
+            problems.append(f'{data_type}: string field no longer present: {gone}')
+        for new in sorted(set(act_keys) - set(exp_keys)):
+            problems.append(f'{data_type}: new string field: {new}')
+        for key in sorted(set(exp_keys) & set(act_keys)):
+            exp_max, act_max = exp_keys[key], act_keys[key]
+            if exp_max != act_max:
+                problems.append(f'{data_type}.{key}: max length {exp_max} -> {act_max}')
+            exp_med = before.get('median_len', {}).get(key)
+            act_med = after.get('median_len', {}).get(key)
+            if exp_med is not None and act_med is not None and exp_med != act_med:
+                problems.append(f'{data_type}.{key}: median length {exp_med} -> {act_med}')
+    return problems
 
 
 def diff(expected, actual):
@@ -123,6 +186,11 @@ def diff(expected, actual):
         before, after = exp_types.get(name, 0), act_types.get(name, 0)
         if before != after:
             problems.append(f'{name} {before} -> {after}')
+
+    # Old baselines predate field statistics; comparing only when both sides carry
+    # them keeps a corpus run green without regenerating every file first.
+    if 'fields' in expected and 'fields' in actual:
+        problems.extend(_field_diff(expected['fields'], actual['fields']))
 
     exp_profiles, act_profiles = expected['profiles'], actual['profiles']
     for missing in sorted(set(exp_profiles) - set(act_profiles)):
