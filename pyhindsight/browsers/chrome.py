@@ -5933,8 +5933,14 @@ class Chrome(WebBrowser):
             # has the HSTS domain hashes as top-level keys.
 
             # Version 2
-            if ts_json.get('version'):
-                assert ts_json['version'] == 2, '"2" is only supported value for "version"'
+            version = ts_json.get('version')
+            if version not in (None, 2):
+                # A version this reader does not know: the entry shape is unknown, so
+                # read none of them instead of half-reading a future format. Validating
+                # profile bytes with assert also made -O change the behaviour.
+                log.warning(f'Transport Security file has unsupported version {version!r}; '
+                            'HSTS entries were not read')
+            elif version == 2:
                 hsts = ts_json['sts']
 
                 for item in hsts:
