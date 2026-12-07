@@ -2262,8 +2262,8 @@ class Firefox(WebBrowser):
             return data.decode(encoding)
         except UnicodeDecodeError as e:
             log.warning(f'localStorage value in {source_path} is not valid {encoding} ({e}); '
-                        f'undecodable code units are shown as U+FFFD')
-            return data.decode(encoding, errors='replace')
+                        f'undecodable bytes are shown as \\x escapes')
+            return data.decode(encoding, errors='backslashreplace')
 
     def get_local_storage(self, path):
         storage_root = os.path.join(path, 'storage', 'default')

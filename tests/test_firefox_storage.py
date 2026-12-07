@@ -288,9 +288,10 @@ class TestLocalStorage(unittest.TestCase):
         by_key = {item.key: item.value for item in ff.parsed_storage}
         self.assertEqual(by_key['narrow'], text)
         self.assertEqual(by_key['narrow_snappy'], text)
-        # The unpaired surrogate is replaced, visibly, and the rest of the value is kept.
-        self.assertEqual(by_key['wide'], 'a\ufffdb')
-        for key, utf16_length, _, _, _ in rows:
+        # The unpaired surrogate's raw bytes are kept as escapes, and the rest of the value too.
+        self.assertEqual(by_key['wide'], 'a\\x00\\xd8b')
+        # The UTF-8 values decode to exactly utf16_length code units.
+        for key, utf16_length, _, _, _ in rows[:2]:
             self.assertEqual(len(by_key[key].encode('utf-16-le')) // 2, utf16_length, key)
         self.assertEqual(len(warnings), 1)
         self.assertIn('not valid utf-16-le', warnings[0])
