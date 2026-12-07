@@ -736,6 +736,10 @@ class IndexedDb:
                     # To reduce the need for dependencies, as they are so simple, the protobuf can be decoded "manually"
                     with io.BytesIO(record.value) as value_stream:
                         root_tag_raw = read_le_varint(value_stream)
+                        if root_tag_raw is None:
+                            # An empty or truncated value has no tag to read: this is
+                            # profile data, so skip the record rather than crash on it.
+                            continue
                         root_number = root_tag_raw >> 3
                         if root_tag_raw & 0x07 != 2 or root_number != 1:
                             assert root_number in (2, 3)  # TODO: remove?
@@ -751,7 +755,11 @@ class IndexedDb:
                         while inner_value_stream.tell() < len(inner_value_bytes) and (
                                 record_key_raw is None or record_value_raw is None):
                             tag_raw = read_le_varint(inner_value_stream)
-                            assert tag_raw & 0x07 == 2
+                            if tag_raw is None or tag_raw & 0x07 != 2:
+                                # No tag, or a wire type other than length-delimited:
+                                # the rest of this record cannot be read as a Put task,
+                                # so stop reading it rather than assert on profile bytes.
+                                break
                             tag_number = tag_raw >> 3
                             data_length = read_le_varint(inner_value_stream)
                             data = inner_value_stream.read(data_length)
