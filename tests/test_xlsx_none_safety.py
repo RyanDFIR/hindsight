@@ -11,7 +11,7 @@ from pyhindsight.analysis import NoneSafeWorksheet
 def _build_workbook():
     """Build a workbook wired up the way generate_excel() does."""
     buffer = io.BytesIO()
-    workbook = xlsxwriter.Workbook(buffer, {'in_memory': True, 'strings_to_urls': False})
+    workbook = xlsxwriter.Workbook(buffer, {'in_memory': True, 'strings_to_urls': False, 'strings_to_formulas': False})
     workbook.worksheet_class = NoneSafeWorksheet
     return workbook, buffer
 
@@ -21,7 +21,7 @@ class TestXlsxNoneSafety(unittest.TestCase):
 
     The typed writers raise on None (len(None) / isnan(None)). Rows are written
     column by column inside one try/except, so an unguarded None used to abort the
-    row partway through -- the columns already written stayed, everything after was
+    row partway through. The columns already written stayed, everything after was
     lost, and the result looked like a complete row. None is legitimate in the data:
     Firefox stores NULL in moz_places.title, and items read from flat JSON (DNR
     rules.json) have no LevelDB seq/offset.

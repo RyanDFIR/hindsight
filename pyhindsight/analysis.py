@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
     """Worksheet that renders a None value as an empty (but still formatted) cell.
 
-    xlsxwriter's typed writers raise on None -- write_string() does len(None) and
+    xlsxwriter's typed writers raise on None: write_string() does len(None) and
     write_number() does isnan(None). The XLSX sheets are written column by column
     inside a single try/except per row, so an unguarded None used to abort the row
     *partway through*: the columns already written stayed in place and every column
@@ -43,7 +43,7 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
 
     None is legitimate in this data rather than a parsing failure. Firefox stores NULL
     in moz_places.title (it has no empty-string titles at all), and items read from
-    flat JSON -- e.g. an extension's DNR rules.json -- have no LevelDB seq or offset.
+    flat JSON (such as an extension's DNR rules.json) have no LevelDB seq or offset.
     Those are absences at the source, so they are written as empty cells instead of
     being coerced to '' or 0, which would invent a value the artifact does not contain.
 
@@ -92,6 +92,18 @@ class NoneSafeWorksheet(xlsxwriter.worksheet.Worksheet):
         # Registered for write(): xlsxwriter would otherwise try float() on bytes, so
         # b'123' became the number 123 and b'nan' raised, before _write_string ran.
         return self.write_string(row, col, *args)
+
+    def _write_token_as_string(self, token, row, col, *args):
+        # write() sends every str here to pick a cell type. Turning off
+        # strings_to_formulas only covers a leading "="; xlsxwriter still writes a
+        # string that starts with "{=" and ends with "}" as an array formula, and
+        # these strings come from the evidence (a page title, URL or stored value).
+        # Anything it would make a formula is written as text instead. Hindsight
+        # writes no formulas, and write_formula() is untouched if one is ever needed.
+        if token.startswith('{=') and token.endswith('}') or (
+                self.strings_to_formulas and token.startswith('=')):
+            return self._write_string(row, col, *args)
+        return super()._write_token_as_string(token, row, col, *args)
 
     def _write_string(self, row, col, string, cell_format=None):
         # write_string() and write()'s string branch both funnel through here, so
