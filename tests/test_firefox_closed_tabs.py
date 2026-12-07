@@ -28,6 +28,8 @@ UTC = datetime.timezone.utc
 
 CLOSED_A_MS = 1760000000000   # 2025-10-09T08:53:20Z
 CLOSED_B_MS = 1760000600000   # ten minutes later
+# Longer than the 500 characters the Sessions sheet cuts open tabs' URLs to.
+LONG_URL = 'https://long.example/?q=' + 'x' * 600
 
 
 def _jsonlz4(doc):
@@ -53,6 +55,7 @@ def _closed_tab_a():
         'closedAt': CLOSED_A_MS,
         'state': {
             'index': 2,
+            'pinned': True,
             'entries': [
                 {'url': 'https://shop.example/', 'title': 'Shop'},
                 {'url': 'https://shop.example/product/a', 'title': 'Product A'},
@@ -73,7 +76,8 @@ def _closed_tab_b():
 
 
 def _undated_tab():
-    return {'state': {'entries': [{'url': 'https://undated.example/', 'title': 'Undated'}]}}
+    return {'state': {'entries': [{'url': LONG_URL, 'title': 'Long'},
+                                  {'url': 'https://undated.example/', 'title': 'Undated'}]}}
 
 
 def _doc(closed_tabs):
@@ -208,6 +212,9 @@ class TestTheOutputs(_ProfileWithClosedTabs):
              {'nav_index': 3, 'url': 'https://shop.example/product/b', 'title': 'Product B'}],
             closed[0]['navigation'])
         # Only the open tab counts as one of the window's tabs; the message names both.
+        # Pinned as Firefox saved it, and left out when it saved nothing.
+        self.assertTrue(closed[0]['pinned'])
+        self.assertNotIn('pinned', closed[1])
         self.assertEqual(1, windows[0]['tab_count'])
         self.assertIn('1 tab, 3 closed', windows[0]['message'])
 
@@ -216,7 +223,7 @@ class TestTheOutputs(_ProfileWithClosedTabs):
         self.session.generate_sqlite(path)
         db = sqlite3.connect(path)
         try:
-            rows = db.execute('SELECT url, selected_nav_index, closed_at, navigation '
+            rows = db.execute('SELECT url, selected_nav_index, closed_at, navigation, pinned '
                               'FROM session_tabs WHERE navigation IS NOT NULL '
                               'ORDER BY rowid').fetchall()
             open_rows = db.execute('SELECT url FROM session_tabs WHERE closed_at IS NULL '
@@ -226,8 +233,10 @@ class TestTheOutputs(_ProfileWithClosedTabs):
         self.assertEqual(['https://shop.example/product/a', 'https://news.example/story',
                           'https://undated.example/'], [row[0] for row in rows])
         self.assertEqual(1, rows[0][1])
-        self.assertIsNotNone(rows[0][2])
+        # The same text, and precision, as the JSONL close time.
+        self.assertEqual('2025-10-09T08:53:20.000+00:00', rows[0][2])
         self.assertIsNone(rows[2][2])
+        self.assertEqual([1, None, None], [row[4] for row in rows])
         self.assertEqual(4, len(json.loads(rows[0][3])))
         self.assertEqual([('https://open.example/',)], open_rows)
 
@@ -247,6 +256,8 @@ class TestTheOutputs(_ProfileWithClosedTabs):
         # Tab A's history, beneath it, with the page showing at the close marked.
         self.assertTrue(any('product/b' in line for line in text))
         self.assertTrue(any('product/a' in line and '<< when closed' in line for line in text))
+        # A closed tab's URL is written whole.
+        self.assertTrue(any(LONG_URL in line for line in text))
 
 
 class TestWalkingOneClosedTab(unittest.TestCase):
@@ -291,23 +302,58 @@ class TestWalkingOneClosedTab(unittest.TestCase):
         for tab in structure['closed_tabs'].values():
             self.assertEqual(['current', 'recovery.jsonlz4'], tab['sources'])
 
-    def test_firefoxs_closed_id_tells_tabs_apart(self):
-        first = {'closedId': 7, 'closedAt': CLOSED_A_MS,
-                 'state': {'entries': [{'url': 'about:newtab', 'title': 'New Tab'}]}}
-        second = dict(first, closedId=8)
+    def walk_snapshots(self, snapshots):
+        """Walk (label, doc) snapshots into one structure, as get_sessionstore does."""
         ff = Firefox(os.path.join('tests', 'fixtures', 'firefox'), no_copy=True,
                      temp_dir=None, timezone=UTC)
         structure = {'windows': {}, 'tabs': {}, 'tab_groups': {}, 'active_window': None,
                      'tab_current_urls': {}, 'tab_nav_stacks': {}, 'entries_seen': 0}
         results, seen_windows = [], {}
-        # The newer snapshot holds only the second: it is matched to the second, by its
-        # closedId, not to the first by its place in the list.
-        ff._walk_sessionstore(_doc([first, second]), 'current', 'current', results,
-                              structure, seen_windows)
-        ff._walk_sessionstore(_doc([second]), 'recovery.jsonlz4', 'recovery.jsonlz4',
-                              results, structure, seen_windows)
-        sources = sorted(tuple(t['sources']) for t in structure['closed_tabs'].values())
-        self.assertEqual([('current',), ('current', 'recovery.jsonlz4')], sources)
+        for label, doc in snapshots:
+            ff._walk_sessionstore(doc, label, label, results, structure, seen_windows)
+        rows = ff._collapse_duplicate_session_items(
+            [r for r in results if r.row_type == 'session (closed tab)'])
+        return structure, rows
+
+    def test_a_renumbered_closed_id_is_still_the_same_tab(self):
+        # Firefox can renumber closedId between sessions; the tab is the same.
+        first = dict(_closed_tab_a(), closedId=7)
+        later = dict(_closed_tab_a(), closedId=0)
+        structure, rows = self.walk_snapshots([('current', _doc([first])),
+                                               ('upgrade.jsonlz4-1', _doc([later]))])
+        self.assertEqual(1, len(structure['closed_tabs']))
+        self.assertEqual(1, len(rows))
+
+    def test_a_malformed_closed_id_or_close_time_does_not_stop_the_parse(self):
+        odd_id = dict(_closed_tab_a(), closedId={'not': 'a number'})
+        odd_time = dict(_closed_tab_b(), closedAt='yesterday')
+        with self.assertLogs('pyhindsight', 'WARNING') as logs:
+            structure, rows = self.walk_snapshots([('current', _doc([odd_id, odd_time]))])
+        self.assertEqual(2, len(structure['closed_tabs']))
+        # The odd close time: recorded with no time and no Timeline row, and said so.
+        self.assertEqual(['https://shop.example/product/a'], [r.url for r in rows])
+        self.assertIn("'yesterday'", logs.output[0])
+
+    def test_tabs_alike_but_for_the_page_showing_are_two_tabs(self):
+        on_a = _closed_tab_a()
+        on_b = _closed_tab_a()
+        on_b['state']['index'] = 4
+        structure, rows = self.walk_snapshots([('current', _doc([on_a, on_b]))])
+        self.assertEqual(2, len(structure['closed_tabs']))
+        self.assertEqual({'https://shop.example/product/a', 'https://shop.example/product/b'},
+                         {r.url for r in rows})
+
+    def test_a_tab_alike_closed_from_another_window_is_another_tab(self):
+        # Two snapshots, each with one window holding different open tabs, and the same
+        # closed tab: nothing shows it is one tab, so it is kept as two, one per window.
+        other_window = _doc([_closed_tab_a()])
+        other_window['windows'][0]['tabs'][0]['entries'] = [
+            {'url': 'https://elsewhere.example/', 'title': 'Elsewhere'}]
+        structure, rows = self.walk_snapshots([('current', _doc([_closed_tab_a()])),
+                                               ('upgrade.jsonlz4-1', other_window)])
+        windows = sorted(t['window_id'] for t in structure['closed_tabs'].values())
+        self.assertEqual(['w0', 'w1'], windows)
+        self.assertEqual(2, len(rows))
 
     def test_an_index_out_of_range_falls_back_to_the_last_entry(self):
         closed = _closed_tab_a()

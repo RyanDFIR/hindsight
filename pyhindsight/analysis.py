@@ -3357,14 +3357,16 @@ class AnalysisSession(object):
                             closed_at = tab.get('closed_at')
                             props = (f'Closed {friendly_date(closed_at)}' if closed_at
                                      else 'Closed (no time saved)')
+                            if tab.get('pinned'):
+                                props += ', Pinned'
                             if tab.get('sources'):
                                 props += f'; seen in: {", ".join(tab["sources"])}'
                             sess_ws.write(row_number, 0, '', black_type_format)
                             sess_ws.write(row_number, 1, '', tab_num_format)
                             sess_ws.write(row_number, 2, tab_id, tab_num_format)
                             sess_ws.write(row_number, 3, sel_nav, tab_num_format)
-                            sess_ws.write_string(row_number, 4, url[:500] if url else '', black_type_format)
-                            sess_ws.write_string(row_number, 5, title[:200] if title else '', black_type_format)
+                            sess_ws.write_string(row_number, 4, url or '', black_type_format)
+                            sess_ws.write_string(row_number, 5, title or '', black_type_format)
                             sess_ws.write_string(row_number, 6, props, black_type_format)
                             sess_ws.write_string(row_number, 7, '', black_type_format)
                             sess_ws.write_string(row_number, 8, profile, black_type_format)
@@ -3378,8 +3380,8 @@ class AnalysisSession(object):
                                     nav_fmt = nav_current_format if is_current else nav_history_format
                                     nav_num_fmt = nav_current_num_format if is_current else nav_history_num_format
                                     sess_ws.write(row_number, 3, nav_idx, nav_num_fmt)
-                                    sess_ws.write_string(row_number, 4, nav_url[:500] if nav_url else '', nav_fmt)
-                                    sess_ws.write_string(row_number, 5, nav_title[:200] if nav_title else '', nav_fmt)
+                                    sess_ws.write_string(row_number, 4, nav_url or '', nav_fmt)
+                                    sess_ws.write_string(row_number, 5, nav_title or '', nav_fmt)
                                     sess_ws.write_string(row_number, 6, '<< when closed' if is_current else '', nav_fmt)
                                     row_number += 1
 
@@ -4158,11 +4160,11 @@ class AnalysisSession(object):
                         'INSERT INTO session_tabs (profile, window_id, tab_id, selected, pinned, '
                         'selected_nav_index, navigation_count, url, title, closed_at, navigation) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (window.get('profile'), window['window_id'], tab['tab_id'], False, False,
+                        (window.get('profile'), window['window_id'], tab['tab_id'], False, tab.get('pinned'),
                          tab.get('selected_nav_index'), tab.get('navigation_count'),
                          tab.get('url'), tab.get('title'),
-                         sql_date(datetime.datetime.fromisoformat(tab['closed_at']))
-                         if tab.get('closed_at') else None,
+                         # As JSONL wrote it, keeping its precision; NULL when absent.
+                         sql_date(tab.get('closed_at')),
                          json.dumps(tab.get('navigation', []), ensure_ascii=False)))
 
         output_db.close()
@@ -4313,6 +4315,7 @@ class AnalysisSession(object):
                         'tab_id': tab_id,
                         'closed_at': closed_at.isoformat() if closed_at else None,
                         'selected_nav_index': tab.get('selected_nav_index'),
+                        'pinned': tab.get('pinned'),
                         'navigation_count': len(stack),
                         'url': url or None,
                         'title': title or None,

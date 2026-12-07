@@ -1254,12 +1254,16 @@ class Firefox(WebBrowser):
 
         _closedTabs is newest first, so a tab's position in it shifts as more tabs close
         and is no identity. The same closed tab, saved in several snapshots, is
-        recognised by its close time and history, recorded once with every snapshot it
-        survives in, and given one id, so its Timeline rows from each snapshot collapse.
-        Firefox's own closedId is part of that when it is saved. Tabs alike in all of it,
-        such as several new-tab pages closed in the same millisecond, are told apart by
-        their order in the snapshot: `occurrences` counts each within one snapshot, so
-        the second is never merged into the first.
+        recognised by its window, close time, selected entry and history, recorded once
+        with every snapshot it survives in, and given one id, so its Timeline rows from
+        each snapshot collapse. Firefox's closedId is not part of that: it can be
+        renumbered between sessions, which would split one tab in two. The window is: a
+        tab alike in everything else but closed from another window is another tab.
+
+        Tabs alike in all of it, such as several new-tab pages closed together, are told
+        apart by their order in the snapshot: `occurrences` counts each within one
+        snapshot, so the second is never merged into the first. Two such tabs are
+        indistinguishable, so which of them a later snapshot holds cannot matter.
         """
         state = closed.get('state') or {}
         # Keyed by Firefox's own position in the history, which state.index refers to.
@@ -1270,32 +1274,50 @@ class Firefox(WebBrowser):
             return
         structure['entries_seen'] += len(entries)
 
-        ts_ms = closed.get('closedAt')
-        closed_tabs = structure.setdefault('closed_tabs', {})
-        seen = structure.setdefault('closed_tab_ids', {})
-        content = (closed.get('closedId'), ts_ms,
-                   tuple((nav_idx, e.get('url'), e.get('title') or '')
-                         for nav_idx, e in entries.items()))
-        occurrence = occurrences.get(content, 0)
-        occurrences[content] = occurrence + 1
-        signature = (content, occurrence)
-        tab_id = seen.get(signature)
-
         # The entry showing when the tab closed: state.index is 1-based. Without a usable
         # one, the last entry, which is what Firefox restores.
         index = state.get('index')
         selected = index - 1 if isinstance(index, int) and index - 1 in entries \
             else max(entries)
-        closed_at = (utils.with_precision(utils.to_datetime(ts_ms * 1000, self.timezone), 'ms')
-                     if ts_ms else None)
+
+        ts_ms = closed.get('closedAt')
+        closed_at = None
+        if ts_ms:
+            # Only a number is a time: to_datetime turns anything it can't read into
+            # 1970-01-01, which would put a false close on the Timeline.
+            if isinstance(ts_ms, (int, float)) and not isinstance(ts_ms, bool):
+                try:
+                    closed_at = utils.with_precision(
+                        utils.to_datetime(ts_ms * 1000, self.timezone), 'ms')
+                except (TypeError, ValueError, OverflowError):
+                    closed_at = None
+            if closed_at is None:
+                # Recorded without a time, not dropped, and said so.
+                log.warning(f' - A closed tab in {source_item} has a closedAt that is not '
+                            f'a time ({ts_ms!r}); it is recorded without a close time')
+
+        closed_tabs = structure.setdefault('closed_tabs', {})
+        seen = structure.setdefault('closed_tab_ids', {})
+        # As text, so a field of any JSON type, however malformed, can be part of it.
+        content = json.dumps(
+            [window_id, ts_ms, selected,
+             [[nav_idx, e.get('url'), e.get('title')] for nav_idx, e in entries.items()]],
+            sort_keys=True, default=repr)
+        occurrence = occurrences.get(content, 0)
+        occurrences[content] = occurrence + 1
+        signature = (content, occurrence)
+        tab_id = seen.get(signature)
 
         if tab_id is None:
             tab_id = f'{window_id}.closed{len(seen)}'
             seen[signature] = tab_id
+            pinned = state.get('pinned')
             closed_tabs[tab_id] = {
                 'window_id': window_id,
                 'closed_at': closed_at,
                 'selected_nav_index': selected,
+                # As saved: None when Firefox did not say, rather than False.
+                'pinned': pinned if isinstance(pinned, bool) else None,
                 'sources': [source_label],
             }
             structure['tab_nav_stacks'][tab_id] = {
