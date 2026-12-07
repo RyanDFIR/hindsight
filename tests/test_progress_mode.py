@@ -354,6 +354,8 @@ BROKEN_PLUGINS = {
     'unnamed_fails': "def plugin(analysis_session=None):\n    raise ValueError('broken run')\n",
     # Sets no friendlyName or version, and works.
     'unnamed_works': "def plugin(analysis_session=None):\n    return '2 items parsed'\n",
+    # Fails on import with ImportError itself.
+    'missing_import': "import a_module_no_plugin_will_ever_have\n",
 }
 
 
@@ -395,6 +397,13 @@ class TestPluginsThatBreak(unittest.TestCase):
         # And in the report, as a plugin that fails when run is.
         self.assertEqual(['raises_on_load', 'unknown', 'import failed'],
                          session.plugin_results['raises_on_load'])
+
+    def test_a_custom_plugin_that_cannot_be_imported_is_in_the_report(self):
+        # The ImportError branch, beside the one for any other error above.
+        lines, session = self.run_plugins(['missing_import'])
+        self.assertEqual(['Plugin: missing_import (vunknown): import failed'], lines)
+        self.assertEqual(['missing_import', 'unknown', 'import failed'],
+                         session.plugin_results['missing_import'])
 
     def test_a_plugin_without_a_name_or_version_is_reported_not_fatal(self):
         lines, session = self.run_plugins(['unnamed_fails', 'unnamed_works'])

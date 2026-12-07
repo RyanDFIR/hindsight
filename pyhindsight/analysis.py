@@ -943,8 +943,8 @@ class AnalysisSession(object):
         # by every profile's browser object, so its record of what was skipped covers
         # the whole run.
         self.artifact_filter = artifact_filter or ArtifactFilter()
-        # --progress: "auto", "plain" or "none". "auto" is the live table on a terminal
-        # and plain lines otherwise; see webbrowser.resolve_progress_mode.
+        # --progress: "auto", "live", "plain" or "none". "auto" is the live table on a
+        # terminal and plain lines otherwise; see webbrowser.resolve_progress_mode.
         self.progress_mode = 'auto'
         self.parsed_storage = parsed_storage
         self.parsed_extension_data = []
