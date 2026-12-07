@@ -21,7 +21,8 @@ from pyhindsight.browsers.webbrowser import (
     ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, PluginDisplay, WebBrowser,
     resolve_progress_mode, timeline_sort_key)
 from pyhindsight.lib import etag
-from pyhindsight.utils import friendly_date, normalize_profile_path, parse_timezone, to_datetime
+from pyhindsight.utils import (friendly_date, normalize_profile_path, parse_timezone,
+                               relpath_inside, to_datetime)
 import pyhindsight.plugins
 import rich.console
 
@@ -240,14 +241,10 @@ def profile_relative_path(source, profile):
     if not source:
         return None
     if profile:
-        try:
-            rel = os.path.relpath(source, profile)
-            # Outside the profile only if the first component is .. itself; a child
-            # whose name merely starts with two dots (..hidden) is inside it.
-            if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
-                return rel
-        except ValueError:
-            pass  # different drives on Windows -> keep absolute path
+        # Under the profile only if no .. leads out of it; see relpath_inside.
+        rel = relpath_inside(source, profile)
+        if rel is not None:
+            return rel
     return source
 
 
