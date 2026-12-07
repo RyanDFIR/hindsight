@@ -5931,10 +5931,14 @@ class Chrome(WebBrowser):
             version = ts_json.get('version')
             if version not in (None, 2):
                 # A version this reader does not know: the entry shape is unknown, so
-                # read none of them instead of half-reading a future format. Validating
-                # profile bytes with assert also made -O change the behaviour.
+                # read none of them instead of half-reading a future format. Returning
+                # None (not 0) keeps "could not read this file" apart from "read it and
+                # it held nothing", the same as the undetermined-version branch below.
+                # Validating profile bytes with assert also made -O change the
+                # behaviour.
                 log.warning(f'Transport Security file has unsupported version {version!r}; '
                             'HSTS entries were not read')
+                return None
             elif version == 2:
                 hsts = ts_json['sts']
 
