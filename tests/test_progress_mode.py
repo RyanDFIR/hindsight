@@ -19,6 +19,7 @@ import rich.console
 
 import pyhindsight.browsers.webbrowser as webbrowser
 import pyhindsight.plugins
+from pyhindsight.plugins import google_searches
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.artifact_filter import ArtifactFilter
 from pyhindsight.utils import GuardedStdout
@@ -451,7 +452,9 @@ class TestTheCommandLine(unittest.TestCase):
     def test_a_pipe_gets_plain_lines_by_default(self):
         lines = self.progress_lines(self.run_cli())
         self.assertIn('[User Activity] URL records: 61', lines)
-        self.assertIn('Plugin: Google Searches (v20160912): 5 searches parsed', lines)
+        # Read the version from the plugin, so a version bump doesn't break the test.
+        self.assertIn(f'Plugin: Google Searches (v{google_searches.version}): 5 searches parsed',
+                      lines)
 
     def test_plain_lines_are_ascii(self):
         stdout = self.run_cli('--progress', 'plain')
