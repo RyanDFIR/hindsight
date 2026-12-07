@@ -748,7 +748,7 @@ def friendly_date(timestamp):
 
     See output_timespec. The offset is left off; the report's timezone covers it.
     """
-    if isinstance(timestamp, (str, int)):
+    if isinstance(timestamp, (str, int, float)):
         timestamp = to_datetime(timestamp)
     elif timestamp is None:
         return ''
