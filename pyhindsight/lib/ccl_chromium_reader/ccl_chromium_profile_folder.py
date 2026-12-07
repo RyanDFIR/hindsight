@@ -127,6 +127,10 @@ class ChromiumProfileFolder:
             self._local_storage.close()
         if self._session_storage is not None:
             self._session_storage.close()
+        if self._history is not None:
+            self._history.close()
+        if self._cache is not None:
+            self._cache.close()
         for idb in (self._indexeddb_databases or {}).values():
             if idb is not None:
                 idb.close()
