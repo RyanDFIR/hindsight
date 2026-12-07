@@ -1,5 +1,6 @@
 import datetime
 import os
+import sqlite3
 import struct
 import tempfile
 import unittest
@@ -254,6 +255,46 @@ class TestLocalStorage(unittest.TestCase):
 
         self.assertIn('recent_articles', by_key['app_state'].value)
         self.assertIn('Computer forensics', by_key['app_state'].value)
+
+    def test_values_decode_to_their_utf16_length(self):
+        # Gecko stores a value as UTF-8 (conversion_type=1) unless it is not well-formed
+        # UTF-16, which it keeps as raw UTF-16-LE (conversion_type=0). utf16_length is the
+        # value's length in UTF-16 code units, so a correct decode has exactly that many.
+        text = 'caf\u00e9 \u2713 \U0001F600'
+        utf8 = text.encode('utf-8')
+        lone_surrogate = 'a\ud800b'.encode('utf-16-le', 'surrogatepass')
+        rows = [
+            ('narrow', 9, 1, 0, utf8),
+            ('narrow_snappy', 9, 1, 1, _snappy_encode_raw(utf8)),
+            ('wide', 3, 0, 0, lone_surrogate),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            ls_dir = os.path.join(tmp, 'storage', 'default', 'https+++example.com', 'ls')
+            os.makedirs(ls_dir)
+            conn = sqlite3.connect(os.path.join(ls_dir, 'data.sqlite'))
+            conn.execute(
+                'CREATE TABLE data (key TEXT PRIMARY KEY, utf16_length INTEGER NOT NULL, '
+                'conversion_type INTEGER NOT NULL, compression_type INTEGER NOT NULL, '
+                'last_access_time INTEGER NOT NULL, value BLOB NOT NULL)')
+            conn.executemany('INSERT INTO data VALUES (?, ?, ?, ?, 0, ?)', rows)
+            conn.commit()
+            conn.close()
+
+            ff = _make_firefox()
+            with mock.patch('pyhindsight.browsers.firefox.log') as log:
+                ff.get_local_storage(tmp)
+            warnings = [call.args[0] for call in log.warning.call_args_list]
+
+        by_key = {item.key: item.value for item in ff.parsed_storage}
+        self.assertEqual(by_key['narrow'], text)
+        self.assertEqual(by_key['narrow_snappy'], text)
+        # The unpaired surrogate's raw bytes are kept as escapes, and the rest of the value too.
+        self.assertEqual(by_key['wide'], 'a\\x00\\xd8b')
+        # The UTF-8 values decode to exactly utf16_length code units.
+        for key, utf16_length, _, _, _ in rows[:2]:
+            self.assertEqual(len(by_key[key].encode('utf-16-le')) // 2, utf16_length, key)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('not valid utf-16-le', warnings[0])
 
     def test_decode_origin_folder(self):
         self.assertEqual(
