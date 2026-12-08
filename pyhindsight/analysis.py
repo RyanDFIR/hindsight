@@ -707,9 +707,9 @@ class HindsightEncoder(json.JSONEncoder):
             item['timestamp_desc'] = 'Not a time'
             item['data_type'] = 'chrome:local_storage:entry'
             item['source_long'] = 'Chrome LocalStorage'
-            # `or ''` rather than just .get(): slicing None raises, which fails the
-            # whole JSONL file the same way the KeyError did, only with another name.
-            item['url'] = (item.get('origin') or '')[1:]
+            # The origin as stored. It used to be sliced from its second character, for a
+            # leading "_" that no reader here leaves on, so every url lost its first letter.
+            item['url'] = item.get('origin') or ''
             item['state_friendly'] = item.get('state')
             item['state'] = 0 if item.get('state') == 'Deleted' else 1
 
