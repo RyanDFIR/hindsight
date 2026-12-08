@@ -169,8 +169,16 @@ class TestTheStructure(_ProfileWithClosedTabs):
         meta = self.structure['closed_tabs'][self.closed_tab('https://undated.example/')]
         self.assertIsNone(meta['closed_at'])
 
-    def test_three_closed_tabs_recorded_once_each_beside_the_open_one(self):
-        self.assertEqual(3, len(self.structure['closed_tabs']))
+    def test_a_tab_with_no_close_time_is_not_matched_across_snapshots(self):
+        # Nothing shows the undated tab in each snapshot is the same closure, so each
+        # snapshot's is its own record, naming that snapshot alone.
+        undated = [t['sources'] for t in self.structure['closed_tabs'].values()
+                   if t['closed_at'] is None]
+        self.assertEqual([['current'], ['recovery.jsonlz4']], undated)
+
+    def test_dated_closed_tabs_recorded_once_each_beside_the_open_one(self):
+        # A and B once each; the undated tab once per snapshot (see below).
+        self.assertEqual(4, len(self.structure['closed_tabs']))
         self.assertEqual(['w0.t0'], list(self.structure['tabs']))
         self.assertNotIn('closed_tab_ids', self.structure)
 
@@ -201,10 +209,13 @@ class TestTheOutputs(_ProfileWithClosedTabs):
         closed = windows[0]['closed_tabs']
         # Oldest close first, and the tab with no close time last.
         self.assertEqual(['https://shop.example/product/a', 'https://news.example/story',
-                          'https://undated.example/'], [tab['url'] for tab in closed])
+                          'https://undated.example/', 'https://undated.example/'],
+                         [tab['url'] for tab in closed])
         # Millisecond precision, as Firefox saves it.
         self.assertEqual('2025-10-09T08:53:20.000+00:00', closed[0]['closed_at'])
         self.assertNotIn('closed_at', closed[2])
+        self.assertEqual([['current'], ['recovery.jsonlz4']],
+                         [tab['seen_in'] for tab in closed[2:]])
         self.assertEqual(
             [{'nav_index': 0, 'url': 'https://shop.example/', 'title': 'Shop'},
              {'nav_index': 1, 'url': 'https://shop.example/product/a', 'title': 'Product A'},
@@ -216,7 +227,7 @@ class TestTheOutputs(_ProfileWithClosedTabs):
         self.assertTrue(closed[0]['pinned'])
         self.assertNotIn('pinned', closed[1])
         self.assertEqual(1, windows[0]['tab_count'])
-        self.assertIn('1 tab, 3 closed', windows[0]['message'])
+        self.assertIn('1 tab, 4 closed', windows[0]['message'])
 
     def test_sqlite_session_tabs_hold_the_closed_tabs(self):
         path = os.path.join(self.directory, 'report.sqlite')
@@ -231,12 +242,13 @@ class TestTheOutputs(_ProfileWithClosedTabs):
         finally:
             db.close()
         self.assertEqual(['https://shop.example/product/a', 'https://news.example/story',
-                          'https://undated.example/'], [row[0] for row in rows])
+                          'https://undated.example/', 'https://undated.example/'],
+                         [row[0] for row in rows])
         self.assertEqual(1, rows[0][1])
         # The same text, and precision, as the JSONL close time.
         self.assertEqual('2025-10-09T08:53:20.000+00:00', rows[0][2])
         self.assertIsNone(rows[2][2])
-        self.assertEqual([1, None, None], [row[4] for row in rows])
+        self.assertEqual([1, None, None, None], [row[4] for row in rows])
         self.assertEqual(4, len(json.loads(rows[0][3])))
         self.assertEqual([('https://open.example/',)], open_rows)
 
@@ -248,7 +260,7 @@ class TestTheOutputs(_ProfileWithClosedTabs):
         cells = [[cell for cell in row] for row in sheet.iter_rows(values_only=True)]
         text = [' | '.join('' if c is None else str(c) for c in row) for row in cells]
         closed_rows = [line for line in text if 'Closed ' in line]
-        self.assertEqual(3, len(closed_rows))
+        self.assertEqual(4, len(closed_rows))
         self.assertTrue(any('product/a' in line and 'Closed 2025-10-09' in line
                             for line in closed_rows))
         self.assertTrue(any('undated.example' in line and 'no time saved' in line

@@ -1255,9 +1255,8 @@ class Firefox(WebBrowser):
         _closedTabs is newest first, so a tab's position in it shifts as more tabs close
         and is no identity. The same closed tab, saved in several snapshots, is
         recognised by its window, close time, selected entry, pinned flag and history,
-        recorded once
-        with every snapshot it survives in, and given one id, so its Timeline rows from
-        each snapshot collapse. Firefox's closedId is not part of that: it can be
+        recorded once with every snapshot it survives in, and given one id, so its
+        Timeline rows from each snapshot collapse. Firefox's closedId is not part of that: it can be
         renumbered between sessions, which would split one tab in two. The window is: a
         tab alike in everything else but closed from another window is another tab.
 
@@ -1265,6 +1264,11 @@ class Firefox(WebBrowser):
         apart by their order in the snapshot: `occurrences` counts each within one
         snapshot, so the second is never merged into the first. Two such tabs are
         indistinguishable, so which of them a later snapshot holds cannot matter.
+
+        A tab with no close time is not matched across snapshots. Without one, the same
+        closure saved again and a later closure of the same pages look alike, and
+        merging them would name a snapshot as backing a closure it may not hold. It is
+        recorded once per snapshot, each with that snapshot alone.
         """
         state = closed.get('state') or {}
         # Keyed by Firefox's own position in the history, which state.index refers to.
@@ -1308,9 +1312,11 @@ class Firefox(WebBrowser):
         closed_tabs = structure.setdefault('closed_tabs', {})
         seen = structure.setdefault('closed_tab_ids', {})
         # As text, so a field of any JSON type, however malformed, can be part of it.
-        # A closed tab's saved state doesn't change, so pinned is part of it too.
+        # A closed tab's saved state doesn't change, so pinned is part of it too. With no
+        # close time, the snapshot is: such a tab is matched only within one snapshot.
         content = json.dumps(
             [window_id, ts_ms, selected, pinned,
+             source_label if closed_at is None else None,
              [[nav_idx, e.get('url'), e.get('title')] for nav_idx, e in entries.items()]],
             sort_keys=True, default=repr)
         occurrence = occurrences.get(content, 0)
