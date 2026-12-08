@@ -385,17 +385,19 @@ class TestWalkingOneClosedTab(unittest.TestCase):
         self.assertEqual({'https://shop.example/product/a', 'https://shop.example/product/b'},
                          {r.url for r in rows})
 
-    def test_a_tab_alike_closed_from_another_window_is_another_tab(self):
-        # Two snapshots, each with one window holding different open tabs, and the same
-        # closed tab: nothing shows it is one tab, so it is kept as two, one per window.
-        other_window = _doc([_closed_tab_a()])
-        other_window['windows'][0]['tabs'][0]['entries'] = [
-            {'url': 'https://elsewhere.example/', 'title': 'Elsewhere'}]
+    def test_a_tab_is_one_tab_when_its_window_changes_between_snapshots(self):
+        # A tab opened in the window between snapshots gives the window a new id; the
+        # closed tab is still one tab, listed under the window it was first seen in.
+        later = _doc([_closed_tab_a()])
+        later['windows'][0]['tabs'].append(
+            {'index': 1, 'entries': [{'url': 'https://elsewhere.example/', 'title': 'Elsewhere'}]})
         structure, rows = self.walk_snapshots([('current', _doc([_closed_tab_a()])),
-                                               ('upgrade.jsonlz4-1', other_window)])
-        windows = sorted(t['window_id'] for t in structure['closed_tabs'].values())
-        self.assertEqual(['w0', 'w1'], windows)
-        self.assertEqual(2, len(rows))
+                                               ('recovery.jsonlz4', later)])
+        self.assertEqual(['w0', 'w1'], sorted(structure['windows']))
+        self.assertEqual([('w0', ['current', 'recovery.jsonlz4'])],
+                         [(t['window_id'], t['sources'])
+                          for t in structure['closed_tabs'].values()])
+        self.assertEqual(1, len(rows))
 
     def test_an_index_out_of_range_falls_back_to_the_last_entry(self):
         closed = _closed_tab_a()

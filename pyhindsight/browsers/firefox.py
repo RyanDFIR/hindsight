@@ -1254,11 +1254,14 @@ class Firefox(WebBrowser):
 
         _closedTabs is newest first, so a tab's position in it shifts as more tabs close
         and is no identity. The same closed tab, saved in several snapshots, is
-        recognised by its window, close time, selected entry, pinned flag and history,
-        recorded once with every snapshot it survives in, and given one id, so its
-        Timeline rows from each snapshot collapse. Firefox's closedId is not part of that: it can be
-        renumbered between sessions, which would split one tab in two. The window is: a
-        tab alike in everything else but closed from another window is another tab.
+        recognised by its close time, selected entry, pinned flag and history, recorded
+        once with every snapshot it survives in, and given one id, so its Timeline rows
+        from each snapshot collapse. Neither Firefox's closedId nor the window is part of
+        that, since either would split one tab in two: closedId can be renumbered
+        between sessions, and a window is recognised by its open tabs, so it gets a new
+        id when those change. The tab is listed under the window it was first seen in.
+        Two different closures alike in all of that would have to close in the same
+        millisecond in different windows.
 
         Tabs alike in all of it, such as several new-tab pages closed together, are told
         apart by their order in the snapshot: `occurrences` counts each within one
@@ -1315,7 +1318,7 @@ class Firefox(WebBrowser):
         # A closed tab's saved state doesn't change, so pinned is part of it too. With no
         # close time, the snapshot is: such a tab is matched only within one snapshot.
         content = json.dumps(
-            [window_id, ts_ms, selected, pinned,
+            [ts_ms, selected, pinned,
              source_label if closed_at is None else None,
              [[nav_idx, e.get('url'), e.get('title')] for nav_idx, e in entries.items()]],
             sort_keys=True, default=repr)
