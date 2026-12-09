@@ -90,6 +90,18 @@ class TestPermissionsFromMozHosts(OlderSchemaTest):
         record = json.loads(json.dumps(perm, cls=HindsightEncoder))
         self.assertEqual('Not a time', record['timestamp_desc'])
 
+    def test_moz_hosts_null_modification_time_is_not_the_epoch(self):
+        self.make_db(self.profile, 'permissions.sqlite',
+                     'CREATE TABLE moz_hosts(id INTEGER PRIMARY KEY, host TEXT, '
+                     'type TEXT, permission INTEGER, expireType INTEGER, '
+                     'expireTime INTEGER, modificationTime INTEGER);',
+                     [("INSERT INTO moz_hosts VALUES (1, 'example.com', 'geo', 1, 0, 0, NULL)",
+                       ())])
+        ff = _make_firefox(self.profile)
+
+        self.assertEqual(1, ff.get_permissions(self.profile, 'permissions.sqlite'))
+        self.assertIsNone(ff.parsed_artifacts[0].timestamp)
+
 
 class TestCacheApiWithoutBodySize(OlderSchemaTest):
     BODY_ID = '{11111111-2222-3333-4444-5555555555a0}'

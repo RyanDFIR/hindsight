@@ -629,14 +629,12 @@ class Firefox(WebBrowser):
             # Firefox 42 replaced moz_hosts, keyed by host, with moz_perms, keyed by
             # origin. Older profiles have only moz_hosts, and its oldest versions
             # predate modificationTime.
-            has_mod_time = True
             if self._table_columns(cursor, 'moz_perms'):
                 query = ("SELECT origin, type, permission, expireType, expireTime, "
                          "       modificationTime "
                          "FROM moz_perms")
             else:
-                has_mod_time = 'modificationTime' in self._table_columns(cursor, 'moz_hosts')
-                mod_time_col = 'modificationTime' if has_mod_time else 'NULL AS modificationTime'
+                mod_time_col = 'modificationTime'                     if 'modificationTime' in self._table_columns(cursor, 'moz_hosts')                     else 'NULL AS modificationTime'
                 query = ("SELECT host AS origin, type, permission, expireType, expireTime, "
                          f"       {mod_time_col} "
                          "FROM moz_hosts")
@@ -650,10 +648,10 @@ class Firefox(WebBrowser):
             for row in cursor:
                 # ms -> PRTime us so to_datetime hits its 16-digit branch, then marked
                 # as ms so the output doesn't claim microseconds.
-                mod_ms = row.get('modificationTime') or 0
-                if not has_mod_time:
-                    # The table has no modificationTime, so no time was recorded: the
-                    # record is left un-timestamped rather than dated to the epoch.
+                mod_ms = row.get('modificationTime')
+                if mod_ms is None:
+                    # No time was recorded (the column is NULL or the table has none),
+                    # so the record is left un-timestamped rather than dated to the epoch.
                     mod_time = None
                 else:
                     mod_time = utils.with_precision(utils.to_datetime(mod_ms * 1000, self.timezone), 'ms') \
