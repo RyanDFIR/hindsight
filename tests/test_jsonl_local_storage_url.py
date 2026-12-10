@@ -26,8 +26,11 @@ class TestLocalStorageUrl(unittest.TestCase):
                 with self.subTest(browser=owner.__name__, origin=origin):
                     self.assertEqual(origin, encode(owner, origin)['url'])
 
-    def test_missing_origin_gives_an_empty_url(self):
-        self.assertEqual('', encode(Chrome, None)['url'])
+    def test_missing_origin_stays_none(self):
+        # A missing origin is not an empty one; the url should not claim a value was recorded.
+        for owner in (Chrome, Firefox):
+            with self.subTest(browser=owner.__name__):
+                self.assertIsNone(encode(owner, None)['url'])
 
 
 if __name__ == '__main__':

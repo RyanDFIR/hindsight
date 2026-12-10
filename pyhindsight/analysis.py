@@ -709,7 +709,7 @@ class HindsightEncoder(json.JSONEncoder):
             item['source_long'] = 'Chrome LocalStorage'
             # The origin as stored. It used to be sliced from its second character, for a
             # leading "_" that no reader here leaves on, so every url lost its first letter.
-            item['url'] = item.get('origin') or ''
+            item['url'] = item.get('origin')
             item['state_friendly'] = item.get('state')
             item['state'] = 0 if item.get('state') == 'Deleted' else 1
 
