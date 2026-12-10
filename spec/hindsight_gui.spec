@@ -15,7 +15,7 @@ a = Analysis(['../hindsight_gui.py'],
                 "pyhindsight.plugins.generic_timestamps", "pyhindsight.plugins.google_analytics",
                 "pyhindsight.plugins.google_searches", "pyhindsight.plugins.load_balancer_cookies",
                 "pyhindsight.plugins.quantcast_cookies", "pyhindsight.plugins.query_string_parser",
-                "pyhindsight.plugins.time_discrepancy_finder",
+                "pyhindsight.plugins.sync_metadata_links", "pyhindsight.plugins.time_discrepancy_finder",
                 # zoneinfo falls back to the tzdata package when the system has no zoneinfo
                 # database (Windows, slim containers). Nothing imports it by name, so
                 # PyInstaller left it out of the Linux build; without it no timezone, not even

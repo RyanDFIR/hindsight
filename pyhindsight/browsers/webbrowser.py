@@ -1222,7 +1222,7 @@ class WebBrowser(object):
                 transition, hidden, favicon_id, indexed=None, visit_duration=None, visit_source=None,
                 transition_friendly=None, is_known_to_sync=None, originator_cache_guid=None, opener_visit=None,
                 category_ids=None, entity_ids=None,
-                response_code=None, tab_id=None, window_id=None):
+                response_code=None, tab_id=None, window_id=None, url_id=None):
             super(WebBrowser.URLItem, self).__init__('url', timestamp=visit_time, profile=profile, url=url, name=title)
             self.profile = profile
             self.url = url
@@ -1251,6 +1251,55 @@ class WebBrowser(object):
             self.response_code = response_code
             self.tab_id = tab_id
             self.window_id = window_id
+            self.url_id = url_id
+
+    class FaviconPageItem(HistoryItem):
+        """One page URL from Chrome's Favicons database, with the icons stored for it.
+
+        Not a URLItem: the database says an icon was stored for the page, not that the
+        page was visited. The timestamp is the icon's, which other pages can share.
+        """
+        def __init__(self, profile, url, icon_urls=None, icon_types=None, page_url_type=None,
+                     last_updated=None, last_requested=None, unreadable_times=None, interpretation=None):
+            # Chrome sets last_updated on an icon stored by a visit, and last_requested on
+            # one it fetched on demand, so normally only one of them is there.
+            self.time_source = ('icon last_updated' if last_updated is not None
+                                else 'icon last_requested' if last_requested is not None else None)
+            super(WebBrowser.FaviconPageItem, self).__init__(
+                'url (from favicons)', timestamp=last_updated if last_updated is not None else last_requested,
+                profile=profile, url=url,
+                value=self.summary(self.time_source, icon_urls, icon_types, page_url_type, unreadable_times),
+                interpretation=interpretation)
+            self.icon_urls = icon_urls or None
+            self.icon_types = icon_types or None
+            self.page_url_type = page_url_type
+            self.last_updated = last_updated
+            self.last_requested = last_requested
+            self.unreadable_times = unreadable_times or None
+
+        @staticmethod
+        def summary(time_source, icon_urls, icon_types, page_url_type, unreadable_times):
+            """The row's fields on one line, for outputs with a single value column.
+
+            For example: timestamp=icon last_updated, icon_types=favicon,
+            icon_urls=https://example.com/favicon.ico. Labeled with the JSONL field names.
+            An icon kept inline as a data: URL is shortened here; the field has all of it.
+            """
+            def shorten(icon_url):
+                if isinstance(icon_url, str) and icon_url.startswith('data:') and len(icon_url) > 100:
+                    return f'{icon_url.split(",", 1)[0][:60]},... ({len(icon_url)} characters)'
+                return str(icon_url)
+
+            parts = [f'timestamp={time_source or "none recorded"}']
+            if page_url_type is not None:
+                parts.append(f'page_url_type={page_url_type}')
+            if icon_types:
+                parts.append(f'icon_types={" ".join(icon_types)}')
+            if icon_urls:
+                parts.append(f'icon_urls={" ".join(shorten(icon_url) for icon_url in icon_urls)}')
+            if unreadable_times:
+                parts.append(f'unreadable_times={unreadable_times!r}')
+            return ', '.join(parts)
 
     class CacheItem(HistoryItem):
         """One cache entry, in the shape every cache parser fills (#337).
@@ -1476,7 +1525,8 @@ class WebBrowser(object):
             self.number_of_misses = number_of_misses
 
     class BookmarkItem(HistoryItem):
-        def __init__(self, profile, date_added, name, url, parent_folder, sync_transaction_version=None):
+        def __init__(self, profile, date_added, name, url, parent_folder, sync_transaction_version=None,
+                     bookmark_id=None):
             super(WebBrowser.BookmarkItem, self).__init__(
                 'bookmark', timestamp=date_added, profile=profile, name=name, value=parent_folder)
             self.profile = profile
@@ -1485,9 +1535,11 @@ class WebBrowser(object):
             self.url = url
             self.parent_folder = parent_folder
             self.sync_transaction_version = sync_transaction_version
+            self.bookmark_id = bookmark_id
 
     class BookmarkFolderItem(HistoryItem):
-        def __init__(self, profile, date_added, date_modified, name, parent_folder, sync_transaction_version=None):
+        def __init__(self, profile, date_added, date_modified, name, parent_folder, sync_transaction_version=None,
+                     bookmark_id=None):
             super(WebBrowser.BookmarkFolderItem, self).__init__(
                 'bookmark folder', timestamp=date_added, profile=profile, name=name, value=parent_folder)
             self.profile = profile
@@ -1496,6 +1548,7 @@ class WebBrowser(object):
             self.name = name
             self.parent_folder = parent_folder
             self.sync_transaction_version = sync_transaction_version
+            self.bookmark_id = bookmark_id
 
     class TopSiteItem(HistoryItem):
         """One row of the Top Sites database: a site in Chrome's most-visited list.
@@ -1651,7 +1704,7 @@ class WebBrowser(object):
             return 'Unknown'
 
     class LoginItem(HistoryItem):
-        def __init__(self, profile, date_created, url, name, value, count, interpretation):
+        def __init__(self, profile, date_created, url, name, value, count, interpretation, login_id=None):
             super(WebBrowser.LoginItem, self).__init__(
                 'login', timestamp=date_created, profile=profile, url=url, name=name, value=value)
             self.profile = profile
@@ -1661,6 +1714,7 @@ class WebBrowser(object):
             self.value = value
             self.count = count
             self.interpretation = interpretation
+            self.login_id = login_id
 
     class OmniboxShortcutItem(HistoryItem):
         """One Shortcuts row: text typed in the omnibox, the suggestion chosen, and the URL it opened.
