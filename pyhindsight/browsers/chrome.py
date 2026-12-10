@@ -6245,8 +6245,11 @@ class Chrome(WebBrowser):
 
         def names_from(data):
             """The {kg_id: name} pairs in a response; ValueError if it isn't one."""
-            if not isinstance(data, dict) or not isinstance(data.get('itemListElement', []), list):
-                raise ValueError(f'unexpected response: {str(data)[:100]}')
+            # Name only the kind of response: its content has no business in the log.
+            if not isinstance(data, dict):
+                raise ValueError(f'unexpected response: a JSON {type(data).__name__}, not an object')
+            if not isinstance(data.get('itemListElement', []), list):
+                raise ValueError('unexpected response: itemListElement is not a list')
             names = {}
             for element in data.get('itemListElement', []):
                 result = element.get('result') if isinstance(element, dict) else None
