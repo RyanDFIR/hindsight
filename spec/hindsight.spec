@@ -16,6 +16,11 @@ a = Analysis(['../hindsight.py'],
                 "pyhindsight.plugins.google_searches", "pyhindsight.plugins.load_balancer_cookies",
                 "pyhindsight.plugins.quantcast_cookies", "pyhindsight.plugins.query_string_parser",
                 "pyhindsight.plugins.time_discrepancy_finder",
+                # zoneinfo falls back to the tzdata package when the system has no zoneinfo
+                # database (Windows, slim containers). Nothing imports it by name, so
+                # PyInstaller left it out of the Linux build; without it no timezone, not even
+                # the default UTC, can be loaded (#440).
+                "tzdata",
                 ],
              hookspath=[],
              runtime_hooks=[],
@@ -36,7 +41,9 @@ exe = EXE(pyz,
           Tree('../pyhindsight/lib', prefix='pyhindsight/lib'),
           name='hindsight',
           debug=False,
-          strip=False,
+          # Strip symbols from the bundled .so files on Linux (#441).
+          # Windows binaries are not stripped; macOS is left as it was, as stripping there is untested.
+          strip=sys.platform.startswith('linux'),
           upx=True,
           console=True,
           version=make_version_info('hindsight.exe'),
