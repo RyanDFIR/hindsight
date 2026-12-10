@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+import zoneinfo
 
 import openpyxl
 
@@ -77,6 +78,16 @@ class TestParsing(_FaviconsCase):
         self.assertEqual('Favicons', item.source_item)
         # Core parsers leave interpretation to plugins.
         self.assertIsNone(item.interpretation)
+
+    def test_the_latest_icon_is_picked_across_a_clock_change(self):
+        # 01:50 EDT is before 01:10 EST, though its clock time is later.
+        before = datetime.datetime(2025, 11, 2, 5, 50, 0, 123456, tzinfo=UTC)
+        after = datetime.datetime(2025, 11, 2, 6, 10, 0, 654321, tzinfo=UTC)
+        self.chrome.timezone = zoneinfo.ZoneInfo('America/New_York')
+        self.make_db(mappings=[('https://a.example/', 1, 0)], icons=[(1, 'https://a.example/favicon.ico', 1)],
+                     bitmaps=[(1, 16, webkit(before), 0), (1, 32, webkit(after), 0)])
+        _, rows = self.parse()
+        self.assertEqual('2025-11-02T01:10:00.654321-05:00', rows['https://a.example/'].timestamp.isoformat())
 
     def test_pages_sharing_an_icon_each_have_a_row(self):
         self.make_db(

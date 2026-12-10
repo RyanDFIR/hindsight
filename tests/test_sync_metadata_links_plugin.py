@@ -100,6 +100,29 @@ class TestLinks(_SyncedProfile):
             ('Login Data', 'passwords-md-4'): ''}, rows)
         self.assertEqual('3 sync metadata rows linked', result)
 
+    def _chrome_77_logins(self, id_column):
+        self.database(
+            'Login Data',
+            f'''CREATE TABLE logins ({id_column} origin_url, action_url, username_element, username_value,
+                   password_element, password_value BLOB, date_created INTEGER, blacklisted_by_user INTEGER,
+                   times_used INTEGER);
+               CREATE TABLE sync_entities_metadata (storage_key INTEGER PRIMARY KEY AUTOINCREMENT, metadata VARCHAR);''',
+            [('INSERT INTO logins (origin_url, username_value, date_created, blacklisted_by_user, times_used) '
+              'VALUES (?, ?, ?, 0, 2)', ('https://a.example/', 'alice', VISIT_US)),
+             ('INSERT INTO sync_entities_metadata VALUES (1, ?)', (entity(),))])
+        self.chrome.get_login_data(self.profile, 'Login Data', [77])
+        self.chrome.get_sync_metadata(self.profile, 'Login Data')
+        return self.run_plugin()[1]
+
+    def test_a_login_from_before_date_last_used_is_linked(self):
+        self.assertEqual(
+            {('Login Data', 'passwords-md-1'): 'Login for https://a.example/, username "alice"' + TAG},
+            self._chrome_77_logins('id INTEGER PRIMARY KEY AUTOINCREMENT,'))
+
+    def test_a_login_table_without_id_is_still_parsed(self):
+        self.assertEqual({('Login Data', 'passwords-md-1'): ''}, self._chrome_77_logins(''))
+        self.assertEqual(['https://a.example/'], [item.url for item in self.chrome.parsed_artifacts])
+
     def test_the_same_id_in_the_account_store_is_another_login(self):
         self.make_logins('Login Data', [(1, 'https://local.example/', 'alice', 0)], [(1, entity())])
         self.make_logins('Login Data For Account', [(1, 'https://account.example/', 'bob', 0)], [(1, entity())])

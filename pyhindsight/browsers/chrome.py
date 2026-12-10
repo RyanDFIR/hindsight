@@ -1177,10 +1177,12 @@ class Chrome(WebBrowser):
         log.info(f'Login items from {database}:')
 
         # Queries for "logins" table for different versions
-        # logins.id came before date_last_used, so every database the first query fits has it
+        # logins.id, the key of the login's sync metadata, was added in Chrome 73.
         query = {78:  '''SELECT id, origin_url, action_url, username_element, username_value, password_element,
                             password_value, date_created, date_last_used, blacklisted_by_user, 
                             times_used FROM logins''',
+                 73:  '''SELECT id, origin_url, action_url, username_element, username_value, password_element,
+                            password_value, date_created, blacklisted_by_user, times_used FROM logins''',
                  29:  '''SELECT origin_url, action_url, username_element, username_value, password_element,
                             password_value, date_created, blacklisted_by_user, times_used FROM logins''',
                  6:  '''SELECT origin_url, action_url, username_element, username_value, password_element,
@@ -1831,7 +1833,9 @@ class Chrome(WebBrowser):
                 elif unreadable is not None:
                     unreadable_times.append(f'{name}={unreadable!r}')
                     log.warning(f' - Favicons row for {page_url}: could not read {name} {unreadable!r}')
-            return max(times, default=None)
+            # Compared in UTC: datetimes sharing a timezone are compared by their local clock
+            # time, which picks the earlier one across the hour a clock change repeats.
+            return max(times, key=lambda when: when.astimezone(datetime.UTC), default=None)
 
         item = Chrome.FaviconPageItem(
             self.profile_path, page_url, icon_urls=distinct('icon_url'),
