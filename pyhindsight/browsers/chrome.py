@@ -185,6 +185,10 @@ class Chrome(WebBrowser):
         self.temp_dir = temp_dir
         self.hsts_hashes = {}
         self.kg_entities = {}
+        # How many entity IDs this profile's lookup sent to Google, and how many of those
+        # came back with a name, for the run summary.
+        self.kg_ids_sent = 0
+        self.kg_ids_resolved = 0
         self.originator_guids = originator_guids
         # Per-store IndexedDB record cap. An instance attribute rather than a bare
         # module read, so a caller with a known-good corpus can raise it (or set it to
@@ -6294,6 +6298,8 @@ class Chrome(WebBrowser):
         failed_in_a_row = 0
         for number, batch in enumerate(batches, start=1):
             params = urllib.parse.urlencode({'key': api_key, 'ids': batch}, doseq=True)
+            # Counted before the request: one that fails may still have reached Google.
+            self.kg_ids_sent += len(batch)
             names, problem, give_up = fetch(f'https://kgsearch.googleapis.com/v1/entities:search?{params}')
 
             if problem:
@@ -6319,6 +6325,7 @@ class Chrome(WebBrowser):
         if failed:
             log.warning(f'{failed} of {len(batches)} KG API batch(es) failed; '
                         f'the IDs in them stay unresolved')
+        self.kg_ids_resolved += sum(1 for kg_id in unresolved_ids if self.kg_entities[kg_id] is not None)
         resolved_count = sum(1 for v in self.kg_entities.values() if v is not None)
         log.info(f'Resolved {resolved_count}/{len(self.kg_entities)} Knowledge Graph entity ID(s)')
 

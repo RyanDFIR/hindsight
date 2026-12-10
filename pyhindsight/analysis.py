@@ -1078,6 +1078,10 @@ class AnalysisSession(object):
 
         # Load API keys from config file
         self.api_keys = self.load_api_keys()
+        # Knowledge Graph entity IDs the Chrome profiles sent to Google, and how many
+        # came back with a name; see describe_kg_lookup.
+        self.kg_ids_sent = 0
+        self.kg_ids_resolved = 0
 
         # Try to import modules for different output formats, adding to self.available_output_format array if successful
         try:
@@ -1256,6 +1260,17 @@ class AnalysisSession(object):
                     sources += result.unparsed_sources
                     records += result.unparsed_records
         return sources, records, artifacts
+
+    def describe_kg_lookup(self):
+        """One line for the end-of-run summary if the run sent IDs to Google, or None.
+
+        With a kg_api_key configured the lookup runs on its own, so the summary says
+        that the run went online, and with what, rather than leaving it to the log.
+        """
+        if not self.kg_ids_sent:
+            return None
+        return (f'Sent {self.kg_ids_sent} entity ID(s) to Google (kgsearch.googleapis.com); '
+                f'{self.kg_ids_resolved} resolved')
 
     def describe_unparsed_totals(self):
         """One line for the end-of-run summary, or None if nothing was lost."""
@@ -1554,6 +1569,8 @@ class AnalysisSession(object):
 
         self.record_profile_results(profile_path, browser_analysis)
         self.display_version = browser_analysis.display_version
+        self.kg_ids_sent += getattr(browser_analysis, 'kg_ids_sent', 0)
+        self.kg_ids_resolved += getattr(browser_analysis, 'kg_ids_resolved', 0)
 
         # hasattr, not a truthiness test: an empty structure is still recorded for the
         # profile it belongs to.

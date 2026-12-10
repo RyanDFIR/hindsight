@@ -15,6 +15,7 @@ KEY = 'SECRETKEY123'
 def browser(count):
     chrome = Chrome.__new__(Chrome)  # only kg_entities matters to the lookup
     chrome.kg_entities = {f'/m/{n:04d}': None for n in range(count)}
+    chrome.kg_ids_sent = chrome.kg_ids_resolved = 0
     return chrome
 
 
