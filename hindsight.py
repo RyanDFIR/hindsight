@@ -456,6 +456,10 @@ def main():
     if unparsed_summary:
         # Surfaced next to the total so a partial run is never read as a complete one.
         output_table.add_row("Unparsed", rich.text.Text(unparsed_summary, style="yellow"))
+    kg_summary = analysis_session.describe_kg_lookup()
+    if kg_summary:
+        # The lookup is the run's only contact with a third party; say so where it's seen.
+        output_table.add_row("Knowledge Graph", kg_summary)
     output_table.add_row("Elapsed time", elapsed_str)
     output_table.add_row("Finish time", finish_time)
     console.print(rich.align.Align.center(output_table))
