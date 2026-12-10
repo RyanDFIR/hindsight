@@ -10,6 +10,7 @@ import pathlib
 import sqlite3
 import struct
 import sys
+import time
 import datetime
 import re
 import json
@@ -6213,6 +6214,11 @@ class Chrome(WebBrowser):
         self.parsed_artifacts.extend(result_list)
         return unparsed.result(len(result_list))
 
+    # Seconds to wait before each retry of a KG API batch that hit a passing network error.
+    KG_RETRY_DELAYS = (1, 3)
+    # Batches that fail every attempt, one after another, before the rest are not sent.
+    KG_MAX_FAILED_IN_A_ROW = 2
+
     def resolve_kg_entities(self, api_key):
         """Resolve Knowledge Graph entity/category IDs to human-readable names via Google's KG API."""
         if not self.kg_entities or not api_key:
@@ -6231,37 +6237,72 @@ class Chrome(WebBrowser):
 
         log.info(f'Resolving {len(unresolved_ids)} Knowledge Graph entity ID(s)')
 
+        def scrub(text):
+            # The request URL carries the API key, and some exceptions echo it back;
+            # scrub it so the key can't reach the log via an error message.
+            return str(text).replace(api_key, '<redacted>')
+
+        def fetch(url):
+            """Return (data, problem, give_up) for one batch request.
+
+            A dropped connection, a timeout or a 5xx is retried, as it is usually gone
+            a moment later. Any other HTTP error (bad key, no quota left) is not, and
+            give_up says every later batch would get the same answer.
+            """
+            problem = None
+            for delay in (0,) + self.KG_RETRY_DELAYS:
+                if delay:
+                    time.sleep(delay)
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(url), timeout=10) as response:
+                        return json.loads(response.read().decode('utf-8')), None, False
+                except urllib.error.HTTPError as e:
+                    problem = f'HTTP error: {e.code} {e.reason}'
+                    if e.code < 500:
+                        return None, problem, True
+                except OSError as e:
+                    # URLError, a reset during the read and a socket timeout are all OSErrors.
+                    problem = f'connection error: {getattr(e, "reason", e)}'
+                except Exception as e:
+                    # A malformed response won't be better on a second try.
+                    return None, f'error: {e}', False
+            return None, problem, False
+
         # The KG API supports up to 20 IDs per request
         batch_size = 20
-        for i in range(0, len(unresolved_ids), batch_size):
-            batch = unresolved_ids[i:i + batch_size]
+        batches = [unresolved_ids[i:i + batch_size] for i in range(0, len(unresolved_ids), batch_size)]
+        failed = 0
+        failed_in_a_row = 0
+        for number, batch in enumerate(batches, start=1):
             params = urllib.parse.urlencode({'key': api_key, 'ids': batch}, doseq=True)
-            url = f'https://kgsearch.googleapis.com/v1/entities:search?{params}'
+            data, problem, give_up = fetch(f'https://kgsearch.googleapis.com/v1/entities:search?{params}')
 
-            try:
-                req = urllib.request.Request(url)
-                with urllib.request.urlopen(req, timeout=10) as response:
-                    data = json.loads(response.read().decode('utf-8'))
+            if problem:
+                failed += 1
+                failed_in_a_row += 1
+                log.warning(f'KG API {scrub(problem)}; batch {number} of {len(batches)} '
+                            f'({len(batch)} IDs) left unresolved')
+                # Stop when the API refuses the key, or when the network looks gone rather
+                # than briefly interrupted, so an offline run doesn't wait out every batch.
+                if give_up or failed_in_a_row >= self.KG_MAX_FAILED_IN_A_ROW:
+                    skipped = len(batches) - number
+                    if skipped:
+                        failed += skipped
+                        log.warning(f'Not sending the remaining {skipped} KG API batch(es)')
+                    break
+                continue
 
-                for element in data.get('itemListElement', []):
-                    result = element.get('result', {})
-                    kg_id = result.get('@id', '').replace('kg:', '')
-                    name = result.get('name')
-                    if kg_id and name and kg_id in self.kg_entities:
-                        self.kg_entities[kg_id] = name
+            failed_in_a_row = 0
+            for element in data.get('itemListElement', []):
+                result = element.get('result', {})
+                kg_id = result.get('@id', '').replace('kg:', '')
+                name = result.get('name')
+                if kg_id and name and kg_id in self.kg_entities:
+                    self.kg_entities[kg_id] = name
 
-            except urllib.error.HTTPError as e:
-                log.warning(f'KG API HTTP error: {e.code} {e.reason}')
-                break
-            except urllib.error.URLError as e:
-                log.warning(f'KG API connection error: {e.reason}')
-                break
-            except Exception as e:
-                # The request URL carries the API key, and some exceptions echo it back;
-                # scrub it so the key can't reach the log via an error message.
-                log.warning(f'KG API error: {str(e).replace(api_key, "<redacted>")}')
-                break
-
+        if failed:
+            log.warning(f'{failed} of {len(batches)} KG API batch(es) failed; '
+                        f'the IDs in them stay unresolved')
         resolved_count = sum(1 for v in self.kg_entities.values() if v is not None)
         log.info(f'Resolved {resolved_count}/{len(self.kg_entities)} Knowledge Graph entity ID(s)')
 
