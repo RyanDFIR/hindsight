@@ -195,12 +195,12 @@ class TestSessionWindowsSqlite(unittest.TestCase):
         ], windows)
 
         tabs = self._query(
-            session, 'SELECT tab_id, tab_index, selected, pinned, tab_group, navigation_count, url '
+            session, 'SELECT tab_id, tab_index, selected, pinned, tab_group, navigation_count, url, closed '
                      "FROM session_tabs WHERE window_id = '11' ORDER BY rowid")
         self.assertEqual([
-            ('101', 0, 0, 1, None, 1, 'https://mail.example/'),
-            ('102', 1, 1, 0, 'Work', 2, 'https://b.example/'),
-            ('103', None, 0, 0, None, 0, None),
+            ('101', 0, 0, 1, None, 1, 'https://mail.example/', 0),
+            ('102', 1, 1, 0, 'Work', 2, 'https://b.example/', 0),
+            ('103', None, 0, 0, None, 0, None, 0),
         ], tabs)
 
     def test_timeline_window_ids_join_the_window_table(self):
