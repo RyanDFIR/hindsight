@@ -12,6 +12,7 @@ All data here is invented.
 import datetime
 import io
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -234,11 +235,11 @@ class TestTheOutputs(_ProfileWithClosedTabs):
         self.session.generate_sqlite(path)
         db = sqlite3.connect(path)
         try:
+            # closed tells them apart on its own, with or without a close time.
             rows = db.execute('SELECT url, selected_nav_index, closed_at, navigation, pinned '
-                              'FROM session_tabs WHERE navigation IS NOT NULL '
-                              'ORDER BY rowid').fetchall()
-            open_rows = db.execute('SELECT url FROM session_tabs WHERE closed_at IS NULL '
-                                   'AND navigation IS NULL').fetchall()
+                              'FROM session_tabs WHERE closed = 1 ORDER BY rowid').fetchall()
+            open_rows = db.execute('SELECT url, closed_at, navigation FROM session_tabs '
+                                   'WHERE closed = 0').fetchall()
         finally:
             db.close()
         self.assertEqual(['https://shop.example/product/a', 'https://news.example/story',
@@ -250,7 +251,7 @@ class TestTheOutputs(_ProfileWithClosedTabs):
         self.assertIsNone(rows[2][2])
         self.assertEqual([1, None, None, None], [row[4] for row in rows])
         self.assertEqual(4, len(json.loads(rows[0][3])))
-        self.assertEqual([('https://open.example/',)], open_rows)
+        self.assertEqual([('https://open.example/', None, None)], open_rows)
 
     def test_sessions_sheet_lists_the_closed_tabs_and_their_history(self):
         buffer = io.BytesIO()
@@ -404,6 +405,20 @@ class TestWalkingOneClosedTab(unittest.TestCase):
         closed['state']['index'] = 99
         rows, _ = self.walk(closed)
         self.assertEqual(['https://shop.example/product/b'], [r.url for r in rows])
+
+    def test_an_index_at_an_entry_with_no_url_falls_back_and_is_logged(self):
+        closed = _closed_tab_a()
+        del closed['state']['entries'][1]['url']  # state.index is 2: this one
+        with self.assertLogs('pyhindsight', 'DEBUG') as logs:
+            rows, _ = self.walk(closed)
+        self.assertEqual(['https://shop.example/product/b'], [r.url for r in rows])
+        self.assertEqual(1, sum('state.index 2' in line for line in logs.output))
+
+    def test_no_index_is_not_logged_as_a_bad_one(self):
+        with self.assertLogs('pyhindsight', 'DEBUG') as logs:
+            logging.getLogger('pyhindsight').debug('so assertLogs has something to catch')
+            self.walk(_closed_tab_b())
+        self.assertFalse([line for line in logs.output if 'state.index' in line])
 
 
 if __name__ == '__main__':

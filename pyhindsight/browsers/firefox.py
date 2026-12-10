@@ -1285,8 +1285,13 @@ class Firefox(WebBrowser):
         # The entry showing when the tab closed: state.index is 1-based. Without a usable
         # one, the last entry, which is what Firefox restores.
         index = state.get('index')
-        selected = index - 1 if isinstance(index, int) and index - 1 in entries \
-            else max(entries)
+        if isinstance(index, int) and index - 1 in entries:
+            selected = index - 1
+        else:
+            selected = max(entries)
+            if index is not None:
+                log.debug(f' - A closed tab in {source_item} has state.index {index!r}, which is not an '
+                          f'entry with a URL; showing its last entry ({selected + 1}) instead')
 
         ts_ms = closed.get('closedAt')
         closed_at = None

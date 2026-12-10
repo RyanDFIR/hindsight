@@ -3678,6 +3678,9 @@ class AnalysisSession(object):
                 'CREATE TABLE session_tabs(profile TEXT, window_id TEXT, tab_id TEXT, tab_index INT, '
                 'selected BOOL, pinned BOOL, tab_group TEXT, extension_app_id TEXT, user_agent_override TEXT, '
                 'selected_nav_index INT, navigation_count INT, url TEXT, title TEXT, '
+                # 1 for a closed tab, 0 for an open one. closed_at can't say which, since it
+                # is NULL for a closed tab saved without a close time.
+                'closed BOOL, '
                 # Set only for a closed tab: when it closed, and its history as JSON
                 # ([{nav_index, url, title}]), which the timeline leaves out.
                 'closed_at TEXT, navigation TEXT)')
@@ -4148,21 +4151,21 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO session_tabs (profile, window_id, tab_id, tab_index, selected, pinned, '
                         'tab_group, extension_app_id, user_agent_override, selected_nav_index, '
-                        'navigation_count, url, title) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'navigation_count, url, title, closed) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (window.get('profile'), window['window_id'], tab['tab_id'], tab.get('index'),
                          tab.get('selected'), tab.get('pinned'), tab.get('group'),
                          tab.get('extension_app_id'), tab.get('user_agent_override'),
                          tab.get('selected_nav_index'), tab.get('navigation_count'),
-                         tab.get('url'), tab.get('title')))
+                         tab.get('url'), tab.get('title'), False))
                 for tab in window.get('closed_tabs', []):
                     c.execute(
                         'INSERT INTO session_tabs (profile, window_id, tab_id, selected, pinned, '
-                        'selected_nav_index, navigation_count, url, title, closed_at, navigation) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'selected_nav_index, navigation_count, url, title, closed, closed_at, navigation) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (window.get('profile'), window['window_id'], tab['tab_id'], False, tab.get('pinned'),
                          tab.get('selected_nav_index'), tab.get('navigation_count'),
-                         tab.get('url'), tab.get('title'),
+                         tab.get('url'), tab.get('title'), True,
                          # As JSONL wrote it, keeping its precision; NULL when absent.
                          sql_date(tab.get('closed_at')),
                          json.dumps(tab.get('navigation', []), ensure_ascii=False)))
