@@ -65,6 +65,18 @@ class TestClampBound(unittest.TestCase):
                 self.assertEqual(to_datetime(value, UTC).replace(tzinfo=None),
                                  datetime.datetime.max)
 
+    def test_clamped_values_stay_clamped_in_a_zone_ahead_of_utc(self):
+        # datetime.max in UTC is already past datetime.max in UTC+5:30, so converting
+        # it overflowed and the value came back as the 1970 epoch (or None).
+        kolkata = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        for value in (MAX_CONVERTIBLE_WEBKIT_MICROSECONDS,
+                      MAX_CONVERTIBLE_WEBKIT_MICROSECONDS - 1_000_000):
+            with self.subTest(value=value):
+                self.assertEqual(to_datetime(value, kolkata).replace(tzinfo=None),
+                                 datetime.datetime.max)
+                self.assertEqual(to_datetime(value, kolkata, none_on_failure=True).utcoffset(),
+                                 datetime.timedelta(hours=5, minutes=30))
+
     def test_ordinary_timestamps_are_unaffected(self):
         # Guards against the bound change disturbing the normal conversion paths.
         self.assertEqual(to_datetime(13000000000000000, UTC),

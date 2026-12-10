@@ -633,6 +633,10 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
                 return new_timestamp.replace(tzinfo=datetime.UTC).astimezone(timezone)
             except NameError:
                 return new_timestamp
+            except OverflowError:
+                # In a zone ahead of UTC, the clamped datetime.max (and a time in the last
+                # hours before it) is past datetime.max in local time; clamp it there too.
+                return datetime.datetime.max.replace(tzinfo=timezone)
         else:
             return new_timestamp
     except Exception as e:
