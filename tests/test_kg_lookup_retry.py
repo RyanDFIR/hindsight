@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import socket
@@ -115,6 +116,34 @@ class TestKnowledgeGraphLookup(unittest.TestCase):
         self.run_lookup(chrome, api)
         self.assertEqual(20, self.resolved(chrome))
         self.assertEqual(2, len(api.requests))
+
+    def test_a_body_cut_short_is_retried(self):
+        chrome = browser(20)
+        api = FakeApi({1: http.client.IncompleteRead(b'{"item', 100)})
+        self.run_lookup(chrome, api)
+        self.assertEqual(20, self.resolved(chrome))
+        self.assertEqual(2, len(api.requests))
+
+    def test_valid_json_of_the_wrong_kind_skips_the_batch(self):
+        # The old loop caught these; an AttributeError escaping here would end the run.
+        for body in (b'null', b'[]', b'"text"', b'{"itemListElement": "x"}'):
+            with self.subTest(body=body):
+                chrome = browser(40)
+                api = FakeApi({1: body})
+                output = self.run_lookup(chrome, api)
+                self.assertEqual(20, self.resolved(chrome))
+                self.assertEqual(2, len(api.requests))  # not retried
+                self.assertIn('batch 1 of 2 (20 IDs) left unresolved', output)
+
+    def test_odd_elements_are_passed_over_and_the_rest_kept(self):
+        chrome = browser(2)
+        body = json.dumps({'itemListElement': [
+            None, 'x', {'result': None}, {'result': {'@id': 5, 'name': 'n'}},
+            {'result': {'@id': 'kg:/m/0000', 'name': None}},
+            {'result': {'@id': 'kg:/m/0001', 'name': 'kept'}},
+        ]}).encode('utf-8')
+        self.run_lookup(chrome, FakeApi({1: body}))
+        self.assertEqual({'/m/0000': None, '/m/0001': 'kept'}, chrome.kg_entities)
 
     def test_the_key_never_reaches_the_log(self):
         chrome = browser(20)

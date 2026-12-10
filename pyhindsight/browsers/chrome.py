@@ -6227,6 +6227,7 @@ class Chrome(WebBrowser):
                             'skipping resolution. Add "kg_api_key" to hindsight_config.json to enable.')
             return
 
+        import http.client
         import urllib.request
         import urllib.parse
         import urllib.error
@@ -6242,12 +6243,26 @@ class Chrome(WebBrowser):
             # scrub it so the key can't reach the log via an error message.
             return str(text).replace(api_key, '<redacted>')
 
-        def fetch(url):
-            """Return (data, problem, give_up) for one batch request.
+        def names_from(data):
+            """The {kg_id: name} pairs in a response; ValueError if it isn't one."""
+            if not isinstance(data, dict) or not isinstance(data.get('itemListElement', []), list):
+                raise ValueError(f'unexpected response: {str(data)[:100]}')
+            names = {}
+            for element in data.get('itemListElement', []):
+                result = element.get('result') if isinstance(element, dict) else None
+                if not isinstance(result, dict):
+                    continue
+                kg_id, name = result.get('@id'), result.get('name')
+                if isinstance(kg_id, str) and isinstance(name, str) and name:
+                    names[kg_id.replace('kg:', '')] = name
+            return names
 
-            A dropped connection, a timeout or a 5xx is retried, as it is usually gone
-            a moment later. Any other HTTP error (bad key, no quota left) is not, and
-            give_up says every later batch would get the same answer.
+        def fetch(url):
+            """Return (names, problem, give_up) for one batch request.
+
+            A dropped connection, a body cut short, a timeout or a 5xx is retried, as it
+            is usually gone a moment later. Any other HTTP error (bad key, no quota left)
+            is not, and give_up says every later batch would get the same answer.
             """
             problem = None
             for delay in (0,) + self.KG_RETRY_DELAYS:
@@ -6255,14 +6270,15 @@ class Chrome(WebBrowser):
                     time.sleep(delay)
                 try:
                     with urllib.request.urlopen(urllib.request.Request(url), timeout=10) as response:
-                        return json.loads(response.read().decode('utf-8')), None, False
+                        return names_from(json.loads(response.read().decode('utf-8'))), None, False
                 except urllib.error.HTTPError as e:
                     problem = f'HTTP error: {e.code} {e.reason}'
                     if e.code < 500:
                         return None, problem, True
-                except OSError as e:
-                    # URLError, a reset during the read and a socket timeout are all OSErrors.
-                    problem = f'connection error: {getattr(e, "reason", e)}'
+                except (OSError, http.client.HTTPException) as e:
+                    # URLError, a reset during the read and a socket timeout are all OSErrors;
+                    # a body shorter than its Content-Length is http.client.IncompleteRead.
+                    problem = f'connection error: {getattr(e, "reason", None) or repr(e)}'
                 except Exception as e:
                     # A malformed response won't be better on a second try.
                     return None, f'error: {e}', False
@@ -6275,7 +6291,7 @@ class Chrome(WebBrowser):
         failed_in_a_row = 0
         for number, batch in enumerate(batches, start=1):
             params = urllib.parse.urlencode({'key': api_key, 'ids': batch}, doseq=True)
-            data, problem, give_up = fetch(f'https://kgsearch.googleapis.com/v1/entities:search?{params}')
+            names, problem, give_up = fetch(f'https://kgsearch.googleapis.com/v1/entities:search?{params}')
 
             if problem:
                 failed += 1
@@ -6293,11 +6309,8 @@ class Chrome(WebBrowser):
                 continue
 
             failed_in_a_row = 0
-            for element in data.get('itemListElement', []):
-                result = element.get('result', {})
-                kg_id = result.get('@id', '').replace('kg:', '')
-                name = result.get('name')
-                if kg_id and name and kg_id in self.kg_entities:
+            for kg_id, name in names.items():
+                if kg_id in self.kg_entities:
                     self.kg_entities[kg_id] = name
 
         if failed:
