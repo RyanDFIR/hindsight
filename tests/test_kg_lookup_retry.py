@@ -126,7 +126,7 @@ class TestKnowledgeGraphLookup(unittest.TestCase):
 
     def test_valid_json_of_the_wrong_kind_skips_the_batch(self):
         # The old loop caught these; an AttributeError escaping here would end the run.
-        for body in (b'null', b'[]', b'"text"', b'{"itemListElement": "xyzzy"}'):
+        for body in (b'null', b'[]', b'"plugh"', b'{"itemListElement": "xyzzy"}'):
             with self.subTest(body=body):
                 chrome = browser(40)
                 api = FakeApi({1: body})
@@ -134,8 +134,9 @@ class TestKnowledgeGraphLookup(unittest.TestCase):
                 self.assertEqual(20, self.resolved(chrome))
                 self.assertEqual(2, len(api.requests))  # not retried
                 self.assertIn('batch 1 of 2 (20 IDs) left unresolved', output)
-                self.assertNotIn('xyzzy', output)  # the response itself stays out of the log
-                self.assertNotIn('"text"', output)
+                # The response itself stays out of the log, quoted or decoded.
+                self.assertNotIn('xyzzy', output)
+                self.assertNotIn('plugh', output)
 
     def test_odd_elements_are_passed_over_and_the_rest_kept(self):
         chrome = browser(2)
