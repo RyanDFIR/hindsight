@@ -32,7 +32,7 @@ def plugin(analysis_session=None):
         if not item.row_type.startswith(artifactTypes):
             continue
 
-        if item.interpretation is not None:
+        if item.interpretation is not None or not isinstance(item.url, str):
             continue
 
         m = re.search(extension_re, item.url)

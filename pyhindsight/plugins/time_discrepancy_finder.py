@@ -87,7 +87,7 @@ def plugin(analysis_session=None):
                                                       'Difference: {} [Time Discrepancy]'.format(server, local, delta)
                                 parsedItems += 1
 
-            elif item.row_type == 'url' or item.row_type == 'url (archived)':
+            elif item.row_type in ('url', 'url (archived)') and isinstance(item.url, str):
                 for site in url_set:
                     m = re.search(site, item.url)
                     if m:

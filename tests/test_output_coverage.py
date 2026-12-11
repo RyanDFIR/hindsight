@@ -5,6 +5,7 @@ import unittest
 from pyhindsight.analysis import HindsightEncoder
 from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.firefox import Firefox
+from pyhindsight.browsers.safari import Safari
 from pyhindsight.browsers.webbrowser import WebBrowser
 
 UTC = datetime.timezone.utc
@@ -154,7 +155,7 @@ class TestEncoderToleratesMissingOptionalFields(unittest.TestCase):
         return obj
 
     def _record_classes(self):
-        for owner in (WebBrowser, Chrome, Firefox):
+        for owner in (WebBrowser, Chrome, Firefox, Safari):
             for name in sorted(dir(owner)):
                 if not name.endswith(('Item', 'Setting', 'Extension')):
                     continue
