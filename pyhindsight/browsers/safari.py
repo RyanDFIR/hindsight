@@ -39,7 +39,8 @@ def mac_absolute_to_datetime(value, timezone=None):
             result = result.astimezone(timezone)
     except (OverflowError, ValueError):
         return None
-    return utils.with_precision(result, 'us')
+    # Seconds is the unit; a fraction the value holds is still written, and none is added.
+    return utils.with_precision(result, 's')
 
 
 def _text(value):
@@ -184,7 +185,7 @@ class Safari(WebBrowser):
         row = Safari.URLItem(
             profile=self.profile_path,
             visit_id=visit.get('id'),
-            url=_text(item.get('url')) or '' if item else '',
+            url=_text(item.get('url')) if item else None,
             title=_text(visit.get('title')),
             visit_time=visit_time,
             last_visit_time=last_visit_times.get(item_id),
@@ -199,7 +200,8 @@ class Safari(WebBrowser):
         )
         row.row_type = row_type
         row.source_item = source_item
-        row.interpretation = '; '.join(notes) or None
+        # Not in interpretation: that is the plugins' field, and some skip a row that has one.
+        row.value = '; '.join(notes) or None
         return row
 
     def parse_profile(self):

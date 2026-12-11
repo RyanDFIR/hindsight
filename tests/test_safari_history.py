@@ -14,7 +14,8 @@ import openpyxl
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.browsers.safari import SAFARI_VISIT_ORIGINS, Safari, mac_absolute_to_datetime
 from pyhindsight.browsers.webbrowser import ARTIFACT_STATUS_FAILED
-from pyhindsight.plugins import google_searches, time_discrepancy_finder
+from pyhindsight.plugins import (
+    chrome_extensions, google_searches, query_string_parser, time_discrepancy_finder)
 
 UTC = datetime.timezone.utc
 
@@ -81,7 +82,12 @@ class TestMacAbsoluteTime(unittest.TestCase):
 
     def test_the_timezone_is_applied(self):
         result = mac_absolute_to_datetime(T0, zoneinfo.ZoneInfo('Asia/Tokyo'))
-        self.assertEqual('2024-01-15T19:00:00.250000+09:00', result.isoformat())
+        self.assertEqual('2024-01-15T19:00:00.250+09:00', result.isoformat())
+
+    def test_no_fraction_is_added_or_dropped(self):
+        for value, expected in ((727005600.0, '10:00:00+00:00'), (727005600.971176, '10:00:00.971176+00:00')):
+            with self.subTest(value=value):
+                self.assertEqual(f'2024-01-15T{expected}', mac_absolute_to_datetime(value).isoformat())
 
     def test_a_value_that_is_not_a_time_is_none(self):
         for value in (None, 'soon', b'\x00', float('nan'), float('inf'), 1e30, -1e30):
@@ -121,14 +127,14 @@ class TestVisits(SafariTestCase):
             visits=[{'id': 5, 'history_item': 1, 'visit_time': T0, 'redirect_destination': 6},
                     {'id': 6, 'history_item': 2, 'visit_time': T0 + 1, 'redirect_source': 5}])
         first, second = self.parse(folder).parsed_artifacts
-        self.assertEqual('Redirected to: https://example.com/', first.interpretation)
+        self.assertEqual('Redirected to: https://example.com/', first.value)
         self.assertIsNone(first.from_visit)
-        self.assertEqual('Redirected from: http://example.com/', second.interpretation)
+        self.assertEqual('Redirected from: http://example.com/', second.value)
         self.assertEqual(5, second.from_visit)
 
     def test_a_redirect_to_a_missing_visit_gives_its_number(self):
         self.assertEqual('Redirected to: visit 99',
-                         self.one(redirect_destination=99).interpretation)
+                         self.one(redirect_destination=99).value)
 
     def test_origin_is_shown_with_its_reported_meaning(self):
         for origin, expected in (
@@ -143,10 +149,10 @@ class TestVisits(SafariTestCase):
         self.assertEqual(
             'Page did not load successfully; Request was not a GET; '
             'Marked as synthesized by Safari',
-            self.one(load_successful=0, http_non_get=1, synthesized=1).interpretation)
+            self.one(load_successful=0, http_non_get=1, synthesized=1).value)
 
-    def test_an_ordinary_visit_has_no_interpretation(self):
-        self.assertIsNone(self.one().interpretation)
+    def test_an_ordinary_visit_has_no_note(self):
+        self.assertIsNone(self.one().value)
 
 
 class TestDamagedAndUnparsedData(SafariTestCase):
@@ -156,19 +162,23 @@ class TestDamagedAndUnparsedData(SafariTestCase):
         folder = self.make_db('Safari', visits=[
             {'history_item': 4, 'visit_time': T0, 'title': 'Orphan'}])
         (record,) = self.parse(folder).parsed_artifacts
-        self.assertEqual('', record.url)
+        self.assertIsNone(record.url)
         self.assertEqual('Orphan', record.title)
-        self.assertEqual('URL unknown: history_items record 4 is missing or could not be read', record.interpretation)
+        self.assertEqual('URL unknown: history_items record 4 is missing or could not be read', record.value)
 
     def test_a_page_without_a_url_is_explained(self):
-        self.assertEqual('URL unknown: history_items record 1 has no URL',
-                         self.one(item=(1, None, 1)).interpretation)
+        for stored in (None, ''):
+            with self.subTest(stored=stored):
+                shutil.rmtree(os.path.join(self.root, 'Safari'), ignore_errors=True)
+                record = self.one(item=(1, stored, 1))
+                self.assertEqual(stored, record.url)
+                self.assertEqual('URL unknown: history_items record 1 has no URL', record.value)
 
     def test_a_visit_with_an_unreadable_time_is_kept(self):
         record = self.one(visit_time='soon')
         self.assertIsNone(record.timestamp)
         self.assertEqual("Visit time could not be read (stored value: 'soon')",
-                         record.interpretation)
+                         record.value)
 
     def test_text_that_is_not_utf8_is_escaped(self):
         folder = self.make_db('Safari', items=[(1, 'https://example.com/', 1)])
@@ -266,17 +276,25 @@ class TestDiscovery(SafariTestCase):
 
 
 class TestPlugins(SafariTestCase):
-    def test_plugins_keep_the_parsers_note(self):
-        cases = ((google_searches, 'https://www.google.com/search?q=invented', 'Searched for "invented"'),
-                 (time_discrepancy_finder, 'https://www.google.com/x?a=1&n=1705312800000',
-                  'Server-side Timestamp'))
-        for plugin, url, expected in cases:
+    """The parser leaves interpretation to the plugins, and its own rows don't stop them."""
+
+    def run_plugin(self, plugin, *records):
+        return plugin.plugin(types.SimpleNamespace(
+            parsed_artifacts=list(records), parsed_storage=[], installed_extensions={'data': []}))
+
+    def test_a_visit_with_a_note_is_still_interpreted(self):
+        record = self.one(item=(1, 'https://example.com/?q=invented', 1), load_successful=0)
+        self.assertIsNone(record.interpretation)
+        self.run_plugin(query_string_parser, record)
+        self.assertEqual('q: invented  [Query String Parser]', record.interpretation)
+        self.assertEqual('Page did not load successfully', record.value)
+
+    def test_a_visit_without_a_url_does_not_stop_a_plugin(self):
+        record = self.one(item=(1, None, 1))
+        for plugin in (chrome_extensions, google_searches, query_string_parser, time_discrepancy_finder):
             with self.subTest(plugin=plugin.__name__):
-                shutil.rmtree(os.path.join(self.root, 'Safari'), ignore_errors=True)
-                record = self.one(item=(1, url, 1), load_successful=0)
-                plugin.plugin(types.SimpleNamespace(parsed_artifacts=[record]))
-                self.assertTrue(record.interpretation.startswith(
-                    f'Page did not load successfully | {expected}'), record.interpretation)
+                self.run_plugin(plugin, record)
+                self.assertIsNone(record.interpretation)
 
 
 class TestOutputs(SafariTestCase):
@@ -301,11 +319,11 @@ class TestOutputs(SafariTestCase):
         records = [r for r in records if r.get('data_type') == 'safari:history:page_visited']
         self.assertEqual(3, len(records))
         record = next(r for r in records if r.get('title') == 'Example')
-        self.assertEqual('2024-01-15T10:00:00.250000+00:00', record['datetime'])
+        self.assertEqual('2024-01-15T10:00:00.250+00:00', record['datetime'])
         self.assertEqual('Safari History', record['source_long'])
         self.assertEqual(SAFARI_VISIT_ORIGINS[1], record['visit_source'])
         self.assertNotIn('url_hidden', record)  # Safari doesn't record it
-        (untimed,) = [r for r in records if r['url'] == '']
+        (untimed,) = [r for r in records if 'url' not in r]
         self.assertEqual('Not a time', untimed['timestamp_desc'])
 
     def test_sqlite(self):
@@ -314,12 +332,13 @@ class TestOutputs(SafariTestCase):
         conn = sqlite3.connect(path)
         self.addCleanup(conn.close)
         rows = conn.execute(
-            "SELECT timestamp, url, title, visit_source, visit_count, typed_count, url_hidden, transition "
+            "SELECT timestamp, url, title, visit_source, visit_count, typed_count, url_hidden, transition, value "
             "FROM timeline WHERE type = 'url' ORDER BY visit_id").fetchall()
-        self.assertEqual(('2024-01-15T10:00:00.250000+00:00', 'https://example.com/', 'Example',
-                          SAFARI_VISIT_ORIGINS[1], 4, None, None, None), rows[0])
+        self.assertEqual(('2024-01-15T10:00:00.250+00:00', 'https://example.com/', 'Example',
+                          SAFARI_VISIT_ORIGINS[1], 4, None, None, None, None), rows[0])
         self.assertEqual(3, len(rows))
-        self.assertIsNone(rows[2][0])
+        self.assertEqual((None, None), rows[2][:2])
+        self.assertIn('Visit time could not be read', rows[2][-1])
 
     def test_xlsx(self):
         path = os.path.join(self.root, 'out.xlsx')
@@ -331,6 +350,7 @@ class TestOutputs(SafariTestCase):
         self.assertEqual(3, len(rows))
         self.assertIn('https://example.com/', [row[2] for row in rows])
         self.assertIn(SAFARI_VISIT_ORIGINS[1], [row[8] for row in rows])
+        self.assertTrue(any('Visit time could not be read' in (row[4] or '') for row in rows))
 
 
 if __name__ == '__main__':

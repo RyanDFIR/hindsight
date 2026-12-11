@@ -2136,7 +2136,7 @@ class AnalysisSession(object):
                     w.write(row_number, 1, friendly_date(item.timestamp), black_date_format)  # date
                     w.write_string(row_number, 2, item.url, black_url_format)  # URL
                     w.write_string(row_number, 3, item.name, black_field_format)  # Title
-                    w.write(row_number, 4, "", black_value_format)  # Data / Value / Path
+                    w.write(row_number, 4, item.value or "", black_value_format)  # Data / Value / Path
                     w.write(row_number, 5, item.interpretation, black_value_format)  # Interpretation
                     w.write(row_number, 6, item.profile, black_type_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', black_type_format)  # Source Item
@@ -3893,12 +3893,13 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, interpretation, profile, source_item, '
                         'visit_source, visit_id, from_visit, opener_visit, visit_duration, visit_count, typed_count, '
-                        'url_hidden, transition, tab_id, window_id) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'url_hidden, transition, tab_id, window_id, value) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (item.row_type, sql_time(item.timestamp), item.url, item.name, item.interpretation,
                          item.profile, item.source_item, item.visit_source, item.visit_id, item.from_visit,
                          item.opener_visit, item.visit_duration, item.visit_count, item.typed_count, item.hidden,
-                         item.transition_friendly, getattr(item, 'tab_id', None), getattr(item, 'window_id', None)))
+                         item.transition_friendly, getattr(item, 'tab_id', None), getattr(item, 'window_id', None),
+                         item.value))
 
                 elif item.row_type.startswith('media'):
                     if item.source_title:

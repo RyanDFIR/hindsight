@@ -22,7 +22,7 @@ artifactTypes = ("cookie (created)", "url")
 remoteLookups = 0
 browser = "any"
 browserVersion = 1
-version = "20261210"
+version = "20170129"
 parsedItems = 0
 
 
@@ -87,7 +87,7 @@ def plugin(analysis_session=None):
                                                       'Difference: {} [Time Discrepancy]'.format(server, local, delta)
                                 parsedItems += 1
 
-            elif item.row_type == 'url' or item.row_type == 'url (archived)':
+            elif item.row_type in ('url', 'url (archived)') and isinstance(item.url, str):
                 for site in url_set:
                     m = re.search(site, item.url)
                     if m:
@@ -96,11 +96,8 @@ def plugin(analysis_session=None):
                         if local is None:
                             continue  # no local time to compare the server one against
                         delta = abs(server - local)
-                        derived = (f'Server-side Timestamp: {server} | Local Timestamp: {local} | '
-                                   f'Difference: {delta} [Time Discrepancy]')
-                        # Keep what the parser noted about the visit, such as a redirect.
-                        item.interpretation = (
-                            f'{item.interpretation} | {derived}' if item.interpretation else derived)
+                        item.interpretation = 'Server-side Timestamp: {} | Local Timestamp: {} | ' \
+                                              'Difference: {} [Time Discrepancy]'.format(server, local, delta)
                         parsedItems += 1
 
     # Description of what the plugin did
