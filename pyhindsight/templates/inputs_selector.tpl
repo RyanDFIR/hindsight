@@ -60,6 +60,7 @@
                                         <option value="Vivaldi">Vivaldi</option>
                                         <option value="Firefox">Firefox</option>
                                         <option value="Tor">Tor</option>
+                                        <option value="Safari">Safari</option>
                                     </select>
                                 </td>
                                 <td style="text-align: right;">
@@ -135,6 +136,22 @@
                                         <tr><td class="input-option">Linux:</td><td> \[userdir]/.mozilla/firefox/&lt;profile&gt;</td></tr>
                                         <tr><td class="input-option">OSX/macOS:</td><td> \[userdir]/Library/Application Support/Firefox/Profiles/&lt;profile&gt;</td></tr>
                                         <tr><td class="input-option" colspan=2>In a running Firefox browser, visit about:profiles to see the Profile Path.</td></tr>
+                                    </table>
+                                </td>
+                            </tr>
+                            <tr id="description-Safari" style="display:none;">
+                                <td colspan=2 class="input-description">
+                                    <table>
+                                        <tr><td>
+                                            <b>Description:</b> Safari is Apple's web browser for macOS and iOS. Hindsight reads the visits in its <code>History.db</code>; other Safari files are not parsed yet.
+                                            <br /><br />
+                                        </td></tr>
+                                    </table>
+                                    <br />
+                                    <b>Default Profile Locations:</b>
+                                    <table>
+                                        <tr><td class="input-option">OSX/macOS:</td><td> \[userdir]/Library/Safari</td></tr>
+                                        <tr><td class="input-option">iOS:</td><td> /private/var/mobile/Library/Safari</td></tr>
                                     </table>
                                 </td>
                             </tr>

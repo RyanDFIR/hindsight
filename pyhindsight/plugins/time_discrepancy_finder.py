@@ -22,7 +22,7 @@ artifactTypes = ("cookie (created)", "url")
 remoteLookups = 0
 browser = "any"
 browserVersion = 1
-version = "20170129"
+version = "20261210"
 parsedItems = 0
 
 
@@ -96,8 +96,11 @@ def plugin(analysis_session=None):
                         if local is None:
                             continue  # no local time to compare the server one against
                         delta = abs(server - local)
-                        item.interpretation = 'Server-side Timestamp: {} | Local Timestamp: {} | ' \
-                                              'Difference: {} [Time Discrepancy]'.format(server, local, delta)
+                        derived = (f'Server-side Timestamp: {server} | Local Timestamp: {local} | '
+                                   f'Difference: {delta} [Time Discrepancy]')
+                        # Keep what the parser noted about the visit, such as a redirect.
+                        item.interpretation = (
+                            f'{item.interpretation} | {derived}' if item.interpretation else derived)
                         parsedItems += 1
 
     # Description of what the plugin did

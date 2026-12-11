@@ -17,6 +17,7 @@ from pyhindsight.artifact_filter import ArtifactFilter
 from pyhindsight.browsers import chromium_schema_versions
 from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.firefox import Firefox
+from pyhindsight.browsers.safari import Safari
 from pyhindsight.browsers.webbrowser import (
     ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, PluginDisplay, WebBrowser,
     resolve_progress_mode, timeline_sort_key)
@@ -396,6 +397,7 @@ class HindsightEncoder(json.JSONEncoder):
         (`firefox:cookie:entry`, 'Firefox Cookies'), the namespace plaso gives
         Firefox, so a mixed run can be split by browser. Names are by engine family,
         not variant: Edge and Brave stay `chrome:`, Tor is `firefox:`.
+        Safari's are `safari:`.
         """
         if not family or family == 'Chrome':
             return item
@@ -433,9 +435,12 @@ class HindsightEncoder(json.JSONEncoder):
         if isinstance(obj, WebBrowser.URLItem):
             item = HindsightEncoder.base_encoder(obj)
 
-            item['timestamp_desc'] = 'Last Visited Time'
+            # A visit whose time could not be read gets base_encoder's 1970 placeholder.
+            item['timestamp_desc'] = (
+                'Last Visited Time' if getattr(obj, 'timestamp', None) else 'Not a time')
             item['data_type'] = 'chrome:history:page_visited'
-            item['url_hidden'] = 'true' if item.get('hidden') else 'false'
+            if obj.browser_family != 'Safari':  # Safari doesn't record whether a URL is hidden
+                item['url_hidden'] = 'true' if item.get('hidden') else 'false'
             if item.get('visit_duration') == 'None':
                 item.pop('visit_duration', None)
 
@@ -1047,7 +1052,7 @@ class AnalysisSession(object):
             self.version = []
 
         if self.available_input_types is None:
-            self.available_input_types = ['Chrome', 'Firefox']
+            self.available_input_types = ['Chrome', 'Firefox', 'Safari']
 
         if self.parsed_artifacts is None:
             self.parsed_artifacts = []
@@ -1340,11 +1345,12 @@ class AnalysisSession(object):
             setattr(self, item_name, item_value)
 
     # Variants a profile can be detected/dispatched as. `is_profile()` detects the
-    # engine family ('Chrome' for Chromium, 'Firefox'); `detect_browser_variant()`
-    # then refines that into a specific variant below. Chromium variants share the
+    # engine family ('Chrome' for Chromium, 'Firefox', 'Safari');
+    # `detect_browser_variant()` then refines that into a specific variant below. Chromium variants share the
     # Chrome parser and Tor shares the Firefox parser — they differ only in
     # variant, not in which files are present or how they're parsed.
     FIREFOX_VARIANTS = {'Firefox', 'Tor'}
+    SAFARI_VARIANTS = {'Safari'}
 
     # A unique top-level key in a Chromium profile's `Preferences` JSON identifies
     # the variant. Plain Chrome/Chromium has none of these.
@@ -1367,6 +1373,7 @@ class AnalysisSession(object):
         'vivaldi': 'Vivaldi',
         'firefox': 'Firefox',
         'tor': 'Tor',
+        'safari': 'Safari',
     }
 
     @staticmethod
@@ -1374,14 +1381,15 @@ class AnalysisSession(object):
         """Return the detected browser engine family for `base_path`, or None.
 
         A Chromium profile (Chrome/Edge/Brave/...) has a ``History`` SQLite file;
-        a Firefox profile (Firefox/Tor) has ``places.sqlite``. Returns the engine
-        family name ('Chrome' or 'Firefox') so callers can dispatch per profile,
-        or None if neither marker is present. Variant (Chrome vs Edge vs Brave, or
-        Firefox vs Tor) is a separate refinement — see ``detect_browser_variant``.
+        a Firefox profile (Firefox/Tor) has ``places.sqlite``; a Safari folder has
+        ``History.db``. Returns the engine family name ('Chrome', 'Firefox' or
+        'Safari') so callers can dispatch per profile, or None if no marker is present.
+        Variant (Chrome vs Edge vs Brave, or Firefox vs Tor) is a separate refinement — see ``detect_browser_variant``.
         The return value is truthy for a recognized profile and falsy otherwise,
         so existing boolean callers keep working.
         """
-        for required_file, family in (('History', 'Chrome'), ('places.sqlite', 'Firefox')):
+        for required_file, family in (
+                ('History', 'Chrome'), ('places.sqlite', 'Firefox'), ('History.db', 'Safari')):
             if required_file in existing_files and os.path.isfile(os.path.join(base_path, required_file)):
                 return family
 
@@ -1435,18 +1443,20 @@ class AnalysisSession(object):
         """Map a variant to the parser pipeline that should process it.
 
         Chromium variants (Chrome/Edge/Brave/Vivaldi) use the Chrome parser;
-        Firefox/Tor use the Firefox parser.
+        Firefox/Tor use the Firefox parser; Safari has its own.
 
         Brave used to be special-cased here: Muon-era Brave (pre-2018) stored history
         in ``session-store-*`` JSON rather than a SQLite ``History``, and had its own
         parser. That parser was removed -- it had been raising ``TypeError`` on
         construction for some time, so the path was dead rather than merely unused, and
         no such profile is detected as a profile anyway (``is_profile`` requires
-        ``History`` or ``places.sqlite``). Modern Brave is Chromium and parses via
-        Chrome like any other variant.
+        ``History``, ``places.sqlite`` or ``History.db``). Modern Brave is Chromium and
+        parses via Chrome like any other variant.
         """
         if variant in self.FIREFOX_VARIANTS:
             return 'firefox'
+        if variant in self.SAFARI_VARIANTS:
+            return 'safari'
         return 'chrome'
 
     def search_subdirs(self, base_path):
@@ -1475,7 +1485,7 @@ class AnalysisSession(object):
     def find_browser_profiles(self, base_path, warn=True):
         """Search a path for browser profiles, detecting each profile's browser family.
 
-        Records the detected family (Chrome/Firefox) per profile path in
+        Records the detected family (Chrome/Firefox/Safari) per profile path in
         ``self.detected_profile_families`` so ``run()`` can dispatch the right
         pipeline per profile when no ``-b`` override is given.
 
@@ -1501,18 +1511,20 @@ class AnalysisSession(object):
         found_profile_paths = []
         base_dir_listing = os.listdir(base_path)
 
-        # A recognized history file (Chrome 'History' or Firefox 'places.sqlite')
-        # is the minimum required for useful analysis. Its absence here says
-        # nothing yet: an app-data root is not itself a profile, and the profiles
-        # under it are found by the search below.
+        # A recognized history file (Chrome 'History', Firefox 'places.sqlite' or
+        # Safari 'History.db') is the minimum required for useful analysis. Its
+        # absence here says nothing yet: an app-data root is not itself a profile,
+        # and the profiles under it are found by the search below.
         family = self.is_profile(base_path, base_dir_listing)
-        if family:
+        if family and family != 'Safari':
             found_profile_paths.append(base_path)
             self.detected_profile_families[base_path] = \
                 self.detect_browser_variant(base_path, base_dir_listing, family)
 
         else:
-            # Only search sub dirs if the current dir is not a Profile (Profiles are not nested).
+            # Only search sub dirs if the current dir is not a Profile (Profiles are not
+            # nested). Safari is the exception: from Safari 17, the Safari folder can hold
+            # more profiles in its Profiles folder.
             found_profile_paths.extend(self.search_subdirs(base_path))
 
         # If we did not find any valid Profiles, attempt to process the input
@@ -1520,9 +1532,9 @@ class AnalysisSession(object):
         if not found_profile_paths:
             if warn:
                 log.warning(
-                    f"No browser profiles found under {base_path}; neither a Chrome 'History' "
-                    f"file nor a Firefox 'places.sqlite' is present there or in any "
-                    f"subdirectory. Processing the input path as a Profile; analysis may not "
+                    f"No browser profiles found under {base_path}; no Chrome 'History', "
+                    f"Firefox 'places.sqlite' or Safari 'History.db' file is present there or "
+                    f"in any subdirectory. Processing the input path as a Profile; analysis may not "
                     f"be very useful.")
             self.used_input_path_as_profile = True
             found_profile_paths = [base_path]
@@ -1710,6 +1722,18 @@ class AnalysisSession(object):
                                            timezone=self.timezone,
                                            no_copy=self.no_copy, temp_dir=self.temp_dir,
                                            artifact_filter=self.artifact_filter)
+                browser_analysis.progress_mode = resolve_progress_mode(self.progress_mode)
+                browser_analysis.process()
+                self.absorb_browser_analysis(found_profile_path, browser_analysis)
+
+            elif pipeline == "safari":
+                if cache_path:
+                    log.warning(f' - Cache path {cache_path} is not used for Safari; '
+                                f'Hindsight does not parse its cache')
+                browser_analysis = Safari(found_profile_path, browser_name=profile_browser_type,
+                                          timezone=self.timezone,
+                                          no_copy=self.no_copy, temp_dir=self.temp_dir,
+                                          artifact_filter=self.artifact_filter)
                 browser_analysis.progress_mode = resolve_progress_mode(self.progress_mode)
                 browser_analysis.process()
                 self.absorb_browser_analysis(found_profile_path, browser_analysis)

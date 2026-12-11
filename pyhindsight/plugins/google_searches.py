@@ -15,7 +15,7 @@ artifactTypes = ('url', 'omnibox (shortcut)')
 remoteLookups = 0
 browser = 'Chrome'
 browserVersion = 1
-version = '20261206'
+version = '20261210'
 parsedItems = 0
 
 
@@ -153,7 +153,9 @@ def plugin(analysis_session=None):
                     elif derived[-3:] == ' | ':
                         derived = derived[:-3] + ']'
 
-                    item.interpretation = derived
+                    # Keep what the parser noted about the visit, such as a redirect.
+                    item.interpretation = (
+                        f'{item.interpretation} | {derived}' if item.interpretation else derived)
                 parsedItems += 1
 
     # Description of what the plugin did
