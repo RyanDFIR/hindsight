@@ -166,6 +166,15 @@ class TestDamagedAndUnparsedData(SafariTestCase):
         self.assertEqual('Orphan', record.title)
         self.assertEqual('URL unknown: history_items record 4 is missing or could not be read', record.value)
 
+    def test_a_time_finer_than_a_microsecond_keeps_its_stored_value(self):
+        for value, rounded in ((727005600.0000001, True), (727005600.0000002, True),
+                               (727005600.971176, False), (727005600, False)):
+            with self.subTest(value=value):
+                shutil.rmtree(os.path.join(self.root, 'Safari'), ignore_errors=True)
+                self.assertEqual(
+                    f'Visit time rounded to the microsecond (stored value: {value!r})' if rounded else None,
+                    self.one(visit_time=value).value)
+
     def test_a_page_without_a_url_is_explained(self):
         for stored in (None, ''):
             with self.subTest(stored=stored):

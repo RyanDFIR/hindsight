@@ -165,6 +165,9 @@ class Safari(WebBrowser):
         notes = []
         if visit_time is None:
             notes.append(f'Visit time could not be read (stored value: {raw_time!r})')
+        elif (visit_time - MAC_EPOCH).total_seconds() != raw_time:
+            # A datetime stops at microseconds, and the stored number can be finer.
+            notes.append(f'Visit time rounded to the microsecond (stored value: {raw_time!r})')
         if item is None:
             notes.append(f'URL unknown: history_items record {item_id} is missing or could not be read')
         elif not item.get('url'):
