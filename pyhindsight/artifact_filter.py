@@ -86,7 +86,7 @@ CATALOG = [
                  'Open/restored tabs (Chrome SNSS, Firefox sessionstore)',
                  ('session', 'tabs')),
     ArtifactSpec('favicons', USER_ACTIVITY,
-                 'Firefox favicon-derived URL records',
+                 'Page URLs the browser stored an icon for (Chrome Favicons, Firefox favicons.sqlite)',
                  ('favicon',)),
 
     # -- Website Storage --

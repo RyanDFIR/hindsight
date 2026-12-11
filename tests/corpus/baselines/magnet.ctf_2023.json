@@ -5,6 +5,7 @@
     "chrome:cookie:entry": 1967,
     "chrome:extension:installed": 48,
     "chrome:extension_storage:entry": 2,
+    "chrome:favicon:page": 641,
     "chrome:file_system:entry": 2,
     "chrome:history:file_downloaded": 61,
     "chrome:history:page_visited": 1099,
@@ -31,7 +32,7 @@
     "chrome:sync_data:entry": 1760
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T22:24:36Z",
+    "generated_utc": "2026-12-10T21:13:22Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -81,6 +82,12 @@
         },
         "Extensions": {
           "count": 2,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Favicons": {
+          "count": 296,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -252,6 +259,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Favicons": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "HSTS": {
           "count": 1,
           "status": null,
@@ -385,6 +398,12 @@
         },
         "Extensions": {
           "count": 2,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Favicons": {
+          "count": 316,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -562,6 +581,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Favicons": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "HSTS": {
           "count": 1,
           "status": null,
@@ -677,6 +702,12 @@
         },
         "Extension State": {
           "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Favicons": {
+          "count": 29,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -818,5 +849,5 @@
     }
   },
   "root": "magnet.ctf_2023",
-  "total_records": 39172
+  "total_records": 39813
 }

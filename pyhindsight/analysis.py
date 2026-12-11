@@ -662,6 +662,22 @@ class HindsightEncoder(json.JSONEncoder):
                 item.pop(key, None)
             return item
 
+        if isinstance(obj, Chrome.FaviconPageItem):
+            item = HindsightEncoder.base_encoder(obj)
+
+            # The time is the icon's, not a visit's; base_encoder dates a row with none to
+            # the epoch.
+            item['timestamp_desc'] = {
+                'icon last_updated': 'Favicon Last Updated',
+                'icon last_requested': 'Favicon Last Requested'}.get(item.get('time_source'), 'Not a time')
+            item['data_type'] = 'chrome:favicon:page'
+            item['source_long'] = 'Chrome Favicons'
+            item['message'] = f'Icon stored for {item.get("url")} [{item.get("value")}]'
+
+            for key in ('value', 'row_type', 'time_source'):
+                item.pop(key, None)
+            return item
+
         if isinstance(obj, Chrome.NtpCustomLinkItem):
             item = HindsightEncoder.base_encoder(obj)
 
@@ -2107,7 +2123,17 @@ class AnalysisSession(object):
         seen_session_form_data = set()  # dedup key: (url, name, type, value)
         for item in sorted(self.parsed_artifacts, key=timeline_sort_key):
             try:
-                if item.row_type.startswith("url"):
+                # Firefox's 'url (from favicons)' rows are URLItems and take the next branch.
+                if isinstance(item, Chrome.FaviconPageItem):
+                    w.write_string(row_number, 0, item.row_type, black_type_format)  # record_type
+                    w.write(row_number, 1, friendly_date(item.timestamp), black_date_format)  # date (the icon's)
+                    w.write_string(row_number, 2, item.url, black_url_format)  # page URL
+                    w.write_string(row_number, 4, item.value, black_value_format)  # labeled fields
+                    w.write(row_number, 5, item.interpretation, black_value_format)  # Interpretation
+                    w.write(row_number, 6, item.profile, black_type_format)  # Profile
+                    w.write(row_number, 7, item.source_item, black_type_format)  # Source Item
+
+                elif item.row_type.startswith("url"):
                     w.write_string(row_number, 0, item.row_type, black_type_format)  # record_type
                     w.write(row_number, 1, friendly_date(item.timestamp), black_date_format)  # date
                     w.write_string(row_number, 2, item.url, black_url_format)  # URL
@@ -3865,7 +3891,15 @@ class AnalysisSession(object):
 
             unhandled_timeline = collections.Counter()
             for item in self.parsed_artifacts:
-                if item.row_type.startswith('url'):
+                # Firefox's 'url (from favicons)' rows are URLItems and take the next branch.
+                if isinstance(item, Chrome.FaviconPageItem):
+                    c.execute(
+                        'INSERT INTO timeline (type, timestamp, url, value, interpretation, profile, source_item) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                        (item.row_type, sql_time(item.timestamp), item.url, item.value,
+                         item.interpretation, item.profile, item.source_item))
+
+                elif item.row_type.startswith('url'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, interpretation, profile, source_item, '
                         'visit_source, visit_id, from_visit, opener_visit, visit_duration, visit_count, typed_count, '

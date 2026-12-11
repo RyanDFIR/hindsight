@@ -6,6 +6,7 @@
     "chrome:cookie:entry": 4915,
     "chrome:extension:installed": 14,
     "chrome:extension_storage:entry": 2967,
+    "chrome:favicon:page": 236,
     "chrome:file_system:entry": 2,
     "chrome:history:file_downloaded": 27,
     "chrome:history:page_visited": 695,
@@ -32,7 +33,7 @@
     "chrome:sync_data:entry": 3715
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T22:23:48Z",
+    "generated_utc": "2026-12-10T21:42:18Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -118,6 +119,12 @@
         },
         "Extensions": {
           "count": 2,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Favicons": {
+          "count": 219,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -355,6 +362,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Favicons": {
+          "count": 17,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "GPUCache": {
           "count": 0,
           "status": null,
@@ -486,5 +499,5 @@
     }
   },
   "root": "bf4sa_2025_bob-1",
-  "total_records": 65723
+  "total_records": 65959
 }

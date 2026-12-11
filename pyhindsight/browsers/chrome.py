@@ -608,6 +608,7 @@ class Chrome(WebBrowser):
                     response_code=row.get('response_code'),
                     tab_id=self._session_id_or_none(row.get('tab_id')),
                     window_id=self._session_id_or_none(row.get('window_id')),
+                    url_id=row.get('id'),
                 )
 
                 # Set the row type as determined earlier
@@ -1176,9 +1177,12 @@ class Chrome(WebBrowser):
         log.info(f'Login items from {database}:')
 
         # Queries for "logins" table for different versions
-        query = {78:  '''SELECT origin_url, action_url, username_element, username_value, password_element,
+        # logins.id, the key of the login's sync metadata, was added in Chrome 73.
+        query = {78:  '''SELECT id, origin_url, action_url, username_element, username_value, password_element,
                             password_value, date_created, date_last_used, blacklisted_by_user, 
                             times_used FROM logins''',
+                 73:  '''SELECT id, origin_url, action_url, username_element, username_value, password_element,
+                            password_value, date_created, blacklisted_by_user, times_used FROM logins''',
                  29:  '''SELECT origin_url, action_url, username_element, username_value, password_element,
                             password_value, date_created, blacklisted_by_user, times_used FROM logins''',
                  6:  '''SELECT origin_url, action_url, username_element, username_value, password_element,
@@ -1195,7 +1199,8 @@ class Chrome(WebBrowser):
                         self.profile_path, utils.to_datetime(row.get('date_created'), self.timezone),
                         url=row.get('origin_url'), name=row.get('username_element'),
                         value='', count=row.get('times_used'),
-                        interpretation='User chose to "Never save password" for this site')
+                        interpretation='User chose to "Never save password" for this site',
+                        login_id=row.get('id'))
                     never_save_row.row_type = 'login (never save)'
                     never_save_row.source_item = source_item
                     results.append(never_save_row)
@@ -1209,7 +1214,7 @@ class Chrome(WebBrowser):
                         self.profile_path, utils.to_datetime(row.get('date_created'), self.timezone),
                         url=row.get('origin_url'), name=row.get('username_element'),
                         value=row.get('username_value'), count=row.get('times_used'),
-                        interpretation=interpretation_str)
+                        interpretation=interpretation_str, login_id=row.get('id'))
                     username_row.row_type = 'login (saved credentials)'
                     username_row.source_item = source_item
                     results.append(username_row)
@@ -1224,7 +1229,7 @@ class Chrome(WebBrowser):
                             self.profile_path, utils.to_datetime(row.get('date_last_used'), self.timezone),
                             url=row.get('origin_url'), name=row.get('username_element'),
                             value=row.get('username_value'), count=row.get('times_used'),
-                            interpretation=interpretation_str)
+                            interpretation=interpretation_str, login_id=row.get('id'))
                         username_row.row_type = 'login (username)'
                         username_row.source_item = source_item
                         results.append(username_row)
@@ -1252,7 +1257,8 @@ class Chrome(WebBrowser):
                         self.profile_path, utils.to_datetime(row.get('date_created'), self.timezone),
                         url=row.get('origin_url'), name=row.get('password_element'),
                         value=password, count=row.get('times_used'),
-                        interpretation='User chose to save the credentials entered')
+                        interpretation='User chose to save the credentials entered',
+                        login_id=row.get('id'))
                     password_row.row_type = 'login (password)'
                     password_row.source_item = source_item
                     results.append(password_row)
@@ -1621,7 +1627,7 @@ class Chrome(WebBrowser):
                     if child['type'] == 'url':
                         bm = Chrome.BookmarkItem(
                             self.profile_path, utils.to_datetime(child['date_added'], self.timezone),
-                            child['name'], child['url'], parent)
+                            child['name'], child['url'], parent, bookmark_id=child.get('id'))
                         bm.source_item = source_item
                         results.append(bm)
 
@@ -1629,7 +1635,7 @@ class Chrome(WebBrowser):
                         new_parent = parent + ' > ' + child['name']
                         bm = Chrome.BookmarkFolderItem(
                             self.profile_path, utils.to_datetime(child['date_added'], self.timezone),
-                            child['date_modified'], child['name'], parent)
+                            child['date_modified'], child['name'], parent, bookmark_id=child.get('id'))
                         bm.source_item = source_item
                         results.append(bm)
                         process_bookmark_children(new_parent, child['children'])
@@ -1708,6 +1714,138 @@ class Chrome(WebBrowser):
 
         return len(results)
 
+    def _time_or_unreadable(self, raw_time):
+        """Return (datetime, None), or (None, raw_time) for a stored time that can't be read.
+
+        An unset time (NULL, 0 or all ones) is (None, None).
+        """
+        # to_datetime turns a value too large to convert into datetime.max (year 9999)
+        # rather than failing, which would read as a real time here.
+        try:
+            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
+        except (TypeError, ValueError, OverflowError):
+            too_large = False
+        converted = None if too_large else utils.to_datetime(
+            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
+        if converted is None and raw_time not in (None, 0, 0xffffffffffffffff):
+            return None, raw_time
+        return converted, None
+
+    # favicons.icon_type and icon_mapping.page_url_type.
+    # Source: ToPersistedIconType in components/favicon/core/favicon_database.cc, and
+    # PageUrlType in components/favicon/core/favicon_types.h.
+    FAVICON_ICON_TYPES = {
+        0: 'invalid', 1: 'favicon', 2: 'touch-icon', 4: 'touch-precomposed-icon', 8: 'web-manifest-icon'}
+    FAVICON_PAGE_URL_TYPES = {0: 'regular', 1: 'redirect'}
+
+    def get_favicons(self, path, database):
+        """Parse the Favicons database: the page URLs Chrome has stored an icon for.
+
+        One row per page URL, however many icons and sizes it has. A row says Chrome stored
+        an icon for that page; it does not say the page was visited, or that a page missing
+        from History was deleted from it:
+
+        - Chrome fetches some icons on demand, for pages with no visit here (its source
+          notes "there is no corresponding visit"). Those have last_requested set and
+          last_updated 0.
+        - Browsers store icons for their own pages and default tiles. An Edge profile in
+          the test corpus (magnet.ctf_2023) has them for shopping and social sites that are
+          not in its History, with last_updated set like any other.
+        - Deleting a URL from History also deletes its icon mapping unless the page is
+          bookmarked, and clearing all history clears all icons but those.
+
+        The timestamp is the icon's, not the page's, and an icon is shared by every page
+        that uses it. last_updated is when Chrome stored the icon, and is set to 0 to make
+        it fetch the icon again. The latest last_updated of the page's icons is used, or the
+        latest last_requested if none has one. A page whose icons have no time is kept
+        without one.
+
+        Columns are read from the tables, so a database without icon_mapping.page_url_type
+        (new in schema v9) or favicon_bitmaps.last_requested is still read.
+
+        Source: components/favicon/core/favicon_database.cc and
+        components/history/core/browser/expire_history_backend.cc.
+        """
+        pages = {}
+        results = []
+        unparsed = ParseFailures('Favicons')
+        log.info(f'Favicon items from {database}:')
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
+
+        conn = utils.open_sqlite_db(self, path, database)
+        if not conn:
+            return None
+        try:
+            try:
+                columns = {table: {row['name'] for row in conn.execute(f'PRAGMA table_info({table})')}
+                           for table in ('icon_mapping', 'favicons', 'favicon_bitmaps')}
+                if not {'page_url', 'icon_id'} <= columns['icon_mapping']:
+                    log.warning(f' - No icon_mapping table with page_url and icon_id in {database}')
+                    return None
+
+                wanted, joins = ['m.rowid AS mapping_id', 'm.page_url'], ''
+                if 'page_url_type' in columns['icon_mapping']:
+                    wanted.append('m.page_url_type')
+                if columns['favicons']:
+                    wanted += [f'f.{name}{alias}' for name, alias in (('url', ' AS icon_url'), ('icon_type', ''))
+                               if name in columns['favicons']]
+                    joins += ' LEFT JOIN favicons f ON f.id = m.icon_id'
+                if columns['favicon_bitmaps']:
+                    wanted += [f'b.{name}' for name in ('last_updated', 'last_requested')
+                               if name in columns['favicon_bitmaps']]
+                    joins += ' LEFT JOIN favicon_bitmaps b ON b.icon_id = m.icon_id'
+                cursor = conn.execute(f'SELECT {", ".join(wanted)} FROM icon_mapping m{joins} ORDER BY m.rowid')
+            except sqlite3.Error as e:
+                log.error(f' - Error reading {database}: {e}')
+                return None
+
+            # Rows read before a later read error still go out, so the driver can report
+            # the artifact as partial instead of failed.
+            try:
+                for row in cursor:
+                    if row.get('page_url') is None:
+                        unparsed.record(f'icon_mapping row {row.get("mapping_id")}', 'no page_url')
+                        continue
+                    pages.setdefault(row['page_url'], []).append(row)
+            finally:
+                results.extend(self._favicon_page_item(page_url, rows, source_item)
+                               for page_url, rows in pages.items())
+                self.parsed_artifacts.extend(results)
+        finally:
+            conn.close()
+
+        return unparsed.result(len(results))
+
+    def _favicon_page_item(self, page_url, rows, source_item):
+        """Build one FaviconPageItem from every icon and bitmap row of a page URL."""
+        def distinct(name, labels=None):
+            values = dict.fromkeys(row[name] for row in rows if row.get(name) is not None)
+            return [labels.get(value, f'unknown ({value!r})') for value in values] if labels else list(values)
+
+        unreadable_times = []
+
+        def latest(name):
+            times = []
+            for raw_time in distinct(name):
+                converted, unreadable = self._time_or_unreadable(raw_time)
+                if converted is not None:
+                    times.append(converted)
+                elif unreadable is not None:
+                    unreadable_times.append(f'{name}={unreadable!r}')
+                    log.warning(f' - Favicons row for {page_url}: could not read {name} {unreadable!r}')
+            # Compared in UTC: datetimes sharing a timezone are compared by their local clock
+            # time, which picks the earlier one across the hour a clock change repeats.
+            return max(times, key=lambda when: when.astimezone(datetime.UTC), default=None)
+
+        item = Chrome.FaviconPageItem(
+            self.profile_path, page_url, icon_urls=distinct('icon_url'),
+            icon_types=distinct('icon_type', self.FAVICON_ICON_TYPES),
+            page_url_type=' '.join(distinct('page_url_type', self.FAVICON_PAGE_URL_TYPES)) or None,
+            last_updated=latest('last_updated'), last_requested=latest('last_requested'),
+            unreadable_times=unreadable_times)
+        item.source_item = source_item
+        return item
+
     def _top_site_item(self, row, source_item):
         """Build one TopSiteItem from a Top Sites row."""
         # Redirects are stored space-separated and kept as stored, except that a chain
@@ -1718,17 +1856,8 @@ class Chrome(WebBrowser):
         # An unreadable time stays empty rather than becoming the 1970 epoch, and the
         # stored value is kept so it is not lost.
         raw_time = row.get('last_updated')
-        # to_datetime turns a value too large to convert into datetime.max (year 9999)
-        # rather than failing, which would read as a real time here.
-        try:
-            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
-        except (TypeError, ValueError, OverflowError):
-            too_large = False
-        last_updated = None if too_large else utils.to_datetime(
-            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
-        unreadable_time = None
-        if last_updated is None and raw_time not in (None, 0, 0xffffffffffffffff):
-            unreadable_time = raw_time
+        last_updated, unreadable_time = self._time_or_unreadable(raw_time)
+        if unreadable_time is not None:
             log.warning(f' - Top Sites row for {row.get("url")}: could not read '
                         f'last_updated {raw_time!r}')
 
@@ -6476,6 +6605,13 @@ class Chrome(WebBrowser):
                     self.profile_path, 'Preferences',
                     display_value='New Tab Page custom link records',
                     artifact='ntp-tiles')
+
+            if 'Favicons' in input_listing:
+                driver.run(
+                    'Favicons', 'Favicons', self.get_favicons,
+                    self.profile_path, 'Favicons',
+                    display_value='Favicon-derived URL records',
+                    artifact='favicons')
 
             if 'Sessions' in input_listing:
                 driver.run(

@@ -4,6 +4,7 @@
     "chrome:cache:entry": 4293,
     "chrome:cookie:entry": 1081,
     "chrome:extension:installed": 34,
+    "chrome:favicon:page": 112,
     "chrome:file_system:entry": 1,
     "chrome:history:file_downloaded": 11,
     "chrome:history:page_visited": 204,
@@ -36,7 +37,7 @@
     "firefox:site_setting:entry": 1
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T22:24:13Z",
+    "generated_utc": "2026-12-10T21:11:01Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -74,6 +75,12 @@
         },
         "Extensions": {
           "count": 4,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Favicons": {
+          "count": 1,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -270,6 +277,12 @@
         },
         "Extensions": {
           "count": 9,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Favicons": {
+          "count": 111,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -500,5 +513,5 @@
     }
   },
   "root": "magnet.ctf_2018",
-  "total_records": 14459
+  "total_records": 14571
 }
