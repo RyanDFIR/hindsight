@@ -120,6 +120,10 @@ Safari keeps its history in one folder. From Safari, Hindsight currently reads v
 * macOS: \[userdir\]/Library/Safari
 * iOS:   /private/var/mobile/Library/Safari (from a file system extraction; Hindsight does not read iTunes/Finder backups)
 
+From Safari 17, each extra Safari profile has its own `History.db` somewhere else, so give Hindsight a folder above all of them, such as the user's home folder:
+* macOS: \[userdir\]/Library/Containers/com.apple.Safari/Data/Library/Safari/Profiles/\<UUID\>
+* iOS:   /private/var/mobile/Containers/Data/Application/\<GUID\>/Library/Safari/Profiles/\<UUID\>
+
 ## Feature Requests
 
 Please [file an issue](https://github.com/RyanDFIR/hindsight/issues/new/choose) if you have an idea for a new feature (or spotted something broken).

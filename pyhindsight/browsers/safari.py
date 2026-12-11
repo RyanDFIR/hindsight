@@ -15,10 +15,12 @@ log = logging.getLogger(__name__)
 # Safari stores times as seconds since this date, as a REAL ("Mac absolute time").
 MAC_EPOCH = datetime.datetime(2001, 1, 1, tzinfo=datetime.UTC)
 
-# history_visits.origin values.
+# history_visits.origin values. Forensic tools such as APOLLO read 0 as a visit made on this
+# device and 1 as one synced from another iCloud device, but Apple doesn't document it and
+# it hasn't been confirmed on test data. So the stored number is shown, with a hedged meaning.
 SAFARI_VISIT_ORIGINS = {
-    0: 'Local',
-    1: 'Synced',  # from another device signed in to the same iCloud account
+    0: 'Origin 0 (reportedly this device)',
+    1: 'Origin 1 (reportedly synced from another device)',
 }
 
 
@@ -193,7 +195,7 @@ class Safari(WebBrowser):
             hidden=None,
             favicon_id=None,
             visit_source=(None if origin is None
-                          else SAFARI_VISIT_ORIGINS.get(origin, f'Unknown ({origin})')),
+                          else SAFARI_VISIT_ORIGINS.get(origin, f'Origin {origin} (unknown)')),
         )
         row.row_type = row_type
         row.source_item = source_item

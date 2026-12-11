@@ -12,7 +12,7 @@ import zoneinfo
 import openpyxl
 
 from pyhindsight.analysis import AnalysisSession
-from pyhindsight.browsers.safari import Safari, mac_absolute_to_datetime
+from pyhindsight.browsers.safari import SAFARI_VISIT_ORIGINS, Safari, mac_absolute_to_datetime
 from pyhindsight.browsers.webbrowser import ARTIFACT_STATUS_FAILED
 from pyhindsight.plugins import google_searches, time_discrepancy_finder
 
@@ -130,8 +130,11 @@ class TestVisits(SafariTestCase):
         self.assertEqual('Redirected to: visit 99',
                          self.one(redirect_destination=99).interpretation)
 
-    def test_origin_says_which_device(self):
-        for origin, expected in ((0, 'Local'), (1, 'Synced'), (7, 'Unknown (7)')):
+    def test_origin_is_shown_with_its_reported_meaning(self):
+        for origin, expected in (
+                (0, 'Origin 0 (reportedly this device)'),
+                (1, 'Origin 1 (reportedly synced from another device)'),
+                (7, 'Origin 7 (unknown)')):
             with self.subTest(origin=origin):
                 shutil.rmtree(os.path.join(self.root, 'Safari'), ignore_errors=True)
                 self.assertEqual(expected, self.one(origin=origin).visit_source)
@@ -300,7 +303,7 @@ class TestOutputs(SafariTestCase):
         record = next(r for r in records if r.get('title') == 'Example')
         self.assertEqual('2024-01-15T10:00:00.250000+00:00', record['datetime'])
         self.assertEqual('Safari History', record['source_long'])
-        self.assertEqual('Synced', record['visit_source'])
+        self.assertEqual(SAFARI_VISIT_ORIGINS[1], record['visit_source'])
         self.assertNotIn('url_hidden', record)  # Safari doesn't record it
         (untimed,) = [r for r in records if r['url'] == '']
         self.assertEqual('Not a time', untimed['timestamp_desc'])
@@ -314,7 +317,7 @@ class TestOutputs(SafariTestCase):
             "SELECT timestamp, url, title, visit_source, visit_count, typed_count, url_hidden, transition "
             "FROM timeline WHERE type = 'url' ORDER BY visit_id").fetchall()
         self.assertEqual(('2024-01-15T10:00:00.250000+00:00', 'https://example.com/', 'Example',
-                          'Synced', 4, None, None, None), rows[0])
+                          SAFARI_VISIT_ORIGINS[1], 4, None, None, None), rows[0])
         self.assertEqual(3, len(rows))
         self.assertIsNone(rows[2][0])
 
@@ -327,7 +330,7 @@ class TestOutputs(SafariTestCase):
         rows = [row for row in book['Timeline'].iter_rows(values_only=True) if row[0] == 'url']
         self.assertEqual(3, len(rows))
         self.assertIn('https://example.com/', [row[2] for row in rows])
-        self.assertIn('Synced', [row[8] for row in rows])
+        self.assertIn(SAFARI_VISIT_ORIGINS[1], [row[8] for row in rows])
 
 
 if __name__ == '__main__':

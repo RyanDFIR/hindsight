@@ -1523,8 +1523,8 @@ class AnalysisSession(object):
 
         else:
             # Only search sub dirs if the current dir is not a Profile (Profiles are not
-            # nested). Safari is the exception: from Safari 17, the Safari folder can hold
-            # more profiles in its Profiles folder.
+            # nested). Safari is the exception: from Safari 17, a Safari folder can hold
+            # each extra profile's History.db in Profiles/<UUID>.
             found_profile_paths.extend(self.search_subdirs(base_path))
 
         # If we did not find any valid Profiles, attempt to process the input
