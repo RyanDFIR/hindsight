@@ -4604,6 +4604,12 @@ class Chrome(WebBrowser):
             # Ends the walk now if it stopped early, which closes the cache's files.
             cache_items.close()
 
+        # A simple cache file ccl could not open (truncated or zeroed) is left out of its
+        # index, so its entry never reaches the walk above. ccl lists those files instead
+        # of failing the whole cache; report each so the artifact shows as partial.
+        for file_name, reason in getattr(getattr(profile, '_cache', None), 'skipped_files', ()):
+            unparsed.record(file_name, f'cache file could not be opened ({reason})')
+
         if phantom_locations:
             log.info(f' - {phantom_locations} cache locations named a file not present in '
                      f'{dir_name} and were omitted; ccl reports an uninitialized address '

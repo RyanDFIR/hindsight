@@ -165,6 +165,25 @@ class TestGetCacheIsolatesEntries(unittest.TestCase):
         self.assertEqual(1, result.unparsed_sources)
         self.assertEqual(1, profile._cache.closed)
 
+    def test_a_simple_cache_file_ccl_skipped_is_counted(self):
+        # ccl leaves a simple cache file it cannot open out of its index and lists it in
+        # skipped_files, so the entry never reaches the walk; get_cache reports it.
+        profile = FakeProfile(['https://a/'])
+        load = profile._lazy_load_cache
+
+        def load_with_skipped():
+            load()
+            profile._cache.skipped_files = (('0123456789abcdef_0', 'File too short'),)
+
+        profile._lazy_load_cache = load_with_skipped
+
+        result, urls = self.get_cache(profile)
+
+        self.assertEqual(['https://a/'], urls)
+        self.assertEqual(1, result.unparsed_records)
+        self.assertTrue(any('0123456789abcdef_0' in line and 'File too short' in line
+                            for line in self.logged), self.logged)
+
     def test_the_cache_is_closed_when_get_cache_returns(self):
         profile = FakeProfile(['https://a/', 'https://b/'])
 
