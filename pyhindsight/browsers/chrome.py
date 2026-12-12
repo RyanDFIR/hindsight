@@ -5928,21 +5928,24 @@ class Chrome(WebBrowser):
         with open(ts_file_path, encoding='utf-8', errors='replace') as f:
             ts_json = json.loads(f.read())
 
-            # As of now (2021), there are two versions of the TransportSecurity JSON file.
-            # Version 2 has a top-level "version" key (with a value of 2), and version 1
-            # has the HSTS domain hashes as top-level keys.
-
-            # Version 2
+            # There are two versions of the TransportSecurity JSON file. Version 1 has no
+            # "version" key and has the HSTS domain hashes as top-level keys. Version 2
+            # (Chrome 85, 2020) has "version": 2 and the entries in an "sts" list; it is
+            # still current. Chrome stopped reading version 1 in 2021, and its
+            # TransportSecurityPersister::Deserialize loads nothing unless "version" is
+            # exactly 2.
             version = ts_json.get('version')
             if version not in (None, 2):
-                # A version this reader does not know: the entry shape is unknown, so
-                # read none of them instead of half-reading a future format. Returning
-                # None (not 0) keeps "could not read this file" apart from "read it and
-                # it held nothing", the same as the undetermined-version branch below.
-                # Validating profile bytes with assert also made -O change the
-                # behaviour.
+                # A version this reader does not know: the entry format is unknown, so
+                # read none of them instead of half-reading a future format, as Chrome
+                # does. Returning None (not 0) keeps "could not read this file" apart
+                # from "read it and it held nothing", the same as the
+                # undetermined-version branch below. Recording the reason puts it on the
+                # artifact's summary line, not only in this warning. Validating profile
+                # bytes with assert also made -O change the behaviour.
                 log.warning(f'Transport Security file has unsupported version {version!r}; '
                             'HSTS entries were not read')
+                utils.note_open_failure(self, path, dir_name, f'unsupported version {version!r}')
                 return None
             elif version == 2:
                 hsts = ts_json['sts']

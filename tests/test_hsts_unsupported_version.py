@@ -1,9 +1,8 @@
 """An unknown TransportSecurity version reads no HSTS entries, it does not assert.
 
 The file is written by the browser, so its `version` is profile data. Validating
-it with `assert` meant a future version crashed the HSTS artifact - and that
-running with `-O` removed the check, half-reading a format this code does not
-know.
+it with `assert` meant a future version crashed the HSTS artifact, and running
+with `-O` removed the check, half-reading a format this code does not know.
 """
 
 import json
@@ -38,6 +37,9 @@ class TestUnsupportedTransportSecurityVersion(unittest.TestCase):
         # None, not 0: "could not read this file" is not "read it, it held nothing".
         self.assertIsNone(result)
         self.assertEqual(chrome.parsed_artifacts, [])
+        # The reason reaches the artifact's summary line, not only the log.
+        self.assertTrue(chrome.last_open_failure[0].endswith("TransportSecurity"))
+        self.assertEqual(chrome.last_open_failure[1], "unsupported version 3")
 
     def test_version_two_still_reads_its_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
