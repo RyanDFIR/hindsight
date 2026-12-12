@@ -37,7 +37,7 @@ env:
   # Bump the tag when the corpus changes. A baseline and the corpus it was generated from
   # have to move together: adding a baseline for a root that is not in this release fails
   # the shard on the download, which is the right way round.
-  CORPUS_REPO: RyanDFIR/data-sets
+  CORPUS_REPO: hindsight-foundry/data-sets
   CORPUS_TAG: corpus-v1
 
 jobs:

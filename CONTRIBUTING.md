@@ -50,7 +50,7 @@ locally.
 The corpus is published as release assets on a public repository, so there is no token
 and no secret involved and nothing to ask for:
 
-<https://github.com/RyanDFIR/data-sets/releases/tag/corpus-v1>
+<https://github.com/hindsight-foundry/data-sets/releases/tag/corpus-v1>
 
 Six roots, one `.tar.gz` each, about 3 GB to download and 5.9 GB extracted:
 
@@ -74,7 +74,7 @@ whichever baselines match the roots it finds.
 ```
 mkdir corpus
 curl -L -o magnet.ctf_2018.tar.gz \
-  https://github.com/RyanDFIR/data-sets/releases/download/corpus-v1/magnet.ctf_2018.tar.gz
+  https://github.com/hindsight-foundry/data-sets/releases/download/corpus-v1/magnet.ctf_2018.tar.gz
 tar -xzf magnet.ctf_2018.tar.gz -C corpus
 ```
 
