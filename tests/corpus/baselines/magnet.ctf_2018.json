@@ -24,7 +24,7 @@
     "firefox:autofill:entry": 28,
     "firefox:bookmark:entry": 21,
     "firefox:bookmark:folder": 13,
-    "firefox:cache:entry": 4708,
+    "firefox:cache:entry": 4757,
     "firefox:cookie:entry": 1136,
     "firefox:extension:installed": 22,
     "firefox:history:file_downloaded": 18,
@@ -2460,10 +2460,10 @@
           "unparsed_sources": 0
         },
         "Cache API": {
-          "count": 0,
-          "status": "partial",
+          "count": 49,
+          "status": null,
           "unparsed_records": 0,
-          "unparsed_sources": 3
+          "unparsed_sources": 0
         },
         "Cookies": {
           "count": 1105,
@@ -2536,5 +2536,5 @@
     }
   },
   "root": "magnet.ctf_2018",
-  "total_records": 14459
+  "total_records": 14508
 }
