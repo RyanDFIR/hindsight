@@ -137,19 +137,27 @@ def iterate_cache_entries(profile, decompress=True):
     pyhindsight/lib only changes when tools/vendor_ccl.py is run, and
     tests/test_cache_entry_isolation.py checks the helpers are still there with the
     arguments used here.
+
+    The cache is closed when the walk ends, however it ends. A blockfile cache keeps its
+    data_N files open once it has read them, and the bundled ccl's
+    ChromiumProfileFolder.close() does not close the cache, so without this the files
+    stay open (and on Windows cannot be deleted) until the folder is garbage collected.
     """
     profile._lazy_load_cache()
     cache = getattr(profile, '_cache', None)
     if cache is None:
         return
-    for key in cache.cache_keys():
-        try:
-            entries = list(profile._yield_cache_record(key, decompress, False))
-        except Exception as e:
-            yield key, None, e
-            continue
-        for entry in entries:
-            yield key, entry, None
+    try:
+        for key in cache.cache_keys():
+            try:
+                entries = list(profile._yield_cache_record(key, decompress, False))
+            except Exception as e:
+                yield key, None, e
+                continue
+            for entry in entries:
+                yield key, entry, None
+    finally:
+        cache.close()
 
 
 def log_unknown_download_codes(unknown_codes):
@@ -4592,6 +4600,9 @@ class Chrome(WebBrowser):
             if not results:
                 return None
             unparsed.source(source_item, f'cache stopped being readable part way through ({utils.describe_exception(e)})')
+        finally:
+            # Ends the walk now if it stopped early, which closes the cache's files.
+            cache_items.close()
 
         if phantom_locations:
             log.info(f' - {phantom_locations} cache locations named a file not present in '

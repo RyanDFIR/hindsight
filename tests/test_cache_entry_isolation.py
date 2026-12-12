@@ -27,6 +27,10 @@ class FakeCache:
     def __init__(self, keys, fail_after=None):
         self.keys = keys
         self.fail_after = fail_after
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
 
     def cache_keys(self):
         for index, key in enumerate(self.keys):
@@ -74,6 +78,27 @@ class TestIterateCacheEntries(unittest.TestCase):
         self.assertEqual(['https://a/', 'https://bad/', 'https://c/'], [url for url, _, _ in seen])
         self.assertEqual([True, False, True], [has_entry for _, has_entry, _ in seen])
         self.assertIsInstance(seen[1][2], ValueError)
+
+    def test_the_cache_is_closed_when_the_walk_ends(self):
+        profile = FakeProfile(['https://a/', 'https://b/'])
+        walk = iterate_cache_entries(profile)
+
+        next(walk)
+        self.assertEqual(0, profile._cache.closed)
+        list(walk)
+        self.assertEqual(1, profile._cache.closed)
+
+    def test_the_cache_is_closed_when_the_walk_fails_or_is_stopped(self):
+        failing = FakeProfile(['https://a/', 'https://b/'], fail_after=1)
+        with self.assertRaises(ValueError):
+            list(iterate_cache_entries(failing))
+        self.assertEqual(1, failing._cache.closed)
+
+        stopped = FakeProfile(['https://a/', 'https://b/'])
+        walk = iterate_cache_entries(stopped)
+        next(walk)
+        walk.close()
+        self.assertEqual(1, stopped._cache.closed)
 
     def test_the_bundled_ccl_still_has_the_private_helpers_it_relies_on(self):
         # iterate_cache_entries calls ChromiumProfileFolder internals. They only change
@@ -138,6 +163,32 @@ class TestGetCacheIsolatesEntries(unittest.TestCase):
 
         self.assertEqual(['https://a/', 'https://b/'], urls)
         self.assertEqual(1, result.unparsed_sources)
+        self.assertEqual(1, profile._cache.closed)
+
+    def test_the_cache_is_closed_when_get_cache_returns(self):
+        profile = FakeProfile(['https://a/', 'https://b/'])
+
+        self.get_cache(profile)
+
+        self.assertEqual(1, profile._cache.closed)
+
+    def test_the_cache_is_closed_when_an_entry_stops_get_cache_early(self):
+        # An error in get_cache's loop that is not caught per entry leaves the walk
+        # suspended, so get_cache has to end it.
+        class UnreadableMetadata:
+            key = _key('https://a/')
+
+            @property
+            def metadata(self):
+                raise RuntimeError('metadata could not be read')
+
+        profile = FakeProfile(['https://a/', 'https://b/'])
+        profile._yield_cache_record = lambda key, decompress, omit_data: iter([UnreadableMetadata()])
+
+        result, urls = self.get_cache(profile)
+
+        self.assertIsNone(result)
+        self.assertEqual(1, profile._cache.closed)
 
 
 class _GzipMetadata:
