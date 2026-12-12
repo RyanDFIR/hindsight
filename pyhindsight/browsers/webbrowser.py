@@ -1,4 +1,5 @@
 import abc
+import contextlib
 import dataclasses
 import datetime
 import hashlib
@@ -934,6 +935,30 @@ class WebBrowser(object):
             self._copy_dir = tempfile.mkdtemp(
                 prefix=f'profile-{os.getpid()}-', dir=self.temp_dir or None)
         return self._copy_dir
+
+    @contextlib.contextmanager
+    def open_copy(self, path, mode='rb', **kwargs):
+        """Open a copy of a plain (non-SQLite) file, the way open_sqlite_db reads a copy.
+
+        Used in place of open() for the JSON, binary and lz4 files a parser reads, so that
+        a live profile is read through a copy in copy_dir() rather than in place, as its
+        databases are. The copy gets a short unique name, since files from different
+        folders (a profile's and a cache directory outside it) can share one, and the
+        source's own name, with more added, could pass the temp volume's limit. It is deleted
+        once the file is closed so a cache of thousands of entries never piles up in the
+        temp directory. A failed copy raises OSError, as open() would.
+        """
+        fd, copy_path = tempfile.mkstemp(prefix='file-', dir=self.copy_dir())
+        os.close(fd)
+        try:
+            shutil.copyfile(path, copy_path)
+            with open(copy_path, mode, **kwargs) as fh:
+                yield fh
+        finally:
+            try:
+                os.remove(copy_path)
+            except OSError as e:
+                log.warning(f' - Could not delete temporary copy {copy_path}: {e}')
 
     def remove_temp_dir(self):
         """Delete the directory this browser's database copies were made in.
