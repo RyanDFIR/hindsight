@@ -405,11 +405,13 @@ class Firefox(WebBrowser):
             for row in cursor:
                 creation = utils.to_datetime(row.get('creationTime'), self.timezone)
                 accessed = utils.to_datetime(row.get('lastAccessed'), self.timezone)
-                # `expiry` is unix seconds (not PRTime). 0 means session cookie.
+                # `expiry` is unix seconds (not PRTime). 0 means session cookie. Add to the
+                # epoch rather than use fromtimestamp, which raises OSError on Windows past
+                # about year 3000; cookies set to never expire often use 9999-12-31.
                 expiry_raw = row.get('expiry')
                 if expiry_raw:
                     try:
-                        expires = datetime.datetime.fromtimestamp(int(expiry_raw), datetime.timezone.utc)
+                        expires = utils.UNIX_EPOCH + datetime.timedelta(seconds=int(expiry_raw))
                         if self.timezone:
                             expires = expires.astimezone(self.timezone)
                     except (OverflowError, OSError, ValueError):
@@ -713,9 +715,10 @@ class Firefox(WebBrowser):
                 continue
 
             try:
+                # Epoch plus a timedelta, not fromtimestamp: the same on every OS, where
+                # fromtimestamp raises OSError on Windows past about year 3000.
                 expiry_dt = utils.with_precision(
-                    datetime.datetime.fromtimestamp(expiry_ms / 1000.0, datetime.timezone.utc),
-                    'ms')
+                    utils.UNIX_EPOCH + datetime.timedelta(milliseconds=expiry_ms), 'ms')
                 if self.timezone:
                     expiry_dt = expiry_dt.astimezone(self.timezone)
                 expiry_str = expiry_dt.isoformat()
