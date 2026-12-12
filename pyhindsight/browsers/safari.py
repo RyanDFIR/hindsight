@@ -53,6 +53,9 @@ def _text(value):
 class Safari(WebBrowser):
     """Safari on macOS and iOS. Both keep visits in the same History.db."""
 
+    # `version` is History.db's schema version (PRAGMA user_version), not Safari's.
+    version_is_browser_version = False
+
     def __init__(self, profile_path, browser_name=None, cache_path=None, version=None, timezone=None,
                  no_copy=None, temp_dir=None, artifact_filter=None):
         WebBrowser.__init__(

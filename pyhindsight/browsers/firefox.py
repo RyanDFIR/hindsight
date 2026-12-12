@@ -163,6 +163,9 @@ def redirected_cache_paths(profile_path):
 
 
 class Firefox(WebBrowser):
+    # `version` is places.sqlite's schema version (PRAGMA user_version), not Firefox's.
+    version_is_browser_version = False
+
     def __init__(self, profile_path, browser_name=None, cache_path=None, version=None, timezone=None,
                  no_copy=None, temp_dir=None, artifact_filter=None):
         WebBrowser.__init__(

@@ -584,7 +584,7 @@ class ProcessingDisplay:
         content = rich.table.Table(show_header=False, box=None, expand=False)
         content.add_column(min_width=self.table_width, overflow="fold")
         content.add_row(f"Path: {self.browser.display_profile_path}")
-        content.add_row(f"Detected Browser: {self.browser.browser_name} v{self.browser.display_version}")
+        content.add_row(f"Detected Browser: {self.browser.browser_and_version()}")
         return rich.align.Align.center(
             rich.panel.Panel(content, title="Profile", border_style="green", padding=(0, 2)))
 
@@ -630,7 +630,7 @@ class PlainProcessingDisplay(ProcessingDisplay):
 
     def __enter__(self):
         write_plain_line(f'Profile: {self.browser.display_profile_path} '
-                         f'({self.browser.browser_name} v{self.browser.display_version})')
+                         f'({self.browser.browser_and_version()})')
         return self
 
     def __exit__(self, *exc_info):
@@ -771,6 +771,11 @@ class _DisplayPathFilter(logging.Filter):
 
 
 class WebBrowser(object):
+    # Whether `version` holds browser versions (Chrome 120) rather than a database schema
+    # version (Firefox's places schema, Safari's History.db). Schema numbers can't be
+    # written as "v120" or merged into a range with browser versions.
+    version_is_browser_version = True
+
     def __init__(
             self, profile_path, browser_name, cache_path=None, version=None, display_version=None,
             timezone=None, structure=None, no_copy=None, temp_dir=None, artifact_filter=None):
@@ -824,6 +829,18 @@ class WebBrowser(object):
 
         if self.version is None:
             self.version = []
+
+    def browser_and_version(self):
+        """The browser's name and version as the progress display shows them.
+
+        'Chrome v120' for a browser version. A schema version is already labelled
+        ('places schema v41'), so it follows the name as it is: 'Firefox, places schema v41'.
+        """
+        if self.display_version in (None, ''):
+            return f'{self.browser_name}, version unknown'
+        if self.version_is_browser_version:
+            return f'{self.browser_name} v{self.display_version}'
+        return f'{self.browser_name}, {self.display_version}'
 
     def process(self, *args, **kwargs):
         """Parse the profile, then delete the database copies made while parsing it.
