@@ -1050,6 +1050,9 @@ class AnalysisSession(object):
 
         if self.version is None:
             self.version = []
+        # (browser name, its versions, its display version, whether those are browser
+        # versions) for each parsed profile; generate_display_version() groups them.
+        self.detected_versions = []
 
         if self.available_input_types is None:
             self.available_input_types = ['Chrome', 'Firefox', 'Safari']
@@ -1543,14 +1546,30 @@ class AnalysisSession(object):
         return found_profile_paths
 
     def generate_display_version(self):
+        """Name each browser in the run with its versions: 'Chrome 63-65; Firefox places schema v41'.
+
+        Browser versions of one browser merge into a range. A schema version (Firefox's
+        places schema, Safari's History.db) is a different number, so it keeps its own
+        label and never joins a range.
+        """
         self.version = sorted(self.version)
-        if self.version is not None and len(self.version) >= 1:
-            if self.version[0] != self.version[-1]:
-                self.display_version = f'{self.version[0]}-{self.version[-1]}'
-            else:
-                self.display_version = self.version[0]
-        else:
-            self.display_version = "None"
+        groups = {}
+        for name, versions, display, is_browser_version in self.detected_versions:
+            group = groups.setdefault(name or 'Unknown browser', {'numbers': [], 'labels': []})
+            if is_browser_version:
+                group['numbers'].extend(versions)
+            elif display and display not in group['labels']:
+                group['labels'].append(display)
+
+        parts = []
+        for name, group in groups.items():
+            texts = []
+            if group['numbers']:
+                low, high = min(group['numbers']), max(group['numbers'])
+                texts.append(f'{low}-{high}' if low != high else f'{low}')
+            texts.extend(str(label) for label in group['labels'])
+            parts.append(f'{name} {", ".join(texts)}' if texts else f'{name} version unknown')
+        self.display_version = '; '.join(parts) if parts else 'None'
 
     # Lists folded from each browser analysis into the session, by attribute name.
     # parsed_extension_data and parsed_sync_data are Chrome-only for now; a browser
@@ -1560,7 +1579,6 @@ class AnalysisSession(object):
         'parsed_storage',
         'parsed_extension_data',
         'parsed_sync_data',
-        'version',
         'preferences',
     )
 
@@ -1580,7 +1598,15 @@ class AnalysisSession(object):
                 getattr(self, name).extend(values)
 
         self.record_profile_results(profile_path, browser_analysis)
-        self.display_version = browser_analysis.display_version
+        # The session's `version` holds browser versions only; a schema version is kept
+        # with its browser's name in detected_versions instead.
+        versions = list(getattr(browser_analysis, 'version', None) or [])
+        is_browser_version = getattr(browser_analysis, 'version_is_browser_version', True)
+        if is_browser_version:
+            self.version.extend(versions)
+        self.detected_versions.append((
+            getattr(browser_analysis, 'browser_name', None), versions,
+            getattr(browser_analysis, 'display_version', None), is_browser_version))
         self.kg_ids_sent += getattr(browser_analysis, 'kg_ids_sent', 0)
         self.kg_ids_resolved += getattr(browser_analysis, 'kg_ids_resolved', 0)
 
