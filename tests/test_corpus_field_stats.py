@@ -47,6 +47,24 @@ class TestFieldStats(unittest.TestCase):
         stats = _field_stats(rows, root_prefix='D:/corpus')
         self.assertEqual(stats['max_len']['path'], len('<corpus>/chrome/History'))
 
+    def test_a_backslashed_windows_path_is_also_made_relative(self):
+        # Output paths use the writing OS's separators. Before this was handled, every
+        # profile and source_path length differed between a Windows-generated baseline
+        # and a Linux run.
+        stats = _field_stats([{'path': 'D:\\corpus\\chrome\\History'}],
+                             root_prefix='D:/corpus')
+        self.assertEqual(stats['max_len']['path'], len('<corpus>/chrome/History'))
+
+    def test_a_sibling_directory_sharing_the_prefix_is_left_alone(self):
+        stats = _field_stats([{'path': '/data/corpus-old/file'}], root_prefix='/data/corpus')
+        self.assertEqual(stats['max_len']['path'], len('/data/corpus-old/file'))
+
+    def test_the_parser_version_is_counted_but_not_measured(self):
+        stats = _field_stats([{'parser': 'hindsight/2026.12'}])
+        self.assertEqual(stats['keys'], {'parser': 1})
+        self.assertNotIn('parser', stats['max_len'])
+        self.assertNotIn('parser', stats['median_len'])
+
     def test_empty_row_set(self):
         self.assertEqual(
             _field_stats([]),
@@ -76,9 +94,14 @@ class TestFieldDiff(unittest.TestCase):
     def test_a_vanished_field_is_reported(self):
         before = self.baseline({'url': 2, 'title': 2}, {'url': 40, 'title': 20})
         after = self.baseline({'url': 2}, {'url': 40})
-        problems = _field_diff(before, after)
-        self.assertIn('history: field no longer present: title', problems)
-        self.assertIn('history: string field no longer present: title', problems)
+        self.assertEqual(['history: field no longer present: title'],
+                         _field_diff(before, after))
+
+    def test_a_field_that_stops_holding_strings_is_reported(self):
+        before = self.baseline({'id': 2}, {'id': 4})
+        after = self.baseline({'id': 2}, {})
+        self.assertEqual(['history.id: no longer holds a string'],
+                         _field_diff(before, after))
 
     def test_a_new_field_is_reported(self):
         before = self.baseline({'url': 2}, {'url': 40})
@@ -90,10 +113,11 @@ class TestFieldDiff(unittest.TestCase):
         after = self.baseline({'title': 1}, {'title': 10})
         self.assertIn('history.title: presence 2 -> 1', _field_diff(before, after))
 
-    def test_a_row_count_change_is_reported(self):
+    def test_a_row_count_change_is_left_to_the_data_type_counts(self):
+        # diff() already reports "history 2 -> 1" from data_types.
         before = self.baseline({'url': 2}, {'url': 40}, rows=2)
         after = self.baseline({'url': 1}, {'url': 40}, rows=1)
-        self.assertIn('history: rows 2 -> 1', _field_diff(before, after))
+        self.assertEqual(['history.url: presence 2 -> 1'], _field_diff(before, after))
 
     def test_a_median_shift_is_reported(self):
         before = self.baseline({'title': 2}, {'title': 95}, {'title': 40})
