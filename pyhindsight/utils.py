@@ -791,6 +791,12 @@ def iterate_leveldb_records(ldb_records, unparsed):
         except (ValueError, IndexError, struct.error) as e:
             unparsed.source(ldb_file.path, f'damaged LevelDB data ({describe_exception(e)})')
             continue
+        except OSError as e:
+            # ccl opens each file by name when it is read, not when the LevelDB is opened,
+            # so a file removed in between (Chrome compacting a live profile read with
+            # --no-copy) fails here. Report it and read the other files.
+            unparsed.source(ldb_file.path, f'LevelDB file could not be read ({describe_exception(e)})')
+            continue
         damage = getattr(ldb_file, 'damage', None)
         if damage:
             skipped = sum(d.length for d in damage)
