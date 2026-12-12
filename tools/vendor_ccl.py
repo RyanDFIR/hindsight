@@ -73,6 +73,8 @@ def rewrite_imports(text, depth):
 
     text = re.sub(r'(?m)^([ \t]*)from ccl_chromium_reader((?:\.\w+)*) import ', own_package, text)
     text = re.sub(r'(?m)^([ \t]*)import ccl_simplesnappy[ \t]*$', rf'\1from {lib} import ccl_simplesnappy', text)
+    # from ccl_simplesnappy.ccl_simplesnappy import check_masked_crc
+    text = re.sub(r'(?m)^([ \t]*)from (ccl_simplesnappy(?:\.\w+)*) import ', rf'\1from {lib}\2 import ', text)
     return text
 
 
