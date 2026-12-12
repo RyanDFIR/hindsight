@@ -589,8 +589,10 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
         # Each branch marks the result with its unit's precision (see with_precision).
 
         # Very big Webkit microseconds (18 digits), most often cookie expiry dates.
+        clamped = False
         if timestamp >= MAX_CONVERTIBLE_WEBKIT_MICROSECONDS and not quiet:
             new_timestamp = datetime.datetime.max
+            clamped = True
             log.warning(f'Timestamp value {timestamp} is too large to convert; replaced with {datetime.datetime.max}')
 
         # Webkit microseconds (17 digits)
@@ -633,6 +635,20 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
                 return new_timestamp.replace(tzinfo=datetime.UTC).astimezone(timezone)
             except NameError:
                 return new_timestamp
+            except OverflowError:
+                if not clamped:
+                    # A real time that can't be shown in this zone (past datetime.max or
+                    # before datetime.min once converted): don't move it to another instant.
+                    if not quiet:
+                        log.warning(f'Timestamp value {timestamp} is out of range in timezone '
+                                    f'{timezone}; could not convert it')
+                    return unconvertible()
+                # In a zone ahead of UTC, the clamped datetime.max is past datetime.max in
+                # local time; clamp it there too.
+                if not quiet:
+                    log.warning(f'Timestamp value {timestamp} is too large to convert to timezone '
+                                f'{timezone}; replaced with {datetime.datetime.max} in that zone')
+                return new_timestamp.replace(tzinfo=timezone)
         else:
             return new_timestamp
     except Exception as e:

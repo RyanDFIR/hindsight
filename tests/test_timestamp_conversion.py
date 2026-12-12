@@ -65,6 +65,38 @@ class TestClampBound(unittest.TestCase):
                 self.assertEqual(to_datetime(value, UTC).replace(tzinfo=None),
                                  datetime.datetime.max)
 
+    def test_clamped_values_stay_clamped_in_a_zone_ahead_of_utc(self):
+        # datetime.max in UTC is already past datetime.max in UTC+5:30, so converting
+        # it overflowed and the value came back as the 1970 epoch (or None).
+        kolkata = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        with self.assertLogs('pyhindsight.utils', level='WARNING') as logs:
+            result = to_datetime(MAX_CONVERTIBLE_WEBKIT_MICROSECONDS, kolkata)
+        self.assertEqual(result.replace(tzinfo=None), datetime.datetime.max)
+        self.assertEqual(result.utcoffset(), datetime.timedelta(hours=5, minutes=30))
+        self.assertTrue(any('in that zone' in line for line in logs.output))
+        self.assertEqual(
+            to_datetime(MAX_CONVERTIBLE_WEBKIT_MICROSECONDS, kolkata,
+                        none_on_failure=True).utcoffset(),
+            datetime.timedelta(hours=5, minutes=30))
+
+    def test_real_values_out_of_range_in_the_zone_are_unconvertible(self):
+        # A real time that converts in UTC but not in local time is not clamped: the
+        # local datetime.max would be a different instant from the stored one.
+        kolkata = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        value = MAX_CONVERTIBLE_WEBKIT_MICROSECONDS - 1_000_000
+        self.assertEqual(to_datetime(value, kolkata),
+                         datetime.datetime(1970, 1, 1, tzinfo=UTC))
+        self.assertIsNone(to_datetime(value, kolkata, none_on_failure=True))
+        self.assertIsNone(to_datetime(value, kolkata, quiet=True, none_on_failure=True))
+
+    def test_values_below_datetime_min_in_the_zone_are_unconvertible(self):
+        # 0001-01-01 01:46:40 UTC is before datetime.min in UTC-5; it must not come
+        # back as year 9999.
+        new_york = datetime.timezone(datetime.timedelta(hours=-5))
+        self.assertIsNone(to_datetime(-62135590000, new_york, none_on_failure=True))
+        self.assertEqual(to_datetime(-62135590000, new_york),
+                         datetime.datetime(1970, 1, 1, tzinfo=UTC))
+
     def test_ordinary_timestamps_are_unaffected(self):
         # Guards against the bound change disturbing the normal conversion paths.
         self.assertEqual(to_datetime(13000000000000000, UTC),
