@@ -3,9 +3,9 @@
 Hindsight
 =========
 
-Internet history forensics for Google Chrome/Chromium and Mozilla Firefox
+Internet history forensics for Google Chrome/Chromium, Mozilla Firefox and Apple Safari
 
-Hindsight is a free tool for analyzing web artifacts. It started with the browsing history of the Google Chrome web browser, has expanded to support other Chromium-based applications, and now also parses Mozilla Firefox profiles. Hindsight can parse a number of different types of web artifacts, including URLs, download history, cache records, bookmarks, autofill records, saved passwords, preferences, browser extensions, HTTP cookies, and Local Storage records (HTML5 cookies). Once the data is extracted from each file, it is correlated with data from other history files and placed in a timeline.
+Hindsight is a free tool for analyzing web artifacts. It started with the browsing history of the Google Chrome web browser, has expanded to support other Chromium-based applications, and now also parses Mozilla Firefox profiles and the browsing history of Apple Safari (macOS and iOS). Hindsight can parse a number of different types of web artifacts, including URLs, download history, cache records, bookmarks, autofill records, saved passwords, preferences, browser extensions, HTTP cookies, and Local Storage records (HTML5 cookies). Once the data is extracted from each file, it is correlated with data from other history files and placed in a timeline.
 
 It has a simple web UI - to start it, run "hindsight_gui.py" (or on Windows, the packaged "hindsight_gui.exe") and visit http://localhost:8080 in a browser:  
 
@@ -54,7 +54,7 @@ Command Line Options:
 | -o or --output | Name of the output file (without extension) |
 | -f or --format | Output format (default is XLSX, other options are SQLite and JSONL) |
 | -c or --cache  | Path to the cache directory; only needed if the directory is outside the given "input" directory. Mac systems are setup this way by default. |
-| -b or --browser_type | Force one browser for every profile: Chrome, Edge, Brave, Vivaldi, Firefox or Tor (case-insensitive; Chromium is an alias for Chrome). Omit to auto-detect each profile. |
+| -b or --browser_type | Force one browser for every profile: Chrome, Edge, Brave, Vivaldi, Firefox, Tor or Safari (case-insensitive; Chromium is an alias for Chrome). Omit to auto-detect each profile. |
 | -l or --log	 | Location Hindsight should log to (will append if exists) |
 | --log-level | How much detail to write to the log: debug, info (the default), warning or error. Use debug when reporting a bug |
 | -h or --help   | Shows these options and the default Chrome data locations |
@@ -80,8 +80,8 @@ hindsight.py -i <profile> --skip cache
 hindsight.py -i <profile> --only user-activity --skip sessions
 ```
 
-Artifact names are browser-neutral: `history` selects Chrome's `History` URL records and
-Firefox's `places.sqlite` URL records, so the same command works on either. Names are
+Artifact names are browser-neutral: `history` selects Chrome's `History` URL records,
+Firefox's `places.sqlite` URL records and Safari's `History.db` visits, so the same command works on any of them. Names are
 case-insensitive, and spaces, underscores, and hyphens are interchangeable
 (`local-storage`, `local_storage`, and `"Local Storage"` are the same name).
 
@@ -115,6 +115,14 @@ Firefox keeps each profile in its own folder, named with a random prefix (for ex
 * Windows: \[userdir\]\AppData\Roaming\Mozilla\Firefox\Profiles\\<profile\>
 * Linux:   \[userdir\]/.mozilla/firefox/\<profile\>
 * macOS:   \[userdir\]/Library/Application Support/Firefox/Profiles/\<profile\>
+
+Safari keeps its history in one folder. From Safari, Hindsight currently reads visits (`History.db`) and nothing else. Other Safari files, and records of deleted history inside `History.db`, are not parsed yet. The default locations of the folder are:
+* macOS: \[userdir\]/Library/Safari
+* iOS:   /private/var/mobile/Library/Safari (from a file system extraction; Hindsight does not read iTunes/Finder backups)
+
+From Safari 17, each extra Safari profile has its own `History.db` somewhere else, so give Hindsight a folder above all of them, such as the user's home folder:
+* macOS: \[userdir\]/Library/Containers/com.apple.Safari/Data/Library/Safari/Profiles/\<UUID\>
+* iOS:   /private/var/mobile/Containers/Data/Application/\<GUID\>/Library/Safari/Profiles/\<UUID\>
 
 ## Feature Requests
 

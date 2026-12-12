@@ -31,7 +31,7 @@ If possible, attaching the (sanitized if necessary) hindsight.log file output co
  - Method of Running Hindsight: [e.g. hindsight.py using Python 3.13 on macOS, hindsight_gui.exe on Windows]
  - Hindsight version: [e.g. 2026.06]
  - Target System OS: (the OS you pulled the browser files from): [e.g. macOS]
- - Target Browser: [e.g. Chrome, Firefox]
+ - Target Browser: [e.g. Chrome, Firefox, Safari]
  - Target Browser Version: [e.g. 140]
 
 **Additional context**

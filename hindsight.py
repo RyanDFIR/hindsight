@@ -85,7 +85,7 @@ The Chrome Profile folder default locations are:
     parser.add_argument('-o', '--output', help='Name of the output file (without extension)')
     parser.add_argument('-b', '--browser_type',
                         help='Force a browser for every profile, overriding auto-detection '
-                             '(case-insensitive: Chrome, Edge, Brave, Vivaldi, Firefox, Tor; '
+                             '(case-insensitive: Chrome, Edge, Brave, Vivaldi, Firefox, Tor, Safari; '
                              'Chromium maps to Chrome). Omit to auto-detect each profile from its files.',
                         default=None)
     parser.add_argument('-f', '--format', choices=analysis_session.available_output_formats,
