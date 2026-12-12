@@ -24,13 +24,20 @@ class TestDecodeNotificationId(unittest.TestCase):
             'value': 'event-notification',
         })
 
-    def test_non_persistent_and_browser_raised(self):
-        decoded = Chrome.decode_notification_id('nbhttps://example.test/#0abc123')
-
-        self.assertFalse(decoded['persistent'])
+    def test_browser_raised(self):
+        decoded = Chrome.decode_notification_id('pb#https://example.test/#042')
+        self.assertTrue(decoded['persistent'])
         self.assertEqual(decoded['raised_by'], 'browser')
+        self.assertEqual(decoded['origin'], 'https://example.test/')
         self.assertEqual(decoded['kind'], 'notification id')
-        self.assertEqual(decoded['value'], 'abc123')
+        self.assertEqual(decoded['value'], '42')
+
+    def test_non_persistent_token_is_opaque(self):
+        for token in ('0abc', '1abc', 'abc#123'):
+            decoded = Chrome.decode_notification_id('n#https://example.test#' + token)
+            self.assertFalse(decoded['persistent'])
+            self.assertEqual(decoded['kind'], 'token')
+            self.assertEqual(decoded['value'], token)
 
     def test_an_origin_containing_a_hash_stops_at_the_first_one(self):
         # partition() splits on the first '#', which is the separator; the
@@ -53,7 +60,7 @@ class TestDecodeNotificationId(unittest.TestCase):
             None,
             '',
             'p',
-            'p#',
+            'p#', 'p##1tag', 'pb##042', 'n##token', 'nb#origin#token', 'pbmissing#1tag',
             'x#https://a.test/#1tag',      # neither p nor n
             'pxhttps://a.test/#1tag',      # neither b nor #
             'p#https://a.test/',           # no separator before the type digit

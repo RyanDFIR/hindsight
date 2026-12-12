@@ -3327,8 +3327,8 @@ class Chrome(WebBrowser):
             ||                            |
             ||                            +- type digit: 0 = notification id,
             ||                                           1 = developer tag
-            |+- b if the browser raised it, # if the page did
-            +- p persistent, n non-persistent
+            |+- optional b before # for browser notifications
+            +- p persistent (non-persistent ids use n#origin#token)
 
         Returns None for anything that does not match, so a format change
         degrades to "we do not know" rather than to a wrong answer; the caller
@@ -3337,25 +3337,29 @@ class Chrome(WebBrowser):
         if not notification_id or len(notification_id) < 3:
             return None
 
-        persistent = {'p': True, 'n': False}.get(notification_id[0])
-        raised_by = {'b': 'browser', '#': 'page'}.get(notification_id[1])
-        if persistent is None or raised_by is None:
+        persistent = notification_id.startswith('p')
+        browser = notification_id.startswith('pb#')
+        if not notification_id.startswith(('p#', 'pb#', 'n#')):
             return None
 
-        origin, separator, tail = notification_id[2:].partition('#')
-        if not separator or not tail:
+        origin, separator, tail = notification_id[3 if browser else 2:].partition('#')
+        if not origin or not separator or not tail:
             return None
 
-        kind = {'0': 'notification id', '1': 'developer tag'}.get(tail[0])
-        if kind is None:
-            return None
+        if persistent:
+            kind = {'0': 'notification id', '1': 'developer tag'}.get(tail[0])
+            if kind is None:
+                return None
+            value = tail[1:]
+        else:
+            kind, value = 'token', tail
 
         return {
             'persistent': persistent,
-            'raised_by': raised_by,
+            'raised_by': 'browser' if browser else 'page',
             'origin': origin,
             'kind': kind,
-            'value': tail[1:],
+            'value': value,
         }
 
     def get_platform_notifications(self, path, dir_name):
