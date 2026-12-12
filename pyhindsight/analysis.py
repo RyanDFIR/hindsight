@@ -20,7 +20,7 @@ from pyhindsight.browsers.firefox import Firefox
 from pyhindsight.browsers.safari import Safari
 from pyhindsight.browsers.webbrowser import (
     ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, PluginDisplay, WebBrowser,
-    resolve_progress_mode, timeline_sort_key)
+    resolve_progress_mode, timeline_sort_key, utc_instant)
 from pyhindsight.lib import etag
 from pyhindsight.utils import (friendly_date, normalize_profile_path, parse_timezone,
                                relpath_inside, to_datetime)
@@ -3046,8 +3046,11 @@ class AnalysisSession(object):
                     label = f'Cache "{cname}"' + (f'    ({uuid})' if uuid else '')
                     sw.merge_range(sw_row, 0, sw_row, last_col, label, sw_cache_name_fmt)
                     sw_row += 1
-                    # CacheStorage entries don't have an LDB seq; sort by entry_time.
-                    entries.sort(key=lambda e: _g(e, 'entry_time') or 0, reverse=True)
+                    # CacheStorage entries don't have an LDB seq; sort by entry_time,
+                    # newest first, and any with no time last.
+                    entries.sort(key=lambda e: (_g(e, 'entry_time') is not None,
+                                                utc_instant(_g(e, 'entry_time')) or 0),
+                                 reverse=True)
                     for entry in entries:
                         write_row(sw_row, entry, cache_entry_fmt,
                                   black_value_format, black_date_format, black_url_format)
@@ -3417,7 +3420,7 @@ class AnalysisSession(object):
                             ((tid, t) for tid, t in closed_tabs.items()
                              if t.get('window_id') == window_id),
                             key=lambda x: (x[1].get('closed_at') is None,
-                                           x[1].get('closed_at') or 0, x[0]))
+                                           utc_instant(x[1].get('closed_at')) or 0, x[0]))
                         for tab_id, tab in window_closed:
                             url, title = tab_current_urls.get(tab_id, ('', ''))
                             sel_nav = tab.get('selected_nav_index', '')
@@ -4353,7 +4356,8 @@ class AnalysisSession(object):
                     url, title = tab_current_urls.get(tab_id, ('', ''))
                     stack = tab_nav_stacks.get(tab_id, {})
                     for _, _, when in stack.values():
-                        if isinstance(when, datetime.datetime) and (latest is None or when > latest):
+                        if isinstance(when, datetime.datetime) and (
+                                latest is None or utc_instant(when) > utc_instant(latest)):
                             latest = when
                     group = tab_groups.get(tab.get('group_token'), {}).get('title') if tab.get('group_token') else None
                     tab_record = {
@@ -4378,7 +4382,7 @@ class AnalysisSession(object):
                         ((tid, t) for tid, t in session.get('closed_tabs', {}).items()
                          if t.get('window_id') == window_id),
                         key=lambda x: (x[1].get('closed_at') is None,
-                                       x[1].get('closed_at') or 0, x[0])):
+                                       utc_instant(x[1].get('closed_at')) or 0, x[0])):
                     url, title = tab_current_urls.get(tab_id, ('', ''))
                     stack = tab_nav_stacks.get(tab_id, {})
                     closed_at = tab.get('closed_at')

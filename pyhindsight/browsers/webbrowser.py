@@ -280,6 +280,30 @@ class ArtifactResult:
 # Sorts before any real timestamp; only ever used to order un-timestamped items among
 # themselves, never rendered.
 _UNTIMED_PLACEHOLDER = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+_UTC_MAX = datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
+
+
+def utc_instant(timestamp):
+    """`timestamp` as the UTC instant it names, for ordering and comparing only.
+
+    Parsers convert times into the run's chosen timezone, one tzinfo object, and Python
+    compares two datetimes that share a tzinfo by clock reading alone, ignoring fold. In
+    the hour that repeats when clocks go back, that puts a later time first (01:10 EST
+    before 01:50 EDT). Converting to UTC compares the instants instead. A naive time is
+    taken as UTC, since mixing naive and aware datetimes raises; None stays None. A time
+    whose UTC instant is past datetime's range (datetime.max, the stand-in for a value
+    too large to convert, in a zone behind UTC) is clamped to the end of the range
+    rather than raising. Never store the result: records keep their time in the zone
+    they are shown in.
+    """
+    if timestamp is None:
+        return None
+    if timestamp.tzinfo is None:
+        return timestamp.replace(tzinfo=datetime.timezone.utc)
+    try:
+        return timestamp.astimezone(datetime.timezone.utc)
+    except OverflowError:
+        return _UTC_MAX if timestamp.year == datetime.MAXYEAR else _UNTIMED_PLACEHOLDER
 
 
 def timeline_sort_key(item):
@@ -289,14 +313,12 @@ def timeline_sort_key(item):
     an invented date. Sorting it last keeps the Timeline opening on real activity instead
     of on a block of placeholder values, which is why those rows previously had to be
     hidden. `timestamp is None` sorts after every real datetime because False < True.
+    Times are ordered by their UTC instant (see utc_instant).
     """
     timestamp = getattr(item, 'timestamp', None)
     if timestamp is None:
         return True, _UNTIMED_PLACEHOLDER
-    if timestamp.tzinfo is None:
-        # Defensive: mixing naive and aware datetimes raises during comparison.
-        timestamp = timestamp.replace(tzinfo=datetime.timezone.utc)
-    return False, timestamp
+    return False, utc_instant(timestamp)
 
 
 class ProcessingDisplay:
@@ -1228,7 +1250,8 @@ class WebBrowser(object):
                 log.warning(f'{other} missing tzinfo; using tzinfo from {self} during sort')
                 other.timestamp = other.timestamp.replace(tzinfo=self.timestamp.tzinfo)
 
-            return self.timestamp < other.timestamp
+            # By instant: one zone's clock readings repeat when clocks go back.
+            return utc_instant(self.timestamp) < utc_instant(other.timestamp)
 
         def __iter__(self):
             return iter(self.__dict__)

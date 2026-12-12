@@ -22,7 +22,7 @@ from pyhindsight.lib.ccl_vendored import CCL_CHROMIUM_READER_COMMIT
 
 from pyhindsight.browsers import chromium_schema_versions
 from pyhindsight.browsers.webbrowser import (
-    ParseFailures, ParseResult, WebBrowser, timeline_sort_key)
+    ParseFailures, ParseResult, WebBrowser, timeline_sort_key, utc_instant)
 from pyhindsight import chrome_enums, utils
 from pyhindsight import content_encoding as body_decoder
 
@@ -2482,7 +2482,7 @@ class Chrome(WebBrowser):
                 stack = tab_nav_stacks.setdefault(item.session_id, {})
                 # Keep the latest entry for each nav_index (by timestamp)
                 existing = stack.get(item.nav_index)
-                if existing is None or item.timestamp > existing[2]:
+                if existing is None or utc_instant(item.timestamp) > utc_instant(existing[2]):
                     stack[item.nav_index] = (item.url, item.title or '', item.timestamp)
 
         # Derive current URL per tab from selected_nav_index
