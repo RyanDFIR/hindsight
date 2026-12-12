@@ -4,7 +4,7 @@
     "chrome:bookmark:entry": 2,
     "chrome:cache:entry": 17764,
     "chrome:cookie:entry": 5725,
-    "chrome:extension:installed": 16,
+    "chrome:extension:installed": 18,
     "chrome:extension_storage:entry": 19522,
     "chrome:file_system:entry": 3,
     "chrome:history:file_downloaded": 31,
@@ -32,7 +32,7 @@
     "chrome:sync_data:entry": 8406
   },
   "generated_by": {
-    "generated_utc": "2026-12-06T22:24:09Z",
+    "generated_utc": "2026-12-12T04:01:41Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -510,5 +510,5 @@
     }
   },
   "root": "bf4sa_2026_bob-2",
-  "total_records": 80432
+  "total_records": 80434
 }

@@ -1638,6 +1638,10 @@ class WebBrowser(object):
             # longer in the current live set (registered at some point, then removed). May
             # be partial if recovered from a truncated record.
             self.historical_dynamic_scripts = []
+            # Other stores holding data that belongs to this extension (its chrome.storage,
+            # web storage at its origin, cached requests, visits to its pages), from
+            # Chrome.find_extension_data_without_install. None when that didn't run.
+            self.data_found_in = None
 
         @property
         def source(self):
@@ -1648,6 +1652,8 @@ class WebBrowser(object):
                 return 'Secure Prefs only'
             if self.on_disk:
                 return 'Disk only'
+            if self.data_found_in:
+                return 'Data only'
             return 'Unknown'
 
     class LoginItem(HistoryItem):

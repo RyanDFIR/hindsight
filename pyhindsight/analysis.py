@@ -574,6 +574,11 @@ class HindsightEncoder(json.JSONEncoder):
             item['url'] = item.get('ext_id')
 
             item['message'] = f'{item.get("name", "")} ({item.get("version", "")})'
+            data_found_in = getattr(obj, 'data_found_in', None)
+            if data_found_in and not (getattr(obj, 'on_disk', None) or getattr(obj, 'in_secure_prefs', None)):
+                # Not installed: no manifest, so usually no name or version either.
+                item['message'] = (f'{item.get("name") or item.get("ext_id", "")} (not installed; '
+                                   f'data in {", ".join(data_found_in)})')
 
             # Firefox leaves the script and permission fields out of the record. Say
             # that they were not read, so their absence is not taken for "none".
@@ -3515,6 +3520,10 @@ class AnalysisSession(object):
                     # 'source' = which artifacts the extension was found in (presence),
                     # distinct from 'location' = how/where Chrome installed it.
                     parts.append(f'Found in: {getattr(ext, "source", "Unknown")}')
+                    # Stores holding the extension's own data; for one that is no longer
+                    # installed, these are what is left of it.
+                    if getattr(ext, 'data_found_in', None):
+                        parts.append(f'Data in: {", ".join(ext.data_found_in)}')
                     if getattr(ext, 'location', None):
                         parts.append(f'Install source: {ext.location}')
                     if unpacked_path:
@@ -3752,7 +3761,7 @@ class AnalysisSession(object):
 
             c.execute(
                 'CREATE TABLE installed_extensions(name TEXT, description TEXT, version TEXT, ext_id TEXT, '
-                'profile TEXT, permissions TEXT, manifest TEXT, not_parsed TEXT)')
+                'profile TEXT, permissions TEXT, manifest TEXT, not_parsed TEXT, data_found_in TEXT)')
 
             c.execute(
                 'CREATE TABLE extension_data(type TEXT, name TEXT, extension_id TEXT, key TEXT, value TEXT, '
@@ -4118,12 +4127,15 @@ class AnalysisSession(object):
                         permissions = json.dumps(permissions)
                     c.execute(
                         'INSERT INTO installed_extensions (name, description, version, ext_id, profile, '
-                        'permissions, manifest, not_parsed) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                        'permissions, manifest, not_parsed, data_found_in) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (extension.name, extension.description, extension.version, extension.ext_id,
                          extension.profile, permissions, extension.manifest,
                          # What this browser's parser does not read; NULL for Chrome.
-                         ', '.join(extension.not_parsed) or None))
+                         ', '.join(extension.not_parsed) or None,
+                         # A JSON list, empty when nothing else holds its data; NULL when
+                         # not looked for (Firefox, or no Secure Preferences to compare).
+                         None if extension.data_found_in is None else json.dumps(extension.data_found_in)))
 
             for preference_group in self.preferences:
                 title = preference_group.get('presentation', {}).get('title')

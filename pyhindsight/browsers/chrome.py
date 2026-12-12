@@ -57,6 +57,54 @@ SECONDARY_CACHE_DIRS = [
     ('DawnGraphiteCache', 'dawn graphite', 'dawn-cache'),
 ]
 
+# An extension ID is 32 letters from a to p (a SHA-256 prefix written in base 16 with
+# a-p as the digits). From https://source.chromium.org/chromium/chromium/src/+/main:components/crx_file/id_util.cc
+EXTENSION_ID_RE = re.compile(r'[a-p]{32}')
+EXTENSION_ORIGIN_RE = re.compile(r'chrome-extension://([a-p]{32})(?:[/?#]|$)')
+
+# Where find_extension_data_without_install found an extension's data, by the record's
+# row_type (extension stores) or class (web storage at the extension's origin).
+EXTENSION_STORE_NAMES = {
+    'extension state': 'Extension State',
+    'extension rules': 'Extension Rules',
+    'extension scripts': 'Extension Scripts',
+    'dnr extension rules': 'DNR Extension Rules',
+    'local app settings': 'Local App Settings',
+    'local extension settings': 'Local Extension Settings',
+    'managed extension settings': 'Managed Extension Settings',
+    'sync app settings': 'Sync App Settings',
+    'sync extension settings': 'Sync Extension Settings',
+}
+STORAGE_LOCATION_NAMES = {
+    'LocalStorageItem': 'Local Storage',
+    'SessionStorageItem': 'Session Storage',
+    'IndexedDBItem': 'IndexedDB',
+    'FileSystemItem': 'File System',
+    'ServiceWorkerItem': 'Service Worker',
+    'ServiceWorkerUserDataItem': 'Service Worker',
+    'ServiceWorkerCacheStorageItem': 'Service Worker',
+    'ServiceWorkerScriptItem': 'Service Worker',
+    'ServiceWorkerResourceItem': 'Service Worker',
+}
+
+# Extensions built into desktop Chrome. They are never in Secure Preferences or the
+# Extensions folder, so an extension found only by its data may be one of these. From
+# https://source.chromium.org/chromium/chromium/src/+/main:extensions/common/constants.h
+# and chrome/common/extensions/extension_constants.h (test and ChromeOS-only IDs left out).
+COMPONENT_EXTENSIONS = {
+    'mhjfbmdgcfjbbpaeojofohoefgiehjai': 'PDF Viewer (Chrome component)',
+    'ahfgeienlihckogmohjhadlkjgocpleb': 'Chrome Web Store (Chrome component)',
+    'hejfefaejbacaldempbfhnjlknekjbja': 'New Tab Page (Chrome component)',
+    'glbjnfimcajjenihimblfaponejbkoph': 'Contextual Tasks (Chrome component)',
+    'kabpfonokkamggpgbldambnmkliehlbh': 'AIM Eligibility (Chrome component)',
+    'gcgachbpjjonjloecffgdajegokngglh': 'Indigo (Chrome component)',
+    'pfmgfdlgomnbgkofeojodiodmgpgmkac': 'Data Saver (Chrome component)',
+    'lfmkphfpdbjijhpomgecfikhfohaoine': 'Perfetto UI (Chrome component)',
+    'admccjkmockfdflocgggjfgdacdodkdf': 'Gemini (Chrome component)',
+    'kfgdcmdikpmgdjhgfpbfgkomboamacbb': 'Google TTS engine (Chrome component)',
+    'gjjabgpgjpampikjhjpfhneeoapjbjaf': 'Google TTS engine (Chrome component)',
+}
+
 # The Site Characteristics LevelDB carries a `database_metadata` record whose value is
 # the store's bare schema version. This is the one this parser's SiteDataProto was built
 # against; anything else is parsed anyway but reported, since a schema change is exactly
@@ -186,6 +234,7 @@ class Chrome(WebBrowser):
         # directory (get_extensions) and Secure Preferences (get_extension_settings).
         # Merge is order-independent; installed_extensions['data'] is rebuilt from this.
         self._extensions_by_id = {}
+        self.extension_settings_read = False
         self.cached_key = None
         self.available_decrypts = available_decrypts
         self.storage = storage
@@ -2910,6 +2959,74 @@ class Chrome(WebBrowser):
         self._rebuild_installed_extensions()
         return unparsed.result(disk_count)
 
+    def find_extension_data_without_install(self):
+        """Name each extension whose data is in the profile but which is not installed.
+
+        Uninstalling an extension removes its Extensions/<id> folder and its entry in
+        Secure Preferences, but much of what it stored stays behind: its chrome.storage
+        and StateStore records, web storage and service workers at its
+        chrome-extension://<id> origin, cached requests, and visits to its pages. An
+        extension ID found in those records and in neither install record gets a row on
+        the Extensions sheet whose Source is 'Data only', listing where the data is.
+        Extensions that are installed get the same list.
+
+        Only records the extension owns count: its storage origin, its own URL, or its
+        ID as a storage key. A mention in free text (an HTTP header naming an extension,
+        a stored value) does not. Runs only if Secure Preferences was read, since
+        without it every extension would look uninstalled.
+
+        Chrome's component extensions (the PDF viewer, for one) are never in Secure
+        Preferences either, so they appear here too, named from COMPONENT_EXTENSIONS.
+        """
+        if not self.extension_settings_read:
+            return
+
+        found = collections.defaultdict(set)
+
+        def note(ext_id, where):
+            if ext_id and EXTENSION_ID_RE.fullmatch(ext_id):
+                found[ext_id].add(where)
+
+        def origin_id(value):
+            match = EXTENSION_ORIGIN_RE.match(value) if isinstance(value, str) else None
+            return match.group(1) if match else None
+
+        for item in self.parsed_extension_data:
+            # StateStores and chrome.storage stores are keyed by extension ID, not origin.
+            note(getattr(item, 'extension_id', None), EXTENSION_STORE_NAMES.get(item.row_type, item.row_type))
+        for item in self.parsed_storage:
+            if isinstance(item, Chrome.ExtensionStorageItem):
+                continue
+            where = STORAGE_LOCATION_NAMES.get(type(item).__name__, item.row_type)
+            note(origin_id(item.origin), where)
+        for item in self.parsed_artifacts:
+            if isinstance(item, Chrome.CacheItem):
+                note(origin_id(item.url), 'Cache')
+                note(origin_id(getattr(item, 'isolation_key_top_frame_site', None)), 'Cache')
+            elif isinstance(item, (Chrome.URLItem, Chrome.SessionItem)):
+                note(origin_id(getattr(item, 'url', None)),
+                     'History' if isinstance(item, Chrome.URLItem) else 'Sessions')
+
+        data_only = 0
+        for ext_id, places in found.items():
+            ext = self._extensions_by_id.get(ext_id)
+            if ext is None:
+                ext = Chrome.BrowserExtension(
+                    profile=self.profile_path, ext_id=ext_id, name=COMPONENT_EXTENSIONS.get(ext_id),
+                    description=None, version=None, permissions=None, manifest=None)
+                self._extensions_by_id[ext_id] = ext
+                data_only += 1
+            ext.data_found_in = sorted(places)
+        for ext in self._extensions_by_id.values():
+            if ext.data_found_in is None:
+                ext.data_found_in = []
+
+        if found:
+            self._rebuild_installed_extensions()
+        if data_only:
+            log.info(f' - {data_only} extension(s) have data in this profile but are in neither '
+                     f'Secure Preferences nor the Extensions folder; Source is "Data only"')
+
     def _rebuild_installed_extensions(self):
         """Rebuild installed_extensions['data'] from the merged per-extension records.
 
@@ -2965,6 +3082,9 @@ class Chrome(WebBrowser):
             log.exception(f' - Error decoding {preferences_file} file {pref_path}: {e}')
             return None
 
+        # Only once Chrome's own list of extensions has been read can an extension's
+        # absence from it mean anything (find_extension_data_without_install).
+        self.extension_settings_read = True
         settings = prefs.get('extensions', {}).get('settings', {})
         if not settings:
             log.info(' - No extensions.settings found')
@@ -6733,6 +6853,9 @@ class Chrome(WebBrowser):
         # Destroy the cached key so that JSON serialization doesn't
         # have a cardiac arrest on the non-unicode binary data.
         self.cached_key = None
+
+        # Reads the records parsed above, so it stays after every parser.
+        self.find_extension_data_without_install()
 
         # Resolve Knowledge Graph entity IDs to human-readable names
         if api_keys is None:
