@@ -88,6 +88,52 @@ class TestDamagedLevelDbLog(unittest.TestCase):
                 self.assertTrue(unparsed.sources[0][0].endswith('000003.log'))
                 self.assertTrue(unparsed.sources[0][1].endswith(f': {reason})'))
 
+    def test_a_file_removed_after_the_leveldb_is_opened_is_reported(self):
+        # ccl opens each file when it is read, so a file Chrome compacted away in the
+        # meantime fails then. The other files are still read.
+        with tempfile.TemporaryDirectory() as tmp:
+            ldb = pathlib.Path(tmp)
+            (ldb / '000003.log').write_bytes(_log_entry(1, b'gone', b'x'))
+            (ldb / '000005.log').write_bytes(_log_entry(2, b'next', b'file'))
+            unparsed = ParseFailures('Test')
+            ldb_records = ccl_leveldb.RawLevelDb(ldb)
+            try:
+                (ldb / '000003.log').unlink()
+                keys = [record.user_key for record in utils.iterate_leveldb_records(ldb_records, unparsed)]
+            finally:
+                ldb_records.close()
+
+        self.assertEqual([b'next'], keys)
+        self.assertEqual(1, len(unparsed.sources))
+        self.assertTrue(unparsed.sources[0][0].endswith('000003.log'))
+        self.assertTrue(unparsed.sources[0][1].startswith('LevelDB file could not be read (FileNotFoundError'),
+                        unparsed.sources[0][1])
+
+    def test_extension_storage_keeps_a_value_that_is_not_utf8(self):
+        for dir_name in ('Extension State', 'Local Extension Settings'):
+            with self.subTest(dir_name), tempfile.TemporaryDirectory() as tmp:
+                ext_id = 'a' * 32
+                if dir_name == 'Extension State':
+                    ldb = pathlib.Path(tmp, dir_name)
+                    keys = (ext_id.encode() + b'.first', ext_id.encode() + b'.bad', ext_id.encode() + b'.last')
+                else:
+                    ldb = pathlib.Path(tmp, dir_name, ext_id)
+                    keys = (b'first', b'bad', b'last')
+                ldb.mkdir(parents=True)
+                (ldb / '000003.log').write_bytes(
+                    _log_entry(1, keys[0], b'"ok"') + _log_entry(2, keys[1], b'\xff\xfe')
+                    + _log_entry(3, keys[2], b'"ok"'))
+                chrome = Chrome(tmp, no_copy=True)
+                chrome.parsed_extension_data = []
+                if dir_name == 'Extension State':
+                    result = chrome.get_unified_extension_data(tmp, dir_name)
+                else:
+                    result = chrome.get_partitioned_extension_data(tmp, dir_name)
+
+                self.assertEqual(3, result.count)
+                self.assertEqual(['"ok"', '\\xff\\xfe', '"ok"'],
+                                 [item.value for item in chrome.parsed_extension_data])
+
     def test_extension_storage_is_partial_instead_of_raising(self):
         with tempfile.TemporaryDirectory() as tmp:
             ldb = pathlib.Path(tmp, 'Extension State')

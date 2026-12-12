@@ -774,13 +774,15 @@ def describe_exception(e):
 def iterate_leveldb_records(ldb_records, unparsed):
     """Yield the raw records of a RawLevelDb, one file at a time, reporting damage.
 
-    ccl_leveldb skips damage in a .log file and reads on, as LevelDB does, listing
+    ccl_leveldb skips damage in a .log file and reads on, as LevelDB does, and skips
+    an unreadable data block in a table (.ldb) file and reads the next one, listing
     each skip in the file's `damage`; a file with any is reported as an unparsed
     source after its readable records are yielded. Zero-filled space, which Chrome
     leaves at the end of a .log file after an abrupt shutdown, holds no records and
-    is not damage. A table (.ldb) file can still raise, and raised from
-    RawLevelDb.iterate_records_raw() that would end the run; instead the records
-    read before it are kept, the file is reported, and the remaining files are read.
+    is not damage. A table file whose index or footer is damaged can still raise, and
+    raised from RawLevelDb.iterate_records_raw() that would end the run; instead the
+    records read before it are kept, the file is reported, and the remaining files
+    are read.
     """
     # Same order as RawLevelDb.iterate_records_raw(), which offers no per-file hook.
     for ldb_file in sorted(ldb_records._files, key=lambda f: f.file_no):
@@ -788,6 +790,12 @@ def iterate_leveldb_records(ldb_records, unparsed):
             yield from ldb_file
         except (ValueError, IndexError, struct.error) as e:
             unparsed.source(ldb_file.path, f'damaged LevelDB data ({describe_exception(e)})')
+            continue
+        except OSError as e:
+            # ccl opens each file by name when it is read, not when the LevelDB is opened,
+            # so a file removed in between (Chrome compacting a live profile read with
+            # --no-copy) fails here. Report it and read the other files.
+            unparsed.source(ldb_file.path, f'LevelDB file could not be read ({describe_exception(e)})')
             continue
         damage = getattr(ldb_file, 'damage', None)
         if damage:

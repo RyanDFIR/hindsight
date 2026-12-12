@@ -4604,6 +4604,12 @@ class Chrome(WebBrowser):
             # Ends the walk now if it stopped early, which closes the cache's files.
             cache_items.close()
 
+        # A simple cache file ccl could not open (truncated or zeroed) is left out of its
+        # index, so its entry never reaches the walk above. ccl lists those files instead
+        # of failing the whole cache; report each so the artifact shows as partial.
+        for file_name, reason in getattr(getattr(profile, '_cache', None), 'skipped_files', ()):
+            unparsed.record(file_name, f'cache file could not be opened ({reason})')
+
         if phantom_locations:
             log.info(f' - {phantom_locations} cache locations named a file not present in '
                      f'{dir_name} and were omitted; ccl reports an uninitialized address '
@@ -4668,7 +4674,10 @@ class Chrome(WebBrowser):
 
         if ldb_records:
             for record in utils.iterate_leveldb_records(ldb_records, unparsed):
-                user_key = record.user_key.decode()
+                # Keys and values are UTF-8 JSON when intact. Bytes that aren't (a
+                # damaged file, where ccl reads on past a bad block) are kept as \xNN
+                # escapes so the row stays and shows what is on disk.
+                user_key = record.user_key.decode('utf-8', 'backslashreplace')
                 ext_id = None
                 ext_name = ""
                 m = re.fullmatch(r'([a-p]{32})\.(.*)$', user_key)
@@ -4680,7 +4689,7 @@ class Chrome(WebBrowser):
                     ext_name = self.get_extension_name_from_id(ext_id)
 
                 parsed = Chrome.ExtensionStorageItem(
-                    profile=self.profile_path, extension_id=ext_id, extension_name=ext_name, key=user_key, value=record.value.decode(),
+                    profile=self.profile_path, extension_id=ext_id, extension_name=ext_name, key=user_key, value=record.value.decode('utf-8', 'backslashreplace'),
                     seq=record.seq, state=record.state.name, source_path=str(record.origin_file), offset=record.offset,
                     was_compressed=record.was_compressed)
                 parsed.row_type = dir_name.lower()
@@ -4976,9 +4985,9 @@ class Chrome(WebBrowser):
 
             if ldb_records:
                 for record in utils.iterate_leveldb_records(ldb_records, unparsed):
-                    user_key = record.user_key.decode()
+                    user_key = record.user_key.decode('utf-8', 'backslashreplace')
                     parsed = Chrome.ExtensionStorageItem(
-                        profile=self.profile_path, extension_id=ext_id, extension_name=self.get_extension_name_from_id(ext_id), key=user_key, value=record.value.decode(),
+                        profile=self.profile_path, extension_id=ext_id, extension_name=self.get_extension_name_from_id(ext_id), key=user_key, value=record.value.decode('utf-8', 'backslashreplace'),
                         seq=record.seq, state=record.state.name, source_path=str(record.origin_file),
                         offset=record.offset, was_compressed=record.was_compressed)
                     parsed.row_type = dir_name.lower()
