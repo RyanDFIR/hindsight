@@ -122,7 +122,8 @@ The Chrome Profile folder default locations are:
                         help='Print the artifact names accepted by --only and --skip, then exit.')
     parser.add_argument('--nocopy', '--no_copy', action='store_true',
                         help='Deprecated, and has no effect. SQLite databases are always copied before they are '
-                             'opened, as opening one in place can change it.')
+                             'opened, as opening one in place can change it, and so are Firefox\'s other profile '
+                             'and cache files.')
     parser.add_argument('--temp_dir', default=os.path.join(default_work_dir(), 'hindsight-temp'),
                         help='If files are copied before being opened, use this directory as the copy destination')
     parser.add_argument('--progress', choices=PROGRESS_MODES, default='auto',
@@ -280,7 +281,8 @@ def main():
     log = logging.getLogger(__name__)
     if args.nocopy:
         log.warning('--nocopy is deprecated and has no effect: SQLite databases are always copied '
-                    'before they are opened, as opening one in place can change it.')
+                    'before they are opened, as opening one in place can change it, and so are '
+                    'Firefox\'s other profile and cache files.')
 
     # Hindsight version info
     log.info(

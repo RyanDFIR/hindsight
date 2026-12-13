@@ -167,7 +167,8 @@ def do_run():
         log_path = os.path.join(base_dir, log_path)
     analysis_session.log_path = log_path
 
-    # SQLite databases are always copied before opening; see utils.open_sqlite_db.
+    # SQLite databases are always copied before opening (see utils.open_sqlite_db), and so
+    # are Firefox's other profile and cache files (see WebBrowser.open_copy).
     analysis_session.no_copy = False
 
     temp_dir = bottle.request.forms.get('temp_dir', 'hindsight-temp')

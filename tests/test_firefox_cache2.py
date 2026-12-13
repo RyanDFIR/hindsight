@@ -70,7 +70,7 @@ class TestFirefoxCache2(unittest.TestCase):
         ff = _make_firefox()
         reported = ff.get_cache(CACHE_DIR)
 
-        self.assertEqual(reported, 1)
+        self.assertEqual(reported.count, 1)
         item = ff.parsed_artifacts[0]
         self.assertEqual(item.row_type, 'cache')
         self.assertEqual(item.url,
