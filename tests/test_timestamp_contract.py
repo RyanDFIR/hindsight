@@ -8,12 +8,14 @@ import datetime
 import itertools
 import json
 import os
+import sqlite3
 import tempfile
 import types
 import unittest
 import zoneinfo
 
 from pyhindsight.browsers.chrome import Chrome
+from pyhindsight.browsers.firefox import Firefox
 from pyhindsight.browsers.webbrowser import timeline_sort_key, utc_instant
 from pyhindsight.plugins import generic_timestamps
 from pyhindsight.utils import MAX_CONVERTIBLE_WEBKIT_MICROSECONDS, friendly_date, to_datetime
@@ -134,7 +136,99 @@ class TestContract(unittest.TestCase):
                 self.assertTrue(result.isoformat().startswith('9999-12-31T'))
 
 
+class TestKnownUnit(unittest.TestCase):
+    """A caller that knows the unit says so, and the number's size stops mattering."""
+
+    def test_dates_the_guess_cannot_place(self):
+        for year in (1601, 1969, 1970, 2000, 2009, 2024, 2060, 9999):
+            expected = datetime.datetime(year, 7, 1, 12, 30, 15, tzinfo=UTC)
+            unix = (expected - EPOCH) // datetime.timedelta(seconds=1)
+            for unit, value in (('unix_s', unix), ('unix_ms', unix * 1000),
+                                ('unix_us', unix * 1_000_000),
+                                ('webkit_us', (unix + 11644473600) * 1_000_000)):
+                for stored in (value, str(value)):
+                    with self.subTest(year=year, unit=unit, type=type(stored)):
+                        self.assertEqual(expected, to_datetime(
+                            stored, UTC, unit=unit, none_on_failure=True))
+
+    def test_agrees_with_the_guess_where_the_guess_works(self):
+        for unit, value in (('webkit_us', 13363303391354559), ('unix_us', 1655000000123457),
+                            ('unix_ms', 1655000000123), ('unix_s', 1655000000)):
+            with self.subTest(unit=unit):
+                guessed, told = to_datetime(value, UTC), to_datetime(value, UTC, unit=unit)
+                self.assertEqual(guessed, told)
+                self.assertIs(type(guessed), type(told))  # same precision in the output
+
+    def test_failures_follow_the_same_rules(self):
+        for unit in ('webkit_us', 'unix_us', 'unix_ms', 'unix_s'):
+            for zone_name, zone in ZONES.items():
+                with self.subTest(unit=unit, zone=zone_name):
+                    self.assertEqual(9999, to_datetime(10 ** 30, zone, quiet=True, unit=unit).year)
+                    for bad in (-10 ** 30, 'garbage', None):
+                        self.assertEqual(EPOCH, to_datetime(bad, zone, quiet=True, unit=unit))
+                    for bad in (10 ** 30, -10 ** 30, 'garbage', None):
+                        self.assertIsNone(to_datetime(
+                            bad, zone, quiet=True, none_on_failure=True, unit=unit))
+
+    def test_a_misspelled_unit_raises(self):
+        with self.assertRaises(ValueError):
+            to_datetime(1655000000, UTC, unit='seconds')
+
+
 class TestCallers(unittest.TestCase):
+
+    def test_firefox_dates_before_mid_2010(self):
+        # A 2009 visit, bookmark and cookie, and a built-in add-on's 2000-01-01 install
+        # date, all came out as 1970.
+        when = datetime.datetime(2009, 3, 4, 5, 6, 7, 89, tzinfo=UTC)
+        us = (when - EPOCH) // datetime.timedelta(microseconds=1)
+        con = sqlite3.connect(os.path.join(self.tmp, 'cookies.sqlite'))
+        con.execute('CREATE TABLE moz_cookies (name, value, host, path, expiry, lastAccessed, '
+                    'creationTime, isSecure, isHttpOnly, sameSite)')
+        con.execute('INSERT INTO moz_cookies VALUES (?,?,?,?,?,?,?,?,?,?)',
+                    ('n', 'v', '.a.example', '/', 0, us + 1, us, 0, 0, 0))
+        con.commit()
+        con.close()
+        self.write('extensions.json', {'addons': [{
+            'id': 'x@example', 'type': 'extension', 'version': '1', 'location': 'app-builtin',
+            'defaultLocale': {'name': 'X'}, 'installDate': 946684800000,
+            'updateDate': 946684800000}]})
+        con = sqlite3.connect(os.path.join(self.tmp, 'places.sqlite'))
+        con.execute('CREATE TABLE moz_places (id, url, title, visit_count, typed, hidden, '
+                    'last_visit_date, frecency)')
+        con.execute('CREATE TABLE moz_historyvisits (id, from_visit, place_id, visit_date, '
+                    'visit_type, session)')
+        con.execute('CREATE TABLE moz_bookmarks (id, type, fk, parent, title, dateAdded, '
+                    'lastModified, guid)')
+        con.execute('INSERT INTO moz_places VALUES (?,?,?,?,?,?,?,?)',
+                    (1, 'https://a.example/', 'A', 1, 0, 0, us + 1, 100))
+        con.execute('INSERT INTO moz_historyvisits VALUES (?,?,?,?,?,?)', (1, 0, 1, us, 1, 0))
+        con.executemany('INSERT INTO moz_bookmarks VALUES (?,?,?,?,?,?,?,?)', [
+            (2, 2, None, 1, 'Folder', us, us + 1, 'folder'),
+            (3, 1, 1, 2, 'A', us, us + 1, 'bookmark')])
+        con.commit()
+        con.close()
+        later = when + datetime.timedelta(microseconds=1)
+        firefox = Firefox(self.tmp, no_copy=True, temp_dir=None, timezone=UTC)
+
+        firefox.get_history(self.tmp, 'places.sqlite')
+        visit, = firefox.parsed_artifacts
+        self.assertEqual((when, later), (visit.timestamp, visit.last_visit_time))
+
+        firefox.parsed_artifacts.clear()
+        firefox.get_bookmarks(self.tmp, 'places.sqlite')
+        folder, bookmark = firefox.parsed_artifacts
+        self.assertEqual((when, later), (folder.timestamp, folder.date_modified))
+        self.assertEqual(when, bookmark.timestamp)
+
+        firefox.parsed_artifacts.clear()
+        firefox.get_cookies(self.tmp, 'cookies.sqlite')
+        self.assertEqual([when, later],
+                         [i.timestamp for i in firefox.parsed_artifacts
+                          if i.row_type.startswith('cookie')])
+        firefox.get_extensions(self.tmp, 'extensions.json')
+        extension = firefox.installed_extensions['data'][0]
+        self.assertEqual('2000-01-01 00:00:00.000', friendly_date(extension.install_time))
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

@@ -528,8 +528,17 @@ class MyEncoder(json.JSONEncoder):
             return obj.__dict__
 
 
+# The units to_datetime can be told a number is in: epoch, timedelta argument, precision.
+_TIMESTAMP_UNITS = {
+    'webkit_us': (WEBKIT_EPOCH, 'microseconds', 'us'),
+    'unix_us': (UNIX_EPOCH, 'microseconds', 'us'),
+    'unix_ms': (UNIX_EPOCH, 'milliseconds', 'ms'),
+    'unix_s': (UNIX_EPOCH, 'seconds', 's'),
+}
+
+
 def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
-                none_on_failure=False):
+                none_on_failure=False, unit=None):
     """Convert a variety of timestamp formats to a datetime object.
 
     A value ends up one of three ways:
@@ -542,6 +551,11 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
     - It can't be read as a time at all, and the 1970 epoch is returned.
 
     A datetime with no timezone is taken as UTC.
+
+    Pass `unit` ('webkit_us', 'unix_us', 'unix_ms' or 'unix_s') when the source's format
+    says what the number is. Without it the unit is guessed from the number's size, which
+    only works for some ranges of dates: Unix microseconds and milliseconds, for example,
+    are recognized from mid-2010 to early 2049 and are unreadable outside that.
 
     Each flag changes one thing:
 
@@ -560,6 +574,8 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
     into a year 9999 event.
     """
     original = timestamp
+    if unit is not None and unit not in _TIMESTAMP_UNITS:
+        raise ValueError(f'unknown timestamp unit {unit!r}')
 
     def unreadable(reason):
         if not quiet:
@@ -623,6 +639,16 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
                 pass  # e.g. '1.5'; falls back to the float below
         if value is None:
             value = float(timestamp)
+
+        if unit is not None:
+            epoch, step, precision = _TIMESTAMP_UNITS[unit]
+            try:
+                converted = with_precision(epoch + datetime.timedelta(**{step: value}), precision)
+            except OverflowError:
+                if value > 0:
+                    return too_far_in_future()
+                return unreadable('before year 1')
+            return in_timezone(converted)
 
         # The units below are added to their epoch as a timedelta, which takes an int
         # exactly (and rounds a float to the nearest microsecond), rather than divided
