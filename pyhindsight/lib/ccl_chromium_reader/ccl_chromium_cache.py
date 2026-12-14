@@ -36,7 +36,7 @@ import struct
 import enum
 import zlib
 
-__version__ = "0.24"
+__version__ = "0.26"
 __description__ = "Library for reading Chrome/Chromium Cache (both blockfile and simple format)"
 __contact__ = "Alex Caithness"
 
@@ -283,6 +283,28 @@ class Addr:
         self._file_selector = file_selector
         self._block_number = block_number
         self._reserved_bits = reserved_bits
+
+    def __hash__(self) -> int:
+        h: int
+        if self.file_type == FileType.EXTERNAL:
+            h = self._file_number
+        else:
+            h = ((self._contiguous_blocks - 1) << 24) | (self._file_selector << 16) | self._block_number
+
+        return h | (0x80000000 if self._is_initialized else 0)
+
+    def __eq__(self, other):
+        if not isinstance(other, Addr):
+            raise TypeError(f"Addr cannot be compared to {type(other)}")
+
+        return (
+                self._is_initialized == other._is_initialized and
+                self._file_type == other._file_type and
+                self._file_number == other._file_number and
+                self._contiguous_blocks == other._contiguous_blocks and
+                self._file_selector == other._file_selector and
+                self._block_number == other._block_number and
+                self._reserved_bits == other._reserved_bits)
 
     def __repr__(self):
         return (f"<Addr: is_initialized: {self._is_initialized}; file_type: {self._file_type.name}; "
@@ -938,10 +960,16 @@ class ChromiumBlockFileCache(ChromiumCache):
     def _build_keys(self):
         result = {}
         for addr in self._index_file.index:
+            visited_addr = set()
             while addr.is_initialized:
                 if not addr.sanity_check_for_entry():
                     log.warning("Addr skipped as it is not sane for an entry: %s", addr)
                     break
+                if addr in visited_addr:
+                    log.warning("Cyclical reference detected in addr chain, skipping this entry")
+                    log.debug("Bad Addr: %r", addr)
+                    break
+                visited_addr.add(addr)
                 raw = self.get_data_for_addr(addr)
                 try:
                     es = EntryStore.from_bytes(raw)
@@ -1142,6 +1170,13 @@ class SimpleCacheFile:
     def __init__(self, cache_file: typing.Union[os.PathLike, str]):
         self._path = pathlib.Path(cache_file)
         self._reader = BinaryReader(self._path.open("rb"))
+        try:
+            self._read_layout()
+        except BaseException:
+            self.close()
+            raise
+
+    def _read_layout(self):
         self._header = SimpleCacheHeader.from_reader(self._reader)
         self._key = self._reader.read_raw(self._header.key_length).decode("latin-1")
 
@@ -1238,18 +1273,31 @@ class ChromiumSimpleFileCache(ChromiumCache):
     def __init__(self, cache_dir: typing.Union[os.PathLike, str]):
         self._cache_dir = pathlib.Path(cache_dir)
         self._entry_info: dict[str, list[SimpleCacheEntryInfo]] = {}
+        # (file name, reason) for each stream 0 file that could not be opened and was left out of the index
+        self._skipped_files: list[tuple[str, str]] = []
         self._file_lookup = types.MappingProxyType(self._build_keys())
 
     @property
     def cache_dir(self) -> pathlib.Path:
         return self._cache_dir
 
+    @property
+    def skipped_files(self) -> tuple[tuple[str, str], ...]:
+        return tuple(self._skipped_files)
+
     def _build_keys(self) -> dict[str, list[pathlib.Path]]:
         # doing it this way is slow, but saves on having a million file handles open
         lookup: dict[str, list[pathlib.Path]] = {}
         for cache_file in self._cache_dir.iterdir():
             if cache_file.is_file() and ChromiumSimpleFileCache._STREAM_0_1_FILENAME_PATTERN.match(cache_file.name):
-                with SimpleCacheFile(cache_file) as cf:
+                try:
+                    cf = SimpleCacheFile(cache_file)
+                except (ValueError, OSError, EOFError, struct.error) as ex:
+                    # one truncated or zeroed file should cost its own entry, not the whole cache
+                    log.warning("Simple cache file %s could not be opened and is skipped: %s", cache_file.name, ex)
+                    self._skipped_files.append((cache_file.name, str(ex)))
+                    continue
+                with cf:
                     # if cf.key in lookup:
                     #     raise ValueError(f"{cf.key} already in lookup (please contact developer)")
                     lookup.setdefault(cf.key, [])

@@ -46,7 +46,7 @@ class FakeProfile:
         self._cache = None
 
     def _lazy_load_cache(self):
-        self._cache = types.SimpleNamespace(cache_keys=lambda: iter([self.key]))
+        self._cache = types.SimpleNamespace(cache_keys=lambda: iter([self.key]), close=lambda: None)
 
     def _yield_cache_record(self, key, decompress, omit_data):
         yield types.SimpleNamespace(

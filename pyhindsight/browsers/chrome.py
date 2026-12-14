@@ -10,6 +10,7 @@ import pathlib
 import sqlite3
 import struct
 import sys
+import time
 import datetime
 import re
 import json
@@ -21,7 +22,7 @@ from pyhindsight.lib.ccl_vendored import CCL_CHROMIUM_READER_COMMIT
 
 from pyhindsight.browsers import chromium_schema_versions
 from pyhindsight.browsers.webbrowser import (
-    ParseFailures, ParseResult, WebBrowser, timeline_sort_key)
+    ParseFailures, ParseResult, WebBrowser, timeline_sort_key, utc_instant)
 from pyhindsight import chrome_enums, utils
 from pyhindsight import content_encoding as body_decoder
 
@@ -136,19 +137,27 @@ def iterate_cache_entries(profile, decompress=True):
     pyhindsight/lib only changes when tools/vendor_ccl.py is run, and
     tests/test_cache_entry_isolation.py checks the helpers are still there with the
     arguments used here.
+
+    The cache is closed when the walk ends, however it ends. A blockfile cache keeps its
+    data_N files open once it has read them, and the bundled ccl's
+    ChromiumProfileFolder.close() does not close the cache, so without this the files
+    stay open (and on Windows cannot be deleted) until the folder is garbage collected.
     """
     profile._lazy_load_cache()
     cache = getattr(profile, '_cache', None)
     if cache is None:
         return
-    for key in cache.cache_keys():
-        try:
-            entries = list(profile._yield_cache_record(key, decompress, False))
-        except Exception as e:
-            yield key, None, e
-            continue
-        for entry in entries:
-            yield key, entry, None
+    try:
+        for key in cache.cache_keys():
+            try:
+                entries = list(profile._yield_cache_record(key, decompress, False))
+            except Exception as e:
+                yield key, None, e
+                continue
+            for entry in entries:
+                yield key, entry, None
+    finally:
+        cache.close()
 
 
 def log_unknown_download_codes(unknown_codes):
@@ -184,6 +193,10 @@ class Chrome(WebBrowser):
         self.temp_dir = temp_dir
         self.hsts_hashes = {}
         self.kg_entities = {}
+        # How many entity IDs this profile's lookup sent to Google, and how many of those
+        # came back with a name, for the run summary.
+        self.kg_ids_sent = 0
+        self.kg_ids_resolved = 0
         self.originator_guids = originator_guids
         # Per-store IndexedDB record cap. An instance attribute rather than a bare
         # module read, so a caller with a known-good corpus can raise it (or set it to
@@ -1602,7 +1615,12 @@ class Chrome(WebBrowser):
         try:
             with open(bookmarks_path, encoding='utf-8', errors='replace') as f:
                 decoded_json = json.loads(f.read())
+        except Exception as e:
+            log.error(f' - Error parsing "{bookmarks_path}": {e} '
+                      f'({self.describe_file_contents(bookmarks_path)})')
+            return None
 
+        try:
             log.info(f' - Reading from file "{bookmarks_path}"')
 
             # TODO: sync_id
@@ -2464,7 +2482,7 @@ class Chrome(WebBrowser):
                 stack = tab_nav_stacks.setdefault(item.session_id, {})
                 # Keep the latest entry for each nav_index (by timestamp)
                 existing = stack.get(item.nav_index)
-                if existing is None or item.timestamp > existing[2]:
+                if existing is None or utc_instant(item.timestamp) > utc_instant(existing[2]):
                     stack[item.nav_index] = (item.url, item.title or '', item.timestamp)
 
         # Derive current URL per tab from selected_nav_index
@@ -3281,7 +3299,8 @@ class Chrome(WebBrowser):
                 prefs = json.loads(f.read())
 
         except Exception as e:
-            log.exception(f' - Error decoding Preferences file {pref_path}: {e}')
+            log.exception(f' - Error decoding Preferences file {pref_path}: {e} '
+                          f'({self.describe_file_contents(pref_path)})')
             return None
 
         # Account Information
@@ -4581,6 +4600,15 @@ class Chrome(WebBrowser):
             if not results:
                 return None
             unparsed.source(source_item, f'cache stopped being readable part way through ({utils.describe_exception(e)})')
+        finally:
+            # Ends the walk now if it stopped early, which closes the cache's files.
+            cache_items.close()
+
+        # A simple cache file ccl could not open (truncated or zeroed) is left out of its
+        # index, so its entry never reaches the walk above. ccl lists those files instead
+        # of failing the whole cache; report each so the artifact shows as partial.
+        for file_name, reason in getattr(getattr(profile, '_cache', None), 'skipped_files', ()):
+            unparsed.record(file_name, f'cache file could not be opened ({reason})')
 
         if phantom_locations:
             log.info(f' - {phantom_locations} cache locations named a file not present in '
@@ -4646,7 +4674,10 @@ class Chrome(WebBrowser):
 
         if ldb_records:
             for record in utils.iterate_leveldb_records(ldb_records, unparsed):
-                user_key = record.user_key.decode()
+                # Keys and values are UTF-8 JSON when intact. Bytes that aren't (a
+                # damaged file, where ccl reads on past a bad block) are kept as \xNN
+                # escapes so the row stays and shows what is on disk.
+                user_key = record.user_key.decode('utf-8', 'backslashreplace')
                 ext_id = None
                 ext_name = ""
                 m = re.fullmatch(r'([a-p]{32})\.(.*)$', user_key)
@@ -4658,7 +4689,7 @@ class Chrome(WebBrowser):
                     ext_name = self.get_extension_name_from_id(ext_id)
 
                 parsed = Chrome.ExtensionStorageItem(
-                    profile=self.profile_path, extension_id=ext_id, extension_name=ext_name, key=user_key, value=record.value.decode(),
+                    profile=self.profile_path, extension_id=ext_id, extension_name=ext_name, key=user_key, value=record.value.decode('utf-8', 'backslashreplace'),
                     seq=record.seq, state=record.state.name, source_path=str(record.origin_file), offset=record.offset,
                     was_compressed=record.was_compressed)
                 parsed.row_type = dir_name.lower()
@@ -4954,9 +4985,9 @@ class Chrome(WebBrowser):
 
             if ldb_records:
                 for record in utils.iterate_leveldb_records(ldb_records, unparsed):
-                    user_key = record.user_key.decode()
+                    user_key = record.user_key.decode('utf-8', 'backslashreplace')
                     parsed = Chrome.ExtensionStorageItem(
-                        profile=self.profile_path, extension_id=ext_id, extension_name=self.get_extension_name_from_id(ext_id), key=user_key, value=record.value.decode(),
+                        profile=self.profile_path, extension_id=ext_id, extension_name=self.get_extension_name_from_id(ext_id), key=user_key, value=record.value.decode('utf-8', 'backslashreplace'),
                         seq=record.seq, state=record.state.name, source_path=str(record.origin_file),
                         offset=record.offset, was_compressed=record.was_compressed)
                     parsed.row_type = dir_name.lower()
@@ -5084,6 +5115,58 @@ class Chrome(WebBrowser):
         output_list.append(output_row)
         for child_node in node['children'].values():
             self.flatten_nodes_to_list(output_list, child_node)
+
+    @staticmethod
+    def describe_file_contents(file_path, preview_length=16):
+        """Say what a file that could not be decoded holds: its size, first bytes and type.
+
+        A JSON or UTF-8 error on a profile file usually means it is empty, zero-filled
+        or not JSON at all, which is a finding about the evidence (wiped, carved,
+        overwritten) rather than a parser failure. This lets the log tell those apart.
+        """
+        if os.path.isdir(file_path):
+            # getsize() returns 0 for a directory on Windows, which would read as an empty file.
+            return 'path is a directory, not a file'
+        try:
+            file_size = os.path.getsize(file_path)
+            if not file_size:
+                return 'file is 0 bytes'
+            with open(file_path, 'rb') as f:
+                preview = f.read(preview_length)
+                leading_nulls = None
+                if not preview.strip(b'\x00'):
+                    # Count how far the nulls go: a file zeroed only at the start is a
+                    # different finding from one that is null throughout.
+                    leading_nulls = len(preview)
+                    while True:
+                        chunk = f.read(65536)
+                        if not chunk:
+                            break
+                        rest = chunk.lstrip(b'\x00')
+                        leading_nulls += len(chunk) - len(rest)
+                        if rest:
+                            break
+        except OSError as e:
+            return f'file could not be read: {e}'
+
+        # puremagic matches a run of nulls to some format or other, which would only
+        # mislead, so it is skipped when the file starts with nulls.
+        if leading_nulls is not None:
+            if leading_nulls >= file_size:
+                return f'file is {file_size} bytes, all null bytes'
+            return f'file is {file_size} bytes, first {leading_nulls} bytes are null'
+
+        description = f'file is {file_size} bytes, starting {preview.hex(" ")}'
+        try:
+            candidates = puremagic.magic_file(file_path)
+        except (puremagic.PureError, ValueError, OSError):
+            candidates = None
+        if candidates:
+            best = candidates[0]
+            description += f', identified as {best.name or best.mime_type} ({best.confidence:.0%})'
+        else:
+            description += ', not identified'
+        return description
 
     @staticmethod
     def get_local_file_info(file_path):
@@ -5865,13 +5948,26 @@ class Chrome(WebBrowser):
         with open(ts_file_path, encoding='utf-8', errors='replace') as f:
             ts_json = json.loads(f.read())
 
-            # As of now (2021), there are two versions of the TransportSecurity JSON file.
-            # Version 2 has a top-level "version" key (with a value of 2), and version 1
-            # has the HSTS domain hashes as top-level keys.
-
-            # Version 2
-            if ts_json.get('version'):
-                assert ts_json['version'] == 2, '"2" is only supported value for "version"'
+            # There are two versions of the TransportSecurity JSON file. Version 1 has no
+            # "version" key and has the HSTS domain hashes as top-level keys. Version 2
+            # (Chrome 85, 2020) has "version": 2 and the entries in an "sts" list; it is
+            # still current. Chrome stopped reading version 1 in 2021, and its
+            # TransportSecurityPersister::Deserialize loads nothing unless "version" is
+            # exactly 2.
+            version = ts_json.get('version')
+            if version not in (None, 2):
+                # A version this reader does not know: the entry format is unknown, so
+                # read none of them instead of half-reading a future format, as Chrome
+                # does. Returning None (not 0) keeps "could not read this file" apart
+                # from "read it and it held nothing", the same as the
+                # undetermined-version branch below. Recording the reason puts it on the
+                # artifact's summary line, not only in this warning. Validating profile
+                # bytes with assert also made -O change the behaviour.
+                log.warning(f'Transport Security file has unsupported version {version!r}; '
+                            'HSTS entries were not read')
+                utils.note_open_failure(self, path, dir_name, f'unsupported version {version!r}')
+                return None
+            elif version == 2:
                 hsts = ts_json['sts']
 
                 for item in hsts:
@@ -6155,6 +6251,11 @@ class Chrome(WebBrowser):
         self.parsed_artifacts.extend(result_list)
         return unparsed.result(len(result_list))
 
+    # Seconds to wait before each retry of a KG API batch that hit a passing network error.
+    KG_RETRY_DELAYS = (1, 3)
+    # Batches that fail every attempt, one after another, before the rest are not sent.
+    KG_MAX_FAILED_IN_A_ROW = 2
+
     def resolve_kg_entities(self, api_key):
         """Resolve Knowledge Graph entity/category IDs to human-readable names via Google's KG API."""
         if not self.kg_entities or not api_key:
@@ -6163,6 +6264,7 @@ class Chrome(WebBrowser):
                             'skipping resolution. Add "kg_api_key" to hindsight_config.json to enable.')
             return
 
+        import http.client
         import urllib.request
         import urllib.parse
         import urllib.error
@@ -6173,37 +6275,90 @@ class Chrome(WebBrowser):
 
         log.info(f'Resolving {len(unresolved_ids)} Knowledge Graph entity ID(s)')
 
+        def scrub(text):
+            # The request URL carries the API key, and some exceptions echo it back;
+            # scrub it so the key can't reach the log via an error message.
+            return str(text).replace(api_key, '<redacted>')
+
+        def names_from(data):
+            """The {kg_id: name} pairs in a response; ValueError if it isn't one."""
+            # Name only the kind of response: its content has no business in the log.
+            if not isinstance(data, dict):
+                raise ValueError(f'unexpected response: a JSON {type(data).__name__}, not an object')
+            if not isinstance(data.get('itemListElement', []), list):
+                raise ValueError('unexpected response: itemListElement is not a list')
+            names = {}
+            for element in data.get('itemListElement', []):
+                result = element.get('result') if isinstance(element, dict) else None
+                if not isinstance(result, dict):
+                    continue
+                kg_id, name = result.get('@id'), result.get('name')
+                if isinstance(kg_id, str) and isinstance(name, str) and name:
+                    names[kg_id.replace('kg:', '')] = name
+            return names
+
+        def fetch(url):
+            """Return (names, problem, give_up) for one batch request.
+
+            A dropped connection, a body cut short, a timeout or a 5xx is retried, as it
+            is usually gone a moment later. Any other HTTP error (bad key, no quota left)
+            is not, and give_up says every later batch would get the same answer.
+            """
+            problem = None
+            for delay in (0,) + self.KG_RETRY_DELAYS:
+                if delay:
+                    time.sleep(delay)
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(url), timeout=10) as response:
+                        return names_from(json.loads(response.read().decode('utf-8'))), None, False
+                except urllib.error.HTTPError as e:
+                    problem = f'HTTP error: {e.code} {e.reason}'
+                    if e.code < 500:
+                        return None, problem, True
+                except (OSError, http.client.HTTPException) as e:
+                    # URLError, a reset during the read and a socket timeout are all OSErrors;
+                    # a body shorter than its Content-Length is http.client.IncompleteRead.
+                    problem = f'connection error: {getattr(e, "reason", None) or repr(e)}'
+                except Exception as e:
+                    # A malformed response won't be better on a second try.
+                    return None, f'error: {e}', False
+            return None, problem, False
+
         # The KG API supports up to 20 IDs per request
         batch_size = 20
-        for i in range(0, len(unresolved_ids), batch_size):
-            batch = unresolved_ids[i:i + batch_size]
+        batches = [unresolved_ids[i:i + batch_size] for i in range(0, len(unresolved_ids), batch_size)]
+        failed = 0
+        failed_in_a_row = 0
+        for number, batch in enumerate(batches, start=1):
             params = urllib.parse.urlencode({'key': api_key, 'ids': batch}, doseq=True)
-            url = f'https://kgsearch.googleapis.com/v1/entities:search?{params}'
+            # Counted before the request: one that fails may still have reached Google.
+            self.kg_ids_sent += len(batch)
+            names, problem, give_up = fetch(f'https://kgsearch.googleapis.com/v1/entities:search?{params}')
 
-            try:
-                req = urllib.request.Request(url)
-                with urllib.request.urlopen(req, timeout=10) as response:
-                    data = json.loads(response.read().decode('utf-8'))
+            if problem:
+                failed += 1
+                failed_in_a_row += 1
+                log.warning(f'KG API {scrub(problem)}; batch {number} of {len(batches)} '
+                            f'({len(batch)} IDs) left unresolved')
+                # Stop when the API refuses the key, or when the network looks gone rather
+                # than briefly interrupted, so an offline run doesn't wait out every batch.
+                if give_up or failed_in_a_row >= self.KG_MAX_FAILED_IN_A_ROW:
+                    skipped = len(batches) - number
+                    if skipped:
+                        failed += skipped
+                        log.warning(f'Not sending the remaining {skipped} KG API batch(es)')
+                    break
+                continue
 
-                for element in data.get('itemListElement', []):
-                    result = element.get('result', {})
-                    kg_id = result.get('@id', '').replace('kg:', '')
-                    name = result.get('name')
-                    if kg_id and name and kg_id in self.kg_entities:
-                        self.kg_entities[kg_id] = name
+            failed_in_a_row = 0
+            for kg_id, name in names.items():
+                if kg_id in self.kg_entities:
+                    self.kg_entities[kg_id] = name
 
-            except urllib.error.HTTPError as e:
-                log.warning(f'KG API HTTP error: {e.code} {e.reason}')
-                break
-            except urllib.error.URLError as e:
-                log.warning(f'KG API connection error: {e.reason}')
-                break
-            except Exception as e:
-                # The request URL carries the API key, and some exceptions echo it back;
-                # scrub it so the key can't reach the log via an error message.
-                log.warning(f'KG API error: {str(e).replace(api_key, "<redacted>")}')
-                break
-
+        if failed:
+            log.warning(f'{failed} of {len(batches)} KG API batch(es) failed; '
+                        f'the IDs in them stay unresolved')
+        self.kg_ids_resolved += sum(1 for kg_id in unresolved_ids if self.kg_entities[kg_id] is not None)
         resolved_count = sum(1 for v in self.kg_entities.values() if v is not None)
         log.info(f'Resolved {resolved_count}/{len(self.kg_entities)} Knowledge Graph entity ID(s)')
 

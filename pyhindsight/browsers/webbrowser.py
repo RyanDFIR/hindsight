@@ -280,6 +280,30 @@ class ArtifactResult:
 # Sorts before any real timestamp; only ever used to order un-timestamped items among
 # themselves, never rendered.
 _UNTIMED_PLACEHOLDER = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+_UTC_MAX = datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
+
+
+def utc_instant(timestamp):
+    """`timestamp` as the UTC instant it names, for ordering and comparing only.
+
+    Parsers convert times into the run's chosen timezone, one tzinfo object, and Python
+    compares two datetimes that share a tzinfo by clock reading alone, ignoring fold. In
+    the hour that repeats when clocks go back, that puts a later time first (01:10 EST
+    before 01:50 EDT). Converting to UTC compares the instants instead. A naive time is
+    taken as UTC, since mixing naive and aware datetimes raises; None stays None. A time
+    whose UTC instant is past datetime's range (datetime.max, the stand-in for a value
+    too large to convert, in a zone behind UTC) is clamped to the end of the range
+    rather than raising. Never store the result: records keep their time in the zone
+    they are shown in.
+    """
+    if timestamp is None:
+        return None
+    if timestamp.tzinfo is None:
+        return timestamp.replace(tzinfo=datetime.timezone.utc)
+    try:
+        return timestamp.astimezone(datetime.timezone.utc)
+    except OverflowError:
+        return _UTC_MAX if timestamp.year == datetime.MAXYEAR else _UNTIMED_PLACEHOLDER
 
 
 def timeline_sort_key(item):
@@ -289,14 +313,12 @@ def timeline_sort_key(item):
     an invented date. Sorting it last keeps the Timeline opening on real activity instead
     of on a block of placeholder values, which is why those rows previously had to be
     hidden. `timestamp is None` sorts after every real datetime because False < True.
+    Times are ordered by their UTC instant (see utc_instant).
     """
     timestamp = getattr(item, 'timestamp', None)
     if timestamp is None:
         return True, _UNTIMED_PLACEHOLDER
-    if timestamp.tzinfo is None:
-        # Defensive: mixing naive and aware datetimes raises during comparison.
-        timestamp = timestamp.replace(tzinfo=datetime.timezone.utc)
-    return False, timestamp
+    return False, utc_instant(timestamp)
 
 
 class ProcessingDisplay:
@@ -584,7 +606,7 @@ class ProcessingDisplay:
         content = rich.table.Table(show_header=False, box=None, expand=False)
         content.add_column(min_width=self.table_width, overflow="fold")
         content.add_row(f"Path: {self.browser.display_profile_path}")
-        content.add_row(f"Detected Browser: {self.browser.browser_name} v{self.browser.display_version}")
+        content.add_row(f"Detected Browser: {self.browser.browser_and_version()}")
         return rich.align.Align.center(
             rich.panel.Panel(content, title="Profile", border_style="green", padding=(0, 2)))
 
@@ -630,7 +652,7 @@ class PlainProcessingDisplay(ProcessingDisplay):
 
     def __enter__(self):
         write_plain_line(f'Profile: {self.browser.display_profile_path} '
-                         f'({self.browser.browser_name} v{self.browser.display_version})')
+                         f'({self.browser.browser_and_version()})')
         return self
 
     def __exit__(self, *exc_info):
@@ -771,6 +793,11 @@ class _DisplayPathFilter(logging.Filter):
 
 
 class WebBrowser(object):
+    # Whether `version` holds browser versions (Chrome 120) rather than a database schema
+    # version (Firefox's places schema, Safari's History.db). Schema numbers can't be
+    # written as "v120" or merged into a range with browser versions.
+    version_is_browser_version = True
+
     def __init__(
             self, profile_path, browser_name, cache_path=None, version=None, display_version=None,
             timezone=None, structure=None, no_copy=None, temp_dir=None, artifact_filter=None):
@@ -824,6 +851,18 @@ class WebBrowser(object):
 
         if self.version is None:
             self.version = []
+
+    def browser_and_version(self):
+        """The browser's name and version as the progress display shows them.
+
+        'Chrome v120' for a browser version. A schema version is already labelled
+        ('places schema v41'), so it follows the name as it is: 'Firefox, places schema v41'.
+        """
+        if self.display_version in (None, ''):
+            return f'{self.browser_name}, version unknown'
+        if self.version_is_browser_version:
+            return f'{self.browser_name} v{self.display_version}'
+        return f'{self.browser_name}, {self.display_version}'
 
     def process(self, *args, **kwargs):
         """Parse the profile, then delete the database copies made while parsing it.
@@ -1211,7 +1250,8 @@ class WebBrowser(object):
                 log.warning(f'{other} missing tzinfo; using tzinfo from {self} during sort')
                 other.timestamp = other.timestamp.replace(tzinfo=self.timestamp.tzinfo)
 
-            return self.timestamp < other.timestamp
+            # By instant: one zone's clock readings repeat when clocks go back.
+            return utc_instant(self.timestamp) < utc_instant(other.timestamp)
 
         def __iter__(self):
             return iter(self.__dict__)

@@ -574,7 +574,8 @@ class IndexedDb:
                 if info is not None:
                     data_path = pathlib.Path(str(db_id), f"{info.blob_number >> 8:02x}", f"{info.blob_number:x}")
                     try:
-                        blob = self.get_blob(db_id, store_id, key.raw_key, externally_serialized_blob_index).read()
+                        with self.get_blob(db_id, store_id, key.raw_key, externally_serialized_blob_index) as blob_file:
+                            blob = blob_file.read()
                     except FileNotFoundError:
                         if bad_deserializer_data_handler is not None:
                             bad_deserializer_data_handler(key, buffer)
@@ -1002,7 +1003,7 @@ class WrappedIndexDB:
         """
         :return: the number of databases in this IndexedDb
         """
-        len(self._db_number_lookup)
+        return len(self._db_number_lookup)
 
     def __contains__(self, item: typing.Union[str, int, tuple[str, str]]):
         """
