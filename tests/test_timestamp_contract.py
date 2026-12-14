@@ -98,6 +98,18 @@ class TestContract(unittest.TestCase):
         self.assertEqual(9999, to_datetime(latest, kolkata, quiet=True).year)
         self.assertIsNone(to_datetime(latest, kolkata, quiet=True, none_on_failure=True))
 
+    def test_datetime_without_a_timezone_is_utc(self):
+        # It was taken as the analysis machine's local time, so the result depended on
+        # where Hindsight ran. The expected hours hold whatever zone this test runs in.
+        naive = datetime.datetime(2023, 7, 1, 12)
+        noon = naive.replace(tzinfo=UTC)
+        for name, zone in ZONES.items():
+            with self.subTest(zone=name):
+                result = to_datetime(naive, zone)
+                self.assertIsNotNone(result.tzinfo)
+                self.assertEqual(noon, result)
+        self.assertEqual('2023-07-01 08:00:00', friendly_date(to_datetime(naive, ZONES['behind UTC'])))
+
     def test_unix_seconds_past_year_3000_convert_on_every_os(self):
         # fromtimestamp() raises OSError for this on Windows, which made it 1970 there.
         self.assertEqual(datetime.datetime(9999, 12, 31, 12, tzinfo=UTC),
