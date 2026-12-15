@@ -87,7 +87,8 @@ jobs:
             gh pr edit "$BRANCH" --body-file body.md
           else
             gh pr create --head "$BRANCH" --base main \
-              --title 'Refresh the browser schema versions' --body-file body.md
+              --title 'Refresh the browser schema versions' --body-file body.md \
+              --label ignore-for-release
           fi
 
           gh workflow run tests.yml --ref "$BRANCH"
