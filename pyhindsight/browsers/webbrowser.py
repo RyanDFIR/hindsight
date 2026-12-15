@@ -321,6 +321,46 @@ def timeline_sort_key(item):
     return False, utc_instant(timestamp)
 
 
+def versions_for_schema(database, schema_version, schema_versions, browser_name):
+    """The browser versions that leave 'database' with 'schema_version'.
+
+    'schema_versions' is {browser version: {database: schema version}}. A browser migrates
+    a database to its own schema version when it opens it, so a match is the newest
+    version that opened the file. A schema version between two releases' was written by a
+    pre-release build of the later release, and maps to that release.
+
+    Returns None when the data can't place the schema version: a database it doesn't
+    cover, or a version older than it goes back. A version newer than any in the data maps
+    to the newest browser version the data has, with a warning that the data is out of date.
+    """
+    if schema_version is None:
+        return None
+
+    releases = [(version, schema_versions[version][database])
+                for version in sorted(schema_versions) if database in schema_versions[version]]
+    if not releases:
+        return None
+
+    matches = []
+    previous = None
+    for version, release_schema_version in releases:
+        if schema_version == release_schema_version or \
+                (previous is not None and previous < schema_version < release_schema_version):
+            matches.append(version)
+        previous = release_schema_version
+    if matches:
+        return matches
+
+    newest_version, newest_schema_version = releases[-1]
+    if schema_version > newest_schema_version:
+        log.warning(f'{database} has schema version {schema_version}, newer than any {browser_name} release this '
+                    f'version of Hindsight knows ({browser_name} {newest_version}, schema version '
+                    f'{newest_schema_version}). Reporting it as {browser_name} {newest_version}; a newer '
+                    f'Hindsight may place it exactly.')
+        return [newest_version]
+    return None
+
+
 class ProcessingDisplay:
     """Live, grouped progress table shared across browsers.
 
@@ -794,8 +834,8 @@ class _DisplayPathFilter(logging.Filter):
 
 class WebBrowser(object):
     # Whether `version` holds browser versions (Chrome 120) rather than a database schema
-    # version (Firefox's places schema, Safari's History.db). Schema numbers can't be
-    # written as "v120" or merged into a range with browser versions.
+    # version (Safari's History.db, or a Firefox profile too old to place). Schema numbers
+    # can't be written as "v120" or merged into a range with browser versions.
     version_is_browser_version = True
 
     def __init__(
@@ -828,7 +868,8 @@ class WebBrowser(object):
         self.display_version = display_version
         self.timezone = timezone
         self.structure = structure
-        # {database: the schema version in its meta table}, read by build_structure.
+        # {database: its schema version}, from its meta table (Chrome, read by
+        # build_structure) or PRAGMA user_version (Firefox, read by determine_version).
         self.schema_versions = {}
         self.parsed_artifacts = []
         self.parsed_storage = []
@@ -855,8 +896,9 @@ class WebBrowser(object):
     def browser_and_version(self):
         """The browser's name and version as the progress display shows them.
 
-        'Chrome v120' for a browser version. A schema version is already labelled
-        ('places schema v41'), so it follows the name as it is: 'Firefox, places schema v41'.
+        'Chrome v120' for a browser version. Anything else is already labelled
+        ('History.db schema v15'), so it follows the name as it is:
+        'Safari, History.db schema v15'.
         """
         if self.display_version in (None, ''):
             return f'{self.browser_name}, version unknown'

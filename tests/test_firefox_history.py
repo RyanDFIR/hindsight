@@ -53,11 +53,11 @@ class TestFirefoxHistory(unittest.TestCase):
 
     def test_determine_version(self):
         ff = _make_firefox()
-        reported = ff.get_history(FIXTURE_DIR, 'places.sqlite')
-        ff.determine_version(FIXTURE_DIR, 'places.sqlite')
+        ff.determine_version(FIXTURE_DIR)
 
-        self.assertIn(80, ff.version)
-        self.assertEqual(ff.display_version, 'places schema v80')
+        # The fixture's places.sqlite is at schema 80, which only Firefox 140 writes.
+        self.assertEqual([140], ff.version)
+        self.assertEqual(ff.display_version, 140)
 
 
 if __name__ == '__main__':

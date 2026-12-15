@@ -14,7 +14,7 @@ import xlsxwriter.worksheet
 
 from pyhindsight import __version__
 from pyhindsight.artifact_filter import ArtifactFilter
-from pyhindsight.browsers import chromium_schema_versions
+from pyhindsight.browsers import chromium_schema_versions, firefox_schema_versions
 from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.firefox import Firefox
 from pyhindsight.browsers.safari import Safari
@@ -872,7 +872,8 @@ class HindsightEncoder(json.JSONEncoder):
         if isinstance(obj, Chrome.SiteSetting):
             item = HindsightEncoder.base_encoder(obj)
 
-            if item.get('key') == 'Status: Deleted':
+            # base_encoder dates a setting with no recorded time to the epoch.
+            if item.get('key') == 'Status: Deleted' or obj.timestamp is None:
                 item['timestamp_desc'] = 'Not a time'
             else:
                 item['timestamp_desc'] = 'Update Time'
@@ -1546,11 +1547,11 @@ class AnalysisSession(object):
         return found_profile_paths
 
     def generate_display_version(self):
-        """Name each browser in the run with its versions: 'Chrome 63-65; Firefox places schema v41'.
+        """Name each browser in the run with its versions: 'Chrome 63-65; Safari History.db schema v15'.
 
-        Browser versions of one browser merge into a range. A schema version (Firefox's
-        places schema, Safari's History.db) is a different number, so it keeps its own
-        label and never joins a range.
+        Browser versions of one browser merge into a range. A schema version (Safari's
+        History.db) is a different number, so it keeps its own label and never joins a
+        range.
         """
         self.version = sorted(self.version)
         groups = {}
@@ -1697,6 +1698,8 @@ class AnalysisSession(object):
         log.info(f'Chrome version data goes up to Chrome {newest_chrome} (generated '
                  f'{chromium_schema_versions.GENERATED}); a profile from a newer Chrome is '
                  f'reported as {newest_chrome} at most.')
+        log.info(f'Firefox version data goes up to Firefox {max(firefox_schema_versions.RELEASE_TAGS)} '
+                 f'(generated {firefox_schema_versions.GENERATED}).')
         if self.artifact_filter.is_active:
             log.info(f'Artifact selection in effect -- {self.artifact_filter.describe()}')
 

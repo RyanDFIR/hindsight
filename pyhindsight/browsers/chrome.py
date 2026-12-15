@@ -22,7 +22,7 @@ from pyhindsight.lib.ccl_vendored import CCL_CHROMIUM_READER_COMMIT
 
 from pyhindsight.browsers import chromium_schema_versions
 from pyhindsight.browsers.webbrowser import (
-    ParseFailures, ParseResult, WebBrowser, timeline_sort_key, utc_instant)
+    ParseFailures, ParseResult, WebBrowser, timeline_sort_key, utc_instant, versions_for_schema)
 from pyhindsight import chrome_enums, utils
 from pyhindsight import content_encoding as body_decoder
 
@@ -77,48 +77,19 @@ INDEXEDDB_MAX_RECORDS_PER_STORE = 500_000
 def chrome_versions_for_schema(database, schema_version, schema_versions=None):
     """The Chrome versions that leave 'database' with 'schema_version' in its meta table.
 
-    Chrome migrates a database to its own schema version when it opens it and records that
-    version in the database's meta table, so a match is the newest Chrome that opened the
-    file. A version between two releases' versions was written by a pre-release (canary,
-    dev or beta) build of the later release, and maps to that release.
+    See versions_for_schema, which says what it does with a version it can't match.
 
     The data starts at Chrome 3, where Chromium's release tags do, so a version the oldest
     release writes also maps to Chrome 1 and 2, which may have written it too.
-
-    Returns None when the data can't place the version: a database it doesn't cover, or a
-    version older than it goes back. A version newer than any in the data maps to the
-    newest Chrome version the data has, with a warning that the data is out of date.
     """
     if schema_versions is None:
         schema_versions = chromium_schema_versions.SCHEMA_VERSIONS
-    if schema_version is None:
-        return None
-
-    releases = [(chrome_version, schema_versions[chrome_version][database])
-                for chrome_version in sorted(schema_versions) if database in schema_versions[chrome_version]]
-    if not releases:
-        return None
-
-    matches = []
-    previous = None
-    for chrome_version, release_schema_version in releases:
-        if schema_version == release_schema_version or \
-                (previous is not None and previous < schema_version < release_schema_version):
-            matches.append(chrome_version)
-        previous = release_schema_version
-    if matches:
+    matches = versions_for_schema(database, schema_version, schema_versions, 'Chrome')
+    if matches and schema_versions:
         oldest = min(schema_versions)
-        if matches[0] == releases[0][0] == oldest:
+        if matches[0] == oldest:
             matches = list(range(1, oldest)) + matches
-        return matches
-
-    newest_version, newest_schema_version = releases[-1]
-    if schema_version > newest_schema_version:
-        log.warning(f'{database} has schema version {schema_version}, newer than any Chrome release this '
-                    f'version of Hindsight knows (Chrome {newest_version}, schema version {newest_schema_version}). '
-                    f'Reporting it as Chrome {newest_version}; a newer Hindsight may place it exactly.')
-        return [newest_version]
-    return None
+    return matches
 
 
 def iterate_cache_entries(profile, decompress=True):

@@ -138,9 +138,9 @@ def retry_delay(error, attempt):
     return min(2 ** attempt, 60)
 
 
-def fetch(tag, path):
-    """A file from chromium/src as of a tag, or None if it doesn't exist there."""
-    url = f'{RAW_FILES}/{tag}/{path}'
+def fetch(tag, path, raw_files=RAW_FILES):
+    """A file as of a tag, or None if it doesn't exist there. From chromium/src unless raw_files says otherwise."""
+    url = f'{raw_files}/{tag}/{path}'
     for attempt in range(ATTEMPTS):
         try:
             with urllib.request.urlopen(url, timeout=60) as response:

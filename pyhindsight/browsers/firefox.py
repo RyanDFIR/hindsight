@@ -10,8 +10,9 @@ import struct
 import urllib.parse
 
 from pyhindsight import utils
+from pyhindsight.browsers import firefox_schema_versions
 from pyhindsight.browsers.webbrowser import (
-    ParseFailures, WebBrowser, timeline_sort_key)
+    ParseFailures, WebBrowser, timeline_sort_key, versions_for_schema)
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,10 @@ FIREFOX_VISIT_TYPES = {
     8: 'Framed Link',
     9: 'Reload',
 }
+
+# The cookies.sqlite schema version from which moz_cookies.expiry is in milliseconds
+# rather than seconds (CookiePersistentStorage.cpp, the upgrade from 15).
+COOKIE_EXPIRY_MS_SCHEMA_VERSION = 16
 
 # moz_bookmarks.type values
 BOOKMARK_TYPE_URL = 1
@@ -163,9 +168,6 @@ def redirected_cache_paths(profile_path):
 
 
 class Firefox(WebBrowser):
-    # `version` is places.sqlite's schema version (PRAGMA user_version), not Firefox's.
-    version_is_browser_version = False
-
     def __init__(self, profile_path, browser_name=None, cache_path=None, version=None, timezone=None,
                  no_copy=None, temp_dir=None, artifact_filter=None):
         WebBrowser.__init__(
@@ -199,46 +201,126 @@ class Firefox(WebBrowser):
             return None
         return FIREFOX_VISIT_TYPES.get(visit_type, f'Unknown ({visit_type})')
 
-    def determine_version(self, path, database='places.sqlite'):
-        # places.sqlite tracks schema with PRAGMA user_version; Firefox 62+ is >= 52.
-        conn = self._open(path, database)
-        if not conn:
-            return None
-        try:
-            cursor = conn.cursor()
-            cursor.execute('PRAGMA user_version')
-            row = cursor.fetchone()
-            if row:
-                user_version = list(row.values())[0]
-                if user_version:
-                    self.version.append(user_version)
-                    self.display_version = f'places schema v{user_version}'
-                    log.info(f' - places.sqlite user_version: {user_version}')
-        except Exception as e:
-            log.warning(f' - Could not read places.sqlite user_version: {e}')
-        finally:
-            conn.close()
+    @staticmethod
+    def _user_version(cursor):
+        """A database's schema version, which Firefox keeps in PRAGMA user_version."""
+        cursor.execute('PRAGMA user_version')
+        row = cursor.fetchone()
+        return list(row.values())[0] if row else None
 
-    def _execute_versioned_query(self, cursor, queries, artifact_name):
-        """Execute the schema-appropriate query from a {min_schema_version: sql} dict.
+    def _last_version(self, path):
+        """The Firefox major version that last ran the profile, per compatibility.ini, or None.
 
-        Mirrors the Chrome parser's approach: pick the query for the detected
-        places schema version (``self.version``, from PRAGMA user_version), then
-        fall back to lower-schema queries if the chosen one references a column
-        the profile doesn't have yet (sqlite3.OperationalError). Returns True if
-        a query executed (the cursor then holds the rows), False otherwise.
+        Firefox rewrites the file at startup whenever its version has changed:
+        LastVersion=85.0.1_20210204182252/20210204182252.
         """
-        schema_version = self.version[0] if self.version else max(queries)
-        candidates = sorted((v for v in queries if v <= schema_version), reverse=True) or [min(queries)]
+        try:
+            with open(os.path.join(path, 'compatibility.ini'), encoding='utf-8', errors='replace') as f:
+                # At most four digits: int() raises on thousands of them, and a damaged file
+                # shouldn't stop the run.
+                match = re.search(r'^LastVersion=(\d{1,4})\.(\S*)', f.read(), re.MULTILINE)
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            log.warning(f' - Could not read compatibility.ini: {e}')
+            return None
+        if not match:
+            return None
+        log.info(f' - compatibility.ini: last opened by version {match[1]}.{match[2]}')
+        return int(match[1])
+
+    def determine_version(self, path):
+        """Work out which Firefox version last opened the profile.
+
+        Like Chrome's, this narrows the possible versions with the schema version each
+        database records (see firefox_schema_versions). compatibility.ini then names the
+        version exactly. It is checked against the databases rather than taken alone,
+        since a browser built on Firefox can write its own version number there (Waterfox
+        6), and the version decides which columns the queries ask for.
+        """
+        known_versions = sorted(firefox_schema_versions.RELEASE_TAGS)
+        possible_versions = known_versions[:]
+        placed = False
+        for database in firefox_schema_versions.SOURCE_PATHS:
+            if not os.path.isfile(os.path.join(path, database)):
+                continue
+            conn = self._open(path, database)
+            if not conn:
+                continue
+            try:
+                schema_version = self._user_version(conn.cursor())
+            except Exception as e:
+                log.warning(f' - Could not read the schema version of {database}: {e}')
+                continue
+            finally:
+                conn.close()
+            if not schema_version:
+                continue
+            self.schema_versions[database] = schema_version
+            firefox_versions = versions_for_schema(
+                database, schema_version, firefox_schema_versions.SCHEMA_VERSIONS, 'Firefox')
+            if firefox_versions is None:
+                log.info(f' - {database} schema version {schema_version}: older than Firefox {known_versions[0]}')
+                continue
+            log.info(f' - {database} schema version {schema_version}: Firefox '
+                     f'{firefox_versions[0]}-{firefox_versions[-1]}')
+            narrowed = [v for v in possible_versions if v in firefox_versions]
+            if not narrowed:
+                log.warning(f' - {database} does not match the Firefox versions the other databases do; '
+                            'ignoring it for version detection.')
+                continue
+            possible_versions = narrowed
+            placed = True
+
+        last_version = self._last_version(path)
+        if last_version is not None:
+            newer_than_data = last_version > known_versions[-1] and possible_versions[-1] == known_versions[-1]
+            if not placed or last_version in possible_versions or newer_than_data:
+                possible_versions = [last_version]
+                placed = True
+            else:
+                log.warning(f' - compatibility.ini says version {last_version}, but the databases were written by '
+                            f'Firefox {possible_versions[0]}-{possible_versions[-1]}; using the databases.')
+
+        if not placed:
+            # Nothing names a Firefox version; say what is known instead.
+            if 'places.sqlite' in self.schema_versions:
+                self.version_is_browser_version = False
+                self.display_version = f'places schema v{self.schema_versions["places.sqlite"]}'
+            return
+
+        self.version = possible_versions
+        low, high = possible_versions[0], possible_versions[-1]
+        self.display_version = low if low == high else f'{low}-{high}'
+        if self.browser_name == 'Tor':
+            # Tor Browser has its own version numbers, so "Tor 60" would name a release
+            # that doesn't exist.
+            self.version_is_browser_version = False
+            self.display_version = f'based on Firefox {self.display_version}'
+
+    def _execute_versioned_query(self, cursor, queries, artifact_name, version=None):
+        """Execute the right query from a {oldest Firefox version it works on: sql} dict.
+
+        Starts with the query for the newest Firefox version the profile could be from, or
+        'version' if given. A query that is too new fails and the next older one is tried,
+        but one that is too old works and silently leaves out the newer columns. If no
+        older query works either, the database is newer than the detected version, so the
+        newer queries are tried too. Raises the last error if none of them work.
+        """
+        if version is None:
+            version = self.version[-1] if self.version else max(queries)
+        candidates = (sorted((v for v in queries if v <= version), reverse=True)
+                      + sorted(v for v in queries if v > version))
         for candidate in candidates:
             try:
                 cursor.execute(queries[candidate])
-                log.info(f' - Using {artifact_name} query for places schema v{candidate}')
-                return True
+                log.info(f' - Using {artifact_name} query for Firefox v{candidate}')
+                return
             except sqlite3.OperationalError as e:
-                log.warning(f' - {artifact_name} query for places schema v{candidate} '
-                            f'failed ({e}); trying an older schema')
-        return False
+                if candidate == candidates[-1]:
+                    raise
+                log.warning(f' - {artifact_name} query for Firefox v{candidate} '
+                            f'failed ({e}); trying another')
 
     def get_history(self, path, database='places.sqlite', row_type='url'):
         results = []
@@ -248,17 +330,12 @@ class Firefox(WebBrowser):
         if not conn:
             return None
 
-        # `description` and `preview_image_url` were added to moz_places in
-        # MigrateV38Up (places schema v38 / Firefox 57). Profiles below that — e.g.
-        # older Tor Browser builds, which sit at places schema v30 — lack both
-        # columns, so a single query referencing them fails the whole history read.
-        # Keep one readable query per schema era (keyed by the minimum places
-        # user_version it applies to); `hidden` rows are framed/redirect-only
-        # entries the user didn't navigate to — keep them so examiners can filter
-        # in the output rather than us deciding.
+        # Queries for different versions. `hidden` rows are framed/redirect-only entries
+        # the user didn't navigate to; they are kept so examiners can filter in the output
+        # rather than us deciding.
         queries = {
-            # places schema v38+ (Firefox 57+): has description / preview_image_url.
-            38: (
+            # places schema 38 added description and preview_image_url.
+            56: (
                 "SELECT p.id AS place_id, p.url, p.title, p.visit_count, "
                 "       p.typed, p.hidden, p.last_visit_date, p.frecency, "
                 "       p.description, p.preview_image_url, "
@@ -270,8 +347,6 @@ class Firefox(WebBrowser):
                 "FROM moz_places p "
                 "JOIN moz_historyvisits v ON p.id = v.place_id"
             ),
-            # Pre-v38 schema (e.g. Tor Browser's places schema v30): no
-            # description / preview_image_url columns.
             1: (
                 "SELECT p.id AS place_id, p.url, p.title, p.visit_count, "
                 "       p.typed, p.hidden, p.last_visit_date, p.frecency, "
@@ -287,8 +362,10 @@ class Firefox(WebBrowser):
 
         try:
             cursor = conn.cursor()
-            if not self._execute_versioned_query(cursor, queries, 'history'):
-                log.error(' - Could not query history with any known schema')
+            try:
+                self._execute_versioned_query(cursor, queries, 'history')
+            except sqlite3.OperationalError as e:
+                log.error(f' - Could not query history with any known schema: {e}')
                 return None
 
             source_item = utils.relpath(os.path.join(path, database), self.profile_path)
@@ -391,14 +468,25 @@ class Firefox(WebBrowser):
         if not conn:
             return None
 
+        # Queries for different versions
+        queries = {
+            # cookies schema 9 added sameSite.
+            58: ("SELECT name, value, host, path, expiry, lastAccessed, creationTime, "
+                 "       isSecure, isHttpOnly, sameSite "
+                 "FROM moz_cookies"),
+            1: ("SELECT name, value, host, path, expiry, lastAccessed, creationTime, "
+                "       isSecure, isHttpOnly "
+                "FROM moz_cookies"),
+        }
+
         try:
             cursor = conn.cursor()
             try:
-                cursor.execute(
-                    "SELECT name, value, host, path, expiry, lastAccessed, creationTime, "
-                    "       isSecure, isHttpOnly, sameSite "
-                    "FROM moz_cookies"
-                )
+                # Firefox 142 (cookies schema 16) multiplied every stored expiry by 1000.
+                # The columns are the same before and after, so only the database's own
+                # schema version says which unit it holds.
+                expiry_in_ms = (self._user_version(cursor) or 0) >= COOKIE_EXPIRY_MS_SCHEMA_VERSION
+                self._execute_versioned_query(cursor, queries, 'cookies')
             except Exception as e:
                 log.error(f' - Could not query cookies: {e}')
                 return None
@@ -408,11 +496,15 @@ class Firefox(WebBrowser):
             for row in cursor:
                 creation = utils.to_datetime(row.get('creationTime'), self.timezone, unit='unix_us')
                 accessed = utils.to_datetime(row.get('lastAccessed'), self.timezone, unit='unix_us')
-                # `expiry` is unix seconds (not PRTime). 0 means session cookie. Add to the
-                # epoch rather than use fromtimestamp, which raises OSError on Windows past
-                # about year 3000; cookies set to never expire often use 9999-12-31.
+                # `expiry` is unix seconds or milliseconds (not PRTime). 0 means session
+                # cookie. Add to the epoch rather than use fromtimestamp, which raises
+                # OSError on Windows past about year 3000; cookies set to never expire
+                # often use 9999-12-31.
                 expiry_raw = row.get('expiry')
-                if expiry_raw:
+                if expiry_raw and expiry_in_ms:
+                    expires = utils.to_datetime(
+                        expiry_raw, self.timezone, unit='unix_ms', none_on_failure=True)
+                elif expiry_raw:
                     try:
                         expires = utils.UNIX_EPOCH + datetime.timedelta(seconds=int(expiry_raw))
                         if self.timezone:
@@ -612,23 +704,37 @@ class Firefox(WebBrowser):
         if not conn:
             return None
 
+        # Queries for different versions
+        queries = {
+            # moz_perms, keyed by origin, replaced moz_hosts, keyed by host.
+            42: ("SELECT origin, type, permission, expireType, expireTime, "
+                 "       modificationTime "
+                 "FROM moz_perms"),
+            # permissions schema 4 added modificationTime.
+            35: ("SELECT host AS origin, type, permission, expireType, expireTime, "
+                 "       modificationTime "
+                 "FROM moz_hosts"),
+            1: ("SELECT host AS origin, type, permission, expireType, expireTime "
+                "FROM moz_hosts"),
+        }
+
         try:
             cursor = conn.cursor()
             try:
-                cursor.execute(
-                    "SELECT origin, type, permission, expireType, expireTime, "
-                    "       modificationTime "
-                    "FROM moz_perms"
-                )
+                self._execute_versioned_query(cursor, queries, 'permissions')
             except Exception as e:
                 log.error(f' - Could not query permissions: {e}')
                 return None
 
             source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             for row in cursor:
-                mod_ms = row.get('modificationTime') or 0
-                mod_time = utils.to_datetime(mod_ms, self.timezone, unit='unix_ms') if mod_ms else \
-                    datetime.datetime.fromtimestamp(0, datetime.timezone.utc)
+                mod_ms = row.get('modificationTime')
+                if mod_ms is None:
+                    # No time was recorded, which is not the same as a recorded 0.
+                    mod_time = None
+                else:
+                    mod_time = utils.to_datetime(mod_ms, self.timezone, unit='unix_ms') if mod_ms else \
+                        datetime.datetime.fromtimestamp(0, datetime.timezone.utc)
 
                 perm_value = row.get('permission')
                 perm_label = self._PERMISSION_VALUES.get(perm_value, f'Unknown ({perm_value})')
@@ -2947,6 +3053,24 @@ class Firefox(WebBrowser):
             log.info(' - storage/default not present')
             return 0
 
+        # Queries for different versions. Each origin's database is migrated only when the
+        # origin next uses it, so one profile can need more than one of these, and the
+        # profile's version doesn't say which: each database is tried newest query first.
+        queries = {
+            # caches schema 29 added response_body_disk_size.
+            122: ('SELECT id, cache_id, request_method, '
+                  '       request_url_no_query, request_url_query, '
+                  '       request_referrer, response_status, '
+                  '       response_status_text, response_body_id, '
+                  '       response_body_disk_size '
+                  'FROM entries'),
+            1: ('SELECT id, cache_id, request_method, '
+                '       request_url_no_query, request_url_query, '
+                '       request_referrer, response_status, '
+                '       response_status_text, response_body_id '
+                'FROM entries'),
+        }
+
         results = []
         unparsed = ParseFailures('Cache API')
         origins_seen = 0
@@ -3007,14 +3131,8 @@ class Firefox(WebBrowser):
                     pass
 
                 try:
-                    cursor.execute(
-                        'SELECT id, cache_id, request_method, '
-                        '       request_url_no_query, request_url_query, '
-                        '       request_referrer, response_status, '
-                        '       response_status_text, response_body_id, '
-                        '       response_body_disk_size '
-                        'FROM entries'
-                    )
+                    self._execute_versioned_query(
+                        cursor, queries, 'Cache API', version=max(queries))
                 except Exception as e:
                     unparsed.source(f'{origin_folder}/cache/caches.sqlite',
                                   f'entries unreadable ({e})')
@@ -3038,7 +3156,9 @@ class Firefox(WebBrowser):
                     url = base_url + query
 
                     body_id = row.get('response_body_id') or ''
-                    body_size = row.get('response_body_disk_size') or 0
+                    # None when no size was recorded: before Firefox 122, or an entry stored
+                    # before the column was added.
+                    body_size = row.get('response_body_disk_size')
                     body_path = ''
                     if body_id:
                         stripped = body_id.strip('{}')
@@ -3072,6 +3192,9 @@ class Firefox(WebBrowser):
                         data_summary = content_type
                     elif body_size:
                         data_summary = f'{body_size} bytes'
+                    elif body_id and body_size is None:
+                        # There is a body, of unknown size.
+                        data_summary = ''
                     else:
                         data_summary = '<no body>'
 
@@ -3143,10 +3266,9 @@ class Firefox(WebBrowser):
             log.error(f'Unable to read Firefox profile {self.profile_path}: {e}')
             return
 
-        # Detect the schema version up front so the live display's profile panel
-        # ("Detected Browser: Firefox v<schema>") is correct from the first frame.
-        if 'places.sqlite' in input_listing:
-            self.determine_version(self.profile_path, 'places.sqlite')
+        # Detect the version up front so the live display's profile panel is correct from
+        # the first frame.
+        self.determine_version(self.profile_path)
 
         # Firefox declares its own group labels; the shared driver (lifted to
         # WebBrowser) owns only the presentation. File-presence gating stays here.
