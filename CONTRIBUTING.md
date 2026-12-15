@@ -154,7 +154,7 @@ The commit is also in `pyhindsight/lib/ccl_vendored.py`, which Hindsight reads t
 beside each ccl module version, since those versions do not change when a fork fix is
 bundled.
 
-## Refreshing the Chrome schema versions
+## Refreshing the Chrome and Firefox schema versions
 
 Hindsight works out which Chrome version last opened a profile from the schema version
 each database records in its `meta` table. The table that maps those numbers to Chrome
@@ -171,6 +171,17 @@ It reads only releases that are new since the last run, which takes a few second
 prints what changed. It needs git and network access. If Chromium has moved one of the
 source files it reads, the script names the database and exits with an error; find the
 file's new path and add it to `DATABASES` at the top of the script.
+
+Firefox works the same way. Its databases record their schema version in `PRAGMA
+user_version`, the table is `pyhindsight/browsers/firefox_schema_versions.py`, and the
+same workflow refreshes it with:
+
+```
+python tools/update_firefox_schema_versions.py
+```
+
+A Firefox parser keeps one query per schema, keyed by the oldest Firefox version it works
+on, and `_execute_versioned_query` picks between them.
 
 ## Adding a value Chrome has started writing
 
