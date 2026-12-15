@@ -293,8 +293,8 @@ class Firefox(WebBrowser):
 
             source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             for row in cursor:
-                visit_time = utils.to_datetime(row.get('visit_date'), self.timezone)
-                last_visit_time = utils.to_datetime(row.get('last_visit_date'), self.timezone) \
+                visit_time = utils.to_datetime(row.get('visit_date'), self.timezone, unit='unix_us')
+                last_visit_time = utils.to_datetime(row.get('last_visit_date'), self.timezone, unit='unix_us') \
                     if row.get('last_visit_date') else visit_time
 
                 new_row = Firefox.URLItem(
@@ -348,8 +348,8 @@ class Firefox(WebBrowser):
             for row in rows:
                 bm_type = row.get('type')
                 parent_folder = folder_titles.get(row.get('parent'), '')
-                date_added = utils.to_datetime(row.get('dateAdded'), self.timezone)
-                date_modified = utils.to_datetime(row.get('lastModified'), self.timezone) \
+                date_added = utils.to_datetime(row.get('dateAdded'), self.timezone, unit='unix_us')
+                date_modified = utils.to_datetime(row.get('lastModified'), self.timezone, unit='unix_us') \
                     if row.get('lastModified') else date_added
 
                 if bm_type == BOOKMARK_TYPE_URL:
@@ -406,8 +406,8 @@ class Firefox(WebBrowser):
             source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             zero_ts = datetime.datetime.fromtimestamp(0, datetime.timezone.utc)
             for row in cursor:
-                creation = utils.to_datetime(row.get('creationTime'), self.timezone)
-                accessed = utils.to_datetime(row.get('lastAccessed'), self.timezone)
+                creation = utils.to_datetime(row.get('creationTime'), self.timezone, unit='unix_us')
+                accessed = utils.to_datetime(row.get('lastAccessed'), self.timezone, unit='unix_us')
                 # `expiry` is unix seconds (not PRTime). 0 means session cookie. Add to the
                 # epoch rather than use fromtimestamp, which raises OSError on Windows past
                 # about year 3000; cookies set to never expire often use 9999-12-31.
@@ -483,8 +483,8 @@ class Firefox(WebBrowser):
 
             source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             for row in cursor:
-                start = utils.to_datetime(row.get('start_time'), self.timezone)
-                end = utils.to_datetime(row.get('end_time'), self.timezone) if row.get('end_time') else start
+                start = utils.to_datetime(row.get('start_time'), self.timezone, unit='unix_us')
+                end = utils.to_datetime(row.get('end_time'), self.timezone, unit='unix_us') if row.get('end_time') else start
                 target = row.get('target') or ''
                 if target.startswith('file:///'):
                     try:
@@ -560,7 +560,7 @@ class Firefox(WebBrowser):
                     continue
 
                 if has_usage:
-                    first_used = utils.to_datetime(row.get('firstUsed'), self.timezone)
+                    first_used = utils.to_datetime(row.get('firstUsed'), self.timezone, unit='unix_us')
                     item = Firefox.AutofillItem(
                         profile=self.profile_path,
                         date_created=first_used,
@@ -626,10 +626,8 @@ class Firefox(WebBrowser):
 
             source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             for row in cursor:
-                # ms -> PRTime us so to_datetime hits its 16-digit branch, then marked
-                # as ms so the output doesn't claim microseconds.
                 mod_ms = row.get('modificationTime') or 0
-                mod_time = utils.with_precision(utils.to_datetime(mod_ms * 1000, self.timezone), 'ms') if mod_ms else \
+                mod_time = utils.to_datetime(mod_ms, self.timezone, unit='unix_ms') if mod_ms else \
                     datetime.datetime.fromtimestamp(0, datetime.timezone.utc)
 
                 perm_value = row.get('permission')
@@ -639,7 +637,7 @@ class Firefox(WebBrowser):
 
                 exp_ms = row.get('expireTime') or 0
                 if expire_type == 2 and exp_ms:
-                    expires = utils.with_precision(utils.to_datetime(exp_ms * 1000, self.timezone), 'ms')
+                    expires = utils.to_datetime(exp_ms, self.timezone, unit='unix_ms')
                     interpretation = f'{expire_label}: {expires.isoformat()}'
                 else:
                     interpretation = expire_label
@@ -895,7 +893,7 @@ class Firefox(WebBrowser):
             def _to_dt(ms):
                 if not ms:
                     return zero_ts
-                return utils.with_precision(utils.to_datetime(ms * 1000, self.timezone), 'ms')
+                return utils.to_datetime(ms, self.timezone, unit='unix_ms')
 
             interp_parts = [
                 f'GUID: {guid}',
@@ -1179,8 +1177,7 @@ class Firefox(WebBrowser):
                 state = None
 
             # Also set the fields Chrome fills from Secure Preferences, so the
-            # Extensions worksheet shows them for both browsers. ms -> PRTime us so
-            # to_datetime hits its 16-digit branch, then marked as ms.
+            # Extensions worksheet shows them for both browsers.
             ext = Firefox.BrowserExtension(
                 profile=self.profile_path,
                 ext_id=ext_id,
@@ -1189,8 +1186,8 @@ class Firefox(WebBrowser):
                 version=version,
                 permissions=permissions_str,
                 manifest=json.dumps(manifest_summary),
-                install_time=utils.with_precision(utils.to_datetime(install_ms * 1000, self.timezone), 'ms') if install_ms else None,
-                update_time=utils.with_precision(utils.to_datetime(update_ms * 1000, self.timezone), 'ms') if update_ms else None,
+                install_time=utils.to_datetime(install_ms, self.timezone, unit='unix_ms') if install_ms else None,
+                update_time=utils.to_datetime(update_ms, self.timezone, unit='unix_ms') if update_ms else None,
                 location=location or None,
                 state=state,
             )
@@ -1423,7 +1420,7 @@ class Firefox(WebBrowser):
                     profile=self.profile_path,
                     url=url,
                     title=title,
-                    timestamp=utils.with_precision(utils.to_datetime(tab_last_accessed_ms * 1000, self.timezone), 'ms'),
+                    timestamp=utils.to_datetime(tab_last_accessed_ms, self.timezone, unit='unix_ms'),
                     session_id=tab_id,
                     nav_index=nav_idx,
                     referrer_url=referrer,
@@ -1509,7 +1506,7 @@ class Firefox(WebBrowser):
                         profile=self.profile_path,
                         url=url,
                         title=entry.get('title') or '',
-                        timestamp=utils.with_precision(utils.to_datetime(ts_ms * 1000, self.timezone), 'ms'),
+                        timestamp=utils.to_datetime(ts_ms, self.timezone, unit='unix_ms'),
                         # No snapshot label: the same closed window recurs across
                         # snapshots, and identical rows are collapsed below.
                         session_id=f'closedwin{cw_idx}.t{t_idx}',
@@ -1630,8 +1627,8 @@ class Firefox(WebBrowser):
             title = node.get('title') or ''
             date_added = node.get('dateAdded') or 0
             last_modified = node.get('lastModified') or date_added
-            ts = utils.to_datetime(date_added, self.timezone) if date_added else zero_ts
-            mod_ts = utils.to_datetime(last_modified, self.timezone) if last_modified else ts
+            ts = utils.to_datetime(date_added, self.timezone, unit='unix_us') if date_added else zero_ts
+            mod_ts = utils.to_datetime(last_modified, self.timezone, unit='unix_us') if last_modified else ts
 
             if type_code == 1:
                 url = node.get('uri') or node.get('url') or ''
@@ -1719,7 +1716,7 @@ class Firefox(WebBrowser):
             for row in cursor:
                 expire_ms = row.get('expire_ms') or 0
                 if expire_ms:
-                    expire_dt = utils.with_precision(utils.to_datetime(expire_ms * 1000, self.timezone), 'ms')
+                    expire_dt = utils.to_datetime(expire_ms, self.timezone, unit='unix_ms')
                 else:
                     expire_dt = zero_ts
 
@@ -1793,7 +1790,7 @@ class Firefox(WebBrowser):
 
             source_item = utils.relpath(os.path.join(path, database), self.profile_path)
             for row in cursor:
-                ts = utils.to_datetime(row.get('timeStamp'), self.timezone)
+                ts = utils.to_datetime(row.get('timeStamp'), self.timezone, unit='unix_us')
                 entry_type = row.get('entryType')
                 entry_label = self._BOUNCE_ENTRY_TYPES.get(
                     entry_type, f'Unknown ({entry_type})')
