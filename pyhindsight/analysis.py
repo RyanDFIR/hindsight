@@ -14,13 +14,13 @@ import xlsxwriter.worksheet
 
 from pyhindsight import __version__
 from pyhindsight.artifact_filter import ArtifactFilter
-from pyhindsight.browsers import chromium_schema_versions
+from pyhindsight.browsers import chromium_schema_versions, firefox_schema_versions
 from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.firefox import Firefox
 from pyhindsight.browsers.safari import Safari
 from pyhindsight.browsers.webbrowser import (
     ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, PluginDisplay, WebBrowser,
-    resolve_progress_mode, timeline_sort_key)
+    resolve_progress_mode, timeline_sort_key, utc_instant)
 from pyhindsight.lib import etag
 from pyhindsight.utils import (friendly_date, normalize_profile_path, parse_timezone,
                                relpath_inside, to_datetime)
@@ -883,7 +883,8 @@ class HindsightEncoder(json.JSONEncoder):
         if isinstance(obj, Chrome.SiteSetting):
             item = HindsightEncoder.base_encoder(obj)
 
-            if item.get('key') == 'Status: Deleted':
+            # base_encoder dates a setting with no recorded time to the epoch.
+            if item.get('key') == 'Status: Deleted' or obj.timestamp is None:
                 item['timestamp_desc'] = 'Not a time'
             else:
                 item['timestamp_desc'] = 'Update Time'
@@ -1061,6 +1062,9 @@ class AnalysisSession(object):
 
         if self.version is None:
             self.version = []
+        # (browser name, its versions, its display version, whether those are browser
+        # versions) for each parsed profile; generate_display_version() groups them.
+        self.detected_versions = []
 
         if self.available_input_types is None:
             self.available_input_types = ['Chrome', 'Firefox', 'Safari']
@@ -1554,14 +1558,30 @@ class AnalysisSession(object):
         return found_profile_paths
 
     def generate_display_version(self):
+        """Name each browser in the run with its versions: 'Chrome 63-65; Safari History.db schema v15'.
+
+        Browser versions of one browser merge into a range. A schema version (Safari's
+        History.db) is a different number, so it keeps its own label and never joins a
+        range.
+        """
         self.version = sorted(self.version)
-        if self.version is not None and len(self.version) >= 1:
-            if self.version[0] != self.version[-1]:
-                self.display_version = f'{self.version[0]}-{self.version[-1]}'
-            else:
-                self.display_version = self.version[0]
-        else:
-            self.display_version = "None"
+        groups = {}
+        for name, versions, display, is_browser_version in self.detected_versions:
+            group = groups.setdefault(name or 'Unknown browser', {'numbers': [], 'labels': []})
+            if is_browser_version:
+                group['numbers'].extend(versions)
+            elif display and display not in group['labels']:
+                group['labels'].append(display)
+
+        parts = []
+        for name, group in groups.items():
+            texts = []
+            if group['numbers']:
+                low, high = min(group['numbers']), max(group['numbers'])
+                texts.append(f'{low}-{high}' if low != high else f'{low}')
+            texts.extend(str(label) for label in group['labels'])
+            parts.append(f'{name} {", ".join(texts)}' if texts else f'{name} version unknown')
+        self.display_version = '; '.join(parts) if parts else 'None'
 
     # Lists folded from each browser analysis into the session, by attribute name.
     # parsed_extension_data and parsed_sync_data are Chrome-only for now; a browser
@@ -1571,7 +1591,6 @@ class AnalysisSession(object):
         'parsed_storage',
         'parsed_extension_data',
         'parsed_sync_data',
-        'version',
         'preferences',
     )
 
@@ -1591,7 +1610,15 @@ class AnalysisSession(object):
                 getattr(self, name).extend(values)
 
         self.record_profile_results(profile_path, browser_analysis)
-        self.display_version = browser_analysis.display_version
+        # The session's `version` holds browser versions only; a schema version is kept
+        # with its browser's name in detected_versions instead.
+        versions = list(getattr(browser_analysis, 'version', None) or [])
+        is_browser_version = getattr(browser_analysis, 'version_is_browser_version', True)
+        if is_browser_version:
+            self.version.extend(versions)
+        self.detected_versions.append((
+            getattr(browser_analysis, 'browser_name', None), versions,
+            getattr(browser_analysis, 'display_version', None), is_browser_version))
         self.kg_ids_sent += getattr(browser_analysis, 'kg_ids_sent', 0)
         self.kg_ids_resolved += getattr(browser_analysis, 'kg_ids_resolved', 0)
 
@@ -1682,6 +1709,8 @@ class AnalysisSession(object):
         log.info(f'Chrome version data goes up to Chrome {newest_chrome} (generated '
                  f'{chromium_schema_versions.GENERATED}); a profile from a newer Chrome is '
                  f'reported as {newest_chrome} at most.')
+        log.info(f'Firefox version data goes up to Firefox {max(firefox_schema_versions.RELEASE_TAGS)} '
+                 f'(generated {firefox_schema_versions.GENERATED}).')
         if self.artifact_filter.is_active:
             log.info(f'Artifact selection in effect -- {self.artifact_filter.describe()}')
 
@@ -3032,8 +3061,11 @@ class AnalysisSession(object):
                     label = f'Cache "{cname}"' + (f'    ({uuid})' if uuid else '')
                     sw.merge_range(sw_row, 0, sw_row, last_col, label, sw_cache_name_fmt)
                     sw_row += 1
-                    # CacheStorage entries don't have an LDB seq; sort by entry_time.
-                    entries.sort(key=lambda e: _g(e, 'entry_time') or 0, reverse=True)
+                    # CacheStorage entries don't have an LDB seq; sort by entry_time,
+                    # newest first, and any with no time last.
+                    entries.sort(key=lambda e: (_g(e, 'entry_time') is not None,
+                                                utc_instant(_g(e, 'entry_time')) or 0),
+                                 reverse=True)
                     for entry in entries:
                         write_row(sw_row, entry, cache_entry_fmt,
                                   black_value_format, black_date_format, black_url_format)
@@ -3403,7 +3435,7 @@ class AnalysisSession(object):
                             ((tid, t) for tid, t in closed_tabs.items()
                              if t.get('window_id') == window_id),
                             key=lambda x: (x[1].get('closed_at') is None,
-                                           x[1].get('closed_at') or 0, x[0]))
+                                           utc_instant(x[1].get('closed_at')) or 0, x[0]))
                         for tab_id, tab in window_closed:
                             url, title = tab_current_urls.get(tab_id, ('', ''))
                             sel_nav = tab.get('selected_nav_index', '')
@@ -4340,7 +4372,8 @@ class AnalysisSession(object):
                     url, title = tab_current_urls.get(tab_id, ('', ''))
                     stack = tab_nav_stacks.get(tab_id, {})
                     for _, _, when in stack.values():
-                        if isinstance(when, datetime.datetime) and (latest is None or when > latest):
+                        if isinstance(when, datetime.datetime) and (
+                                latest is None or utc_instant(when) > utc_instant(latest)):
                             latest = when
                     group = tab_groups.get(tab.get('group_token'), {}).get('title') if tab.get('group_token') else None
                     tab_record = {
@@ -4365,7 +4398,7 @@ class AnalysisSession(object):
                         ((tid, t) for tid, t in session.get('closed_tabs', {}).items()
                          if t.get('window_id') == window_id),
                         key=lambda x: (x[1].get('closed_at') is None,
-                                       x[1].get('closed_at') or 0, x[0])):
+                                       utc_instant(x[1].get('closed_at')) or 0, x[0])):
                     url, title = tab_current_urls.get(tab_id, ('', ''))
                     stack = tab_nav_stacks.get(tab_id, {})
                     closed_at = tab.get('closed_at')

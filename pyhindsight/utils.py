@@ -528,23 +528,89 @@ class MyEncoder(json.JSONEncoder):
             return obj.__dict__
 
 
+# The units to_datetime can be told a number is in: epoch, timedelta argument, precision.
+_TIMESTAMP_UNITS = {
+    'webkit_us': (WEBKIT_EPOCH, 'microseconds', 'us'),
+    'unix_us': (UNIX_EPOCH, 'microseconds', 'us'),
+    'unix_ms': (UNIX_EPOCH, 'milliseconds', 'ms'),
+    'unix_s': (UNIX_EPOCH, 'seconds', 's'),
+}
+
+
 def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
-                none_on_failure=False):
+                none_on_failure=False, unit=None):
     """Convert a variety of timestamp formats to a datetime object.
 
-    If none_if_unset is True, the common Chrome "unset" sentinels -- 0 and the
-    all-ones value (0xffffffffffffffff / UINT64_MAX) -- return None instead of being
-    converted to 1601/1970 or datetime.max. Off by default to preserve existing behavior
-    (callers and the Timeline rely on 0 -> epoch, and sorting requires a real datetime).
+    A value ends up one of three ways:
 
-    If none_on_failure is True, a value that cannot be converted at all returns None
-    rather than the epoch. The epoch is a real date that browsers do record, so using it
-    as the "could not parse" marker makes a genuine 1970 timestamp indistinguishable from
-    a corrupt one. Callers that opt in should keep the raw value themselves -- None says
-    only that no time could be read, not what was actually stored.
+    - It converts, and the datetime is returned.
+    - It is too far in the future: past what a datetime can hold (the end of year 9999),
+      in UTC or once moved to `timezone`. Cookies set to never expire are the usual
+      case. The latest time that fits is returned in its place, so that it still reads
+      and sorts as the far future.
+    - It can't be read as a time at all, and the 1970 epoch is returned.
+
+    A datetime with no timezone is taken as UTC.
+
+    Pass `unit` ('webkit_us', 'unix_us', 'unix_ms' or 'unix_s') when the source's format
+    says what the number is. Without it the unit is guessed from the number's size, which
+    only works for some ranges of dates: Unix microseconds and milliseconds, for example,
+    are recognized from mid-2010 to early 2049 and are unreadable outside that. With a unit,
+    None (the source has no value) returns None, rather than the 1970 stand-in.
+
+    Each flag changes one thing:
+
+    - none_on_failure returns None in place of both stand-ins (year 9999 and 1970), since
+      either can pass for a time the browser recorded. Callers that opt in should keep
+      the raw value themselves: None says only that no time could be read, not what was
+      actually stored.
+    - quiet skips the log warning. It never changes what is returned.
+    - none_if_unset returns None for the common Chrome "unset" sentinels, 0 and the
+      all-ones value (0xffffffffffffffff / UINT64_MAX). Off by default to preserve
+      existing behavior (callers and the Timeline rely on 0 -> epoch).
+
+    For a field known to hold a time, the defaults suit: a bad value gets a stand-in and
+    a warning. To ask whether some value might be a time, pass quiet=True and
+    none_on_failure=True and skip it on None; the stand-ins would turn any large number
+    into a year 9999 event.
     """
-    def unconvertible():
-        return None if none_on_failure else datetime.datetime.fromtimestamp(0, datetime.UTC)
+    original = timestamp
+    if unit is not None and unit not in _TIMESTAMP_UNITS:
+        raise ValueError(f'unknown timestamp unit {unit!r}')
+    if unit is not None and timestamp is None:
+        return None
+
+    def unreadable(reason):
+        if not quiet:
+            log.warning(f'Exception parsing {original!r} to datetime: {reason}')
+        return None if none_on_failure else UNIX_EPOCH
+
+    def too_far_in_future():
+        if none_on_failure:
+            stand_in = None
+        else:
+            stand_in = datetime.datetime.max.replace(tzinfo=datetime.UTC)
+            if timezone is not None:
+                try:
+                    stand_in = stand_in.astimezone(timezone)
+                except OverflowError:
+                    # Ahead of UTC, local time reaches the end of year 9999 first.
+                    stand_in = datetime.datetime.max.replace(tzinfo=timezone)
+        if not quiet:
+            outcome = 'not used as a time' if stand_in is None else f'replaced with {stand_in}'
+            log.warning(f'Timestamp value {original!r} is too large to convert; {outcome}')
+        return stand_in
+
+    def in_timezone(converted):
+        if timezone is None:
+            return converted
+        try:
+            return converted.astimezone(timezone)
+        except OverflowError as e:
+            # Only a time within a day of either end of datetime's range gets here.
+            if converted.year == datetime.MAXYEAR:
+                return too_far_in_future()
+            return unreadable(e)
 
     try:
         if none_if_unset:
@@ -553,13 +619,15 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
             try:
                 if int(timestamp) in (0, 0xffffffffffffffff):
                     return None
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 pass  # not an integer-like value (e.g. a datetime or unparseable string)
 
         if isinstance(timestamp, datetime.datetime):
-            if timezone is not None:
-                return timestamp.astimezone(timezone)
-            return timestamp
+            # The vendored readers return UTC times with no timezone set. astimezone()
+            # would take one as local time on the machine running Hindsight.
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=datetime.UTC)
+            return in_timezone(timestamp)
 
         # Keep an integer as an integer. A WebKit microsecond value of today's size has
         # more digits than a double holds (float(13363303391354559) is ...560), and
@@ -572,73 +640,67 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
                 value = int(timestamp)
             except ValueError:
                 pass  # e.g. '1.5'; falls back to the float below
-
-        try:
-            timestamp = float(timestamp)
-        except Exception as e:
-            if not quiet:
-                log.warning(f'Exception parsing {timestamp} to datetime: {e}')
-            return unconvertible()
         if value is None:
-            value = timestamp
+            value = float(timestamp)
 
-        # The sub-second units below are added to their epoch as a timedelta, which takes
-        # an int exactly (and rounds a float to the nearest microsecond), rather than
-        # divided down to float seconds first.
+        if unit is not None:
+            epoch, step, precision = _TIMESTAMP_UNITS[unit]
+            try:
+                converted = with_precision(epoch + datetime.timedelta(**{step: value}), precision)
+            except OverflowError:
+                if value > 0:
+                    return too_far_in_future()
+                return unreadable('before year 1')
+            return in_timezone(converted)
+
+        # The units below are added to their epoch as a timedelta, which takes an int
+        # exactly (and rounds a float to the nearest microsecond), rather than divided
+        # down to float seconds first.
 
         # Each branch marks the result with its unit's precision (see with_precision).
 
         # Very big Webkit microseconds (18 digits), most often cookie expiry dates.
-        if timestamp >= MAX_CONVERTIBLE_WEBKIT_MICROSECONDS and not quiet:
-            new_timestamp = datetime.datetime.max
-            log.warning(f'Timestamp value {timestamp} is too large to convert; replaced with {datetime.datetime.max}')
+        if value >= MAX_CONVERTIBLE_WEBKIT_MICROSECONDS:
+            return too_far_in_future()
 
         # Webkit microseconds (17 digits)
-        elif timestamp > 12000000000000000:  # ts > 1981
-            new_timestamp = with_precision(
+        elif value > 12000000000000000:  # ts > 1981
+            converted = with_precision(
                 WEBKIT_EPOCH + datetime.timedelta(microseconds=value), 'us')
 
         # Epoch microseconds (16 digits)
-        elif 2500000000000000 > timestamp > 1280000000000000:  # 2049 > ts > 2010
-            new_timestamp = with_precision(
+        elif 2500000000000000 > value > 1280000000000000:  # 2049 > ts > 2010
+            converted = with_precision(
                 UNIX_EPOCH + datetime.timedelta(microseconds=value), 'us')
 
         # Epoch milliseconds (13 digits)
-        elif 2500000000000 > timestamp > 1280000000000:  # 2049 > ts > 2010
-            new_timestamp = with_precision(
+        elif 2500000000000 > value > 1280000000000:  # 2049 > ts > 2010
+            converted = with_precision(
                 UNIX_EPOCH + datetime.timedelta(milliseconds=value), 'ms')
 
         # Webkit milliseconds (14 digits)
-        elif 15000000000000 > timestamp > 12906777600000:  # 2076 > ts > 2009
-            new_timestamp = with_precision(
+        elif 15000000000000 > value > 12906777600000:  # 2076 > ts > 2009
+            converted = with_precision(
                 WEBKIT_EPOCH + datetime.timedelta(milliseconds=value), 'ms')
 
         # Webkit seconds (11 digits)
-        elif 15000000000 > timestamp >= 12900000000:  # 2076 > ts > 2009
-            new_timestamp = with_precision(
-                datetime.datetime.fromtimestamp(timestamp - 11644473600, datetime.UTC), 's')
+        elif 15000000000 > value >= 12900000000:  # 2076 > ts > 2009
+            converted = with_precision(
+                WEBKIT_EPOCH + datetime.timedelta(seconds=value), 's')
 
-        # Epoch seconds (10 digits typically, but could be less)
+        # Epoch seconds (10 digits typically, but could be less). A number that fits none
+        # of the units above lands here too, and is unreadable if it is past year 9999 as
+        # seconds. Not fromtimestamp(): its range depends on the OS, and on Windows it
+        # fails past about year 3000.
         else:
-            try:
-                new_timestamp = with_precision(
-                    datetime.datetime.fromtimestamp(timestamp, datetime.UTC), 's')
-            except OSError as e:
-                log.warning(f'Exception parsing {timestamp} to datetime: {e}; '
-                            f'common issue is value is too big for the OS to convert it')
-                return unconvertible()
+            converted = with_precision(
+                UNIX_EPOCH + datetime.timedelta(seconds=value), 's')
 
-        if timezone is not None:
-            try:
-                return new_timestamp.replace(tzinfo=datetime.UTC).astimezone(timezone)
-            except NameError:
-                return new_timestamp
-        else:
-            return new_timestamp
+        return in_timezone(converted)
+    except OverflowError:
+        return unreadable('out of range for every unit it could be in')
     except Exception as e:
-        if not quiet:
-            log.warning(f'Exception parsing {timestamp} to datetime: {e}')
-        return unconvertible()
+        return unreadable(e)
 
 
 def decode_page_transition(raw, versions=None):
@@ -774,13 +836,15 @@ def describe_exception(e):
 def iterate_leveldb_records(ldb_records, unparsed):
     """Yield the raw records of a RawLevelDb, one file at a time, reporting damage.
 
-    ccl_leveldb skips damage in a .log file and reads on, as LevelDB does, listing
+    ccl_leveldb skips damage in a .log file and reads on, as LevelDB does, and skips
+    an unreadable data block in a table (.ldb) file and reads the next one, listing
     each skip in the file's `damage`; a file with any is reported as an unparsed
     source after its readable records are yielded. Zero-filled space, which Chrome
     leaves at the end of a .log file after an abrupt shutdown, holds no records and
-    is not damage. A table (.ldb) file can still raise, and raised from
-    RawLevelDb.iterate_records_raw() that would end the run; instead the records
-    read before it are kept, the file is reported, and the remaining files are read.
+    is not damage. A table file whose index or footer is damaged can still raise, and
+    raised from RawLevelDb.iterate_records_raw() that would end the run; instead the
+    records read before it are kept, the file is reported, and the remaining files
+    are read.
     """
     # Same order as RawLevelDb.iterate_records_raw(), which offers no per-file hook.
     for ldb_file in sorted(ldb_records._files, key=lambda f: f.file_no):
@@ -788,6 +852,12 @@ def iterate_leveldb_records(ldb_records, unparsed):
             yield from ldb_file
         except (ValueError, IndexError, struct.error) as e:
             unparsed.source(ldb_file.path, f'damaged LevelDB data ({describe_exception(e)})')
+            continue
+        except OSError as e:
+            # ccl opens each file by name when it is read, not when the LevelDB is opened,
+            # so a file removed in between (Chrome compacting a live profile read with
+            # --no-copy) fails here. Report it and read the other files.
+            unparsed.source(ldb_file.path, f'LevelDB file could not be read ({describe_exception(e)})')
             continue
         damage = getattr(ldb_file, 'damage', None)
         if damage:

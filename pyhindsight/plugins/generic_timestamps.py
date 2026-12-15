@@ -46,7 +46,7 @@ def find_labelled_timestamp(value):
 
 
 def plugin(analysis_session=None):
-    from pyhindsight.utils import friendly_date
+    from pyhindsight.utils import friendly_date, to_datetime
     import re
     if analysis_session is None:
         return
@@ -58,14 +58,15 @@ def plugin(analysis_session=None):
     def decode(item, value):
         """Set an interpretation if the value looks like a timestamp. Returns 1 if it did."""
         m = re.search(timestamp_re, value)
-        if m:
-            item.interpretation = friendly_date(int(m.group(0))) + ' [potential timestamp]'
-            return 1
-        ls_digits = find_labelled_timestamp(value)
-        if ls_digits:
-            item.interpretation = friendly_date(int(ls_digits)) + ' [potential timestamp]'
-            return 1
-        return 0
+        digits = m.group(0) if m else find_labelled_timestamp(value)
+        if not digits:
+            return 0
+        # This is a guess, so digits that don't convert are not called a timestamp.
+        guess = to_datetime(int(digits), quiet=True, none_on_failure=True)
+        if guess is None:
+            return 0
+        item.interpretation = friendly_date(guess) + ' [potential timestamp]'
+        return 1
 
     for item in analysis_session.parsed_artifacts:
         if item.row_type.startswith(artifactTypes):

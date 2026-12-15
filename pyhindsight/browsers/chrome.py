@@ -22,7 +22,7 @@ from pyhindsight.lib.ccl_vendored import CCL_CHROMIUM_READER_COMMIT
 
 from pyhindsight.browsers import chromium_schema_versions
 from pyhindsight.browsers.webbrowser import (
-    ParseFailures, ParseResult, WebBrowser, timeline_sort_key)
+    ParseFailures, ParseResult, WebBrowser, timeline_sort_key, utc_instant, versions_for_schema)
 from pyhindsight import chrome_enums, utils
 from pyhindsight import content_encoding as body_decoder
 
@@ -77,48 +77,19 @@ INDEXEDDB_MAX_RECORDS_PER_STORE = 500_000
 def chrome_versions_for_schema(database, schema_version, schema_versions=None):
     """The Chrome versions that leave 'database' with 'schema_version' in its meta table.
 
-    Chrome migrates a database to its own schema version when it opens it and records that
-    version in the database's meta table, so a match is the newest Chrome that opened the
-    file. A version between two releases' versions was written by a pre-release (canary,
-    dev or beta) build of the later release, and maps to that release.
+    See versions_for_schema, which says what it does with a version it can't match.
 
     The data starts at Chrome 3, where Chromium's release tags do, so a version the oldest
     release writes also maps to Chrome 1 and 2, which may have written it too.
-
-    Returns None when the data can't place the version: a database it doesn't cover, or a
-    version older than it goes back. A version newer than any in the data maps to the
-    newest Chrome version the data has, with a warning that the data is out of date.
     """
     if schema_versions is None:
         schema_versions = chromium_schema_versions.SCHEMA_VERSIONS
-    if schema_version is None:
-        return None
-
-    releases = [(chrome_version, schema_versions[chrome_version][database])
-                for chrome_version in sorted(schema_versions) if database in schema_versions[chrome_version]]
-    if not releases:
-        return None
-
-    matches = []
-    previous = None
-    for chrome_version, release_schema_version in releases:
-        if schema_version == release_schema_version or \
-                (previous is not None and previous < schema_version < release_schema_version):
-            matches.append(chrome_version)
-        previous = release_schema_version
-    if matches:
+    matches = versions_for_schema(database, schema_version, schema_versions, 'Chrome')
+    if matches and schema_versions:
         oldest = min(schema_versions)
-        if matches[0] == releases[0][0] == oldest:
+        if matches[0] == oldest:
             matches = list(range(1, oldest)) + matches
-        return matches
-
-    newest_version, newest_schema_version = releases[-1]
-    if schema_version > newest_schema_version:
-        log.warning(f'{database} has schema version {schema_version}, newer than any Chrome release this '
-                    f'version of Hindsight knows (Chrome {newest_version}, schema version {newest_schema_version}). '
-                    f'Reporting it as Chrome {newest_version}; a newer Hindsight may place it exactly.')
-        return [newest_version]
-    return None
+    return matches
 
 
 def iterate_cache_entries(profile, decompress=True):
@@ -137,19 +108,27 @@ def iterate_cache_entries(profile, decompress=True):
     pyhindsight/lib only changes when tools/vendor_ccl.py is run, and
     tests/test_cache_entry_isolation.py checks the helpers are still there with the
     arguments used here.
+
+    The cache is closed when the walk ends, however it ends. A blockfile cache keeps its
+    data_N files open once it has read them, and the bundled ccl's
+    ChromiumProfileFolder.close() does not close the cache, so without this the files
+    stay open (and on Windows cannot be deleted) until the folder is garbage collected.
     """
     profile._lazy_load_cache()
     cache = getattr(profile, '_cache', None)
     if cache is None:
         return
-    for key in cache.cache_keys():
-        try:
-            entries = list(profile._yield_cache_record(key, decompress, False))
-        except Exception as e:
-            yield key, None, e
-            continue
-        for entry in entries:
-            yield key, entry, None
+    try:
+        for key in cache.cache_keys():
+            try:
+                entries = list(profile._yield_cache_record(key, decompress, False))
+            except Exception as e:
+                yield key, None, e
+                continue
+            for entry in entries:
+                yield key, entry, None
+    finally:
+        cache.close()
 
 
 def log_unknown_download_codes(unknown_codes):
@@ -1424,15 +1403,11 @@ class Chrome(WebBrowser):
                         document_type = self.shortcut_document_type(row.get('document_type'))
                         transition = utils.decode_page_transition(row.get('transition'))
                         # An unreadable time stays empty rather than becoming the 1970 epoch.
+                        # quiet because the warning below says which row it was.
                         raw_time = row.get('last_access_time')
-                        # to_datetime turns a value too large to convert into datetime.max
-                        # (year 9999) rather than failing, which would read as a real time.
-                        try:
-                            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
-                        except (TypeError, ValueError, OverflowError):
-                            too_large = False
-                        last_access = None if too_large else utils.to_datetime(
-                            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
+                        last_access = utils.to_datetime(
+                            raw_time, self.timezone, quiet=True, none_if_unset=True,
+                            none_on_failure=True)
                         if last_access is None and raw_time not in (None, 0, 0xffffffffffffffff):
                             log.warning(f' - Shortcut row {position} (id {row.get("id")}): '
                                         f'could not read last_access_time {raw_time!r}')
@@ -1716,16 +1691,11 @@ class Chrome(WebBrowser):
         if isinstance(redirects, str) and redirects.split() == [row.get('url')]:
             redirects = None
         # An unreadable time stays empty rather than becoming the 1970 epoch, and the
-        # stored value is kept so it is not lost.
+        # stored value is kept so it is not lost. quiet because the warning below says
+        # which row it was.
         raw_time = row.get('last_updated')
-        # to_datetime turns a value too large to convert into datetime.max (year 9999)
-        # rather than failing, which would read as a real time here.
-        try:
-            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
-        except (TypeError, ValueError, OverflowError):
-            too_large = False
-        last_updated = None if too_large else utils.to_datetime(
-            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
+        last_updated = utils.to_datetime(
+            raw_time, self.timezone, quiet=True, none_if_unset=True, none_on_failure=True)
         unreadable_time = None
         if last_updated is None and raw_time not in (None, 0, 0xffffffffffffffff):
             unreadable_time = raw_time
@@ -2474,7 +2444,7 @@ class Chrome(WebBrowser):
                 stack = tab_nav_stacks.setdefault(item.session_id, {})
                 # Keep the latest entry for each nav_index (by timestamp)
                 existing = stack.get(item.nav_index)
-                if existing is None or item.timestamp > existing[2]:
+                if existing is None or utc_instant(item.timestamp) > utc_instant(existing[2]):
                     stack[item.nav_index] = (item.url, item.title or '', item.timestamp)
 
         # Derive current URL per tab from selected_nav_index
@@ -2998,8 +2968,11 @@ class Chrome(WebBrowser):
             # Prefer first_install_time; fall back to legacy install_time.
             raw_install = v.get('first_install_time') or v.get('install_time')
             raw_update = v.get('last_update_time')
-            install_dt = utils.to_datetime(raw_install, self.timezone, quiet=True) if raw_install else None
-            update_dt = utils.to_datetime(raw_update, self.timezone, quiet=True) if raw_update else None
+            # An unreadable time is left off (and logged) rather than shown as 1970 or 9999.
+            install_dt = utils.to_datetime(
+                raw_install, self.timezone, none_on_failure=True) if raw_install else None
+            update_dt = utils.to_datetime(
+                raw_update, self.timezone, none_on_failure=True) if raw_update else None
 
             name = manifest.get('name')
 
@@ -3684,8 +3657,10 @@ class Chrome(WebBrowser):
             if isinstance(raw_value, (list, dict)):
                 return
 
-            parsed_timestamp = utils.to_datetime(raw_value, timezone=self.timezone, quiet=True)
-            if parsed_timestamp < timestamp_floor:
+            # Most preferences are not times, so one that doesn't convert is just skipped.
+            parsed_timestamp = utils.to_datetime(
+                raw_value, timezone=self.timezone, quiet=True, none_on_failure=True)
+            if parsed_timestamp is None or parsed_timestamp < timestamp_floor:
                 return
 
             pref_item = Chrome.PreferenceItem(
@@ -4592,6 +4567,15 @@ class Chrome(WebBrowser):
             if not results:
                 return None
             unparsed.source(source_item, f'cache stopped being readable part way through ({utils.describe_exception(e)})')
+        finally:
+            # Ends the walk now if it stopped early, which closes the cache's files.
+            cache_items.close()
+
+        # A simple cache file ccl could not open (truncated or zeroed) is left out of its
+        # index, so its entry never reaches the walk above. ccl lists those files instead
+        # of failing the whole cache; report each so the artifact shows as partial.
+        for file_name, reason in getattr(getattr(profile, '_cache', None), 'skipped_files', ()):
+            unparsed.record(file_name, f'cache file could not be opened ({reason})')
 
         if phantom_locations:
             log.info(f' - {phantom_locations} cache locations named a file not present in '
@@ -4657,7 +4641,10 @@ class Chrome(WebBrowser):
 
         if ldb_records:
             for record in utils.iterate_leveldb_records(ldb_records, unparsed):
-                user_key = record.user_key.decode()
+                # Keys and values are UTF-8 JSON when intact. Bytes that aren't (a
+                # damaged file, where ccl reads on past a bad block) are kept as \xNN
+                # escapes so the row stays and shows what is on disk.
+                user_key = record.user_key.decode('utf-8', 'backslashreplace')
                 ext_id = None
                 ext_name = ""
                 m = re.fullmatch(r'([a-p]{32})\.(.*)$', user_key)
@@ -4669,7 +4656,7 @@ class Chrome(WebBrowser):
                     ext_name = self.get_extension_name_from_id(ext_id)
 
                 parsed = Chrome.ExtensionStorageItem(
-                    profile=self.profile_path, extension_id=ext_id, extension_name=ext_name, key=user_key, value=record.value.decode(),
+                    profile=self.profile_path, extension_id=ext_id, extension_name=ext_name, key=user_key, value=record.value.decode('utf-8', 'backslashreplace'),
                     seq=record.seq, state=record.state.name, source_path=str(record.origin_file), offset=record.offset,
                     was_compressed=record.was_compressed)
                 parsed.row_type = dir_name.lower()
@@ -4965,9 +4952,9 @@ class Chrome(WebBrowser):
 
             if ldb_records:
                 for record in utils.iterate_leveldb_records(ldb_records, unparsed):
-                    user_key = record.user_key.decode()
+                    user_key = record.user_key.decode('utf-8', 'backslashreplace')
                     parsed = Chrome.ExtensionStorageItem(
-                        profile=self.profile_path, extension_id=ext_id, extension_name=self.get_extension_name_from_id(ext_id), key=user_key, value=record.value.decode(),
+                        profile=self.profile_path, extension_id=ext_id, extension_name=self.get_extension_name_from_id(ext_id), key=user_key, value=record.value.decode('utf-8', 'backslashreplace'),
                         seq=record.seq, state=record.state.name, source_path=str(record.origin_file),
                         offset=record.offset, was_compressed=record.was_compressed)
                     parsed.row_type = dir_name.lower()
@@ -5928,13 +5915,26 @@ class Chrome(WebBrowser):
         with open(ts_file_path, encoding='utf-8', errors='replace') as f:
             ts_json = json.loads(f.read())
 
-            # As of now (2021), there are two versions of the TransportSecurity JSON file.
-            # Version 2 has a top-level "version" key (with a value of 2), and version 1
-            # has the HSTS domain hashes as top-level keys.
-
-            # Version 2
-            if ts_json.get('version'):
-                assert ts_json['version'] == 2, '"2" is only supported value for "version"'
+            # There are two versions of the TransportSecurity JSON file. Version 1 has no
+            # "version" key and has the HSTS domain hashes as top-level keys. Version 2
+            # (Chrome 85, 2020) has "version": 2 and the entries in an "sts" list; it is
+            # still current. Chrome stopped reading version 1 in 2021, and its
+            # TransportSecurityPersister::Deserialize loads nothing unless "version" is
+            # exactly 2.
+            version = ts_json.get('version')
+            if version not in (None, 2):
+                # A version this reader does not know: the entry format is unknown, so
+                # read none of them instead of half-reading a future format, as Chrome
+                # does. Returning None (not 0) keeps "could not read this file" apart
+                # from "read it and it held nothing", the same as the
+                # undetermined-version branch below. Recording the reason puts it on the
+                # artifact's summary line, not only in this warning. Validating profile
+                # bytes with assert also made -O change the behaviour.
+                log.warning(f'Transport Security file has unsupported version {version!r}; '
+                            'HSTS entries were not read')
+                utils.note_open_failure(self, path, dir_name, f'unsupported version {version!r}')
+                return None
+            elif version == 2:
                 hsts = ts_json['sts']
 
                 for item in hsts:

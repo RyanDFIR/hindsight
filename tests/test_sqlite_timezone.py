@@ -55,6 +55,7 @@ class TestTimestampsCarryTheirOffset(unittest.TestCase):
         winter = datetime.datetime(2024, 1, 15, 12, tzinfo=datetime.UTC).astimezone(NEW_YORK)
         [value] = write_sqlite([_url_item(winter)])
         con = sqlite3.connect(':memory:')
+        self.addCleanup(con.close)
         self.assertEqual('2024-01-15 12:00:00', con.execute('SELECT datetime(?)', (value,)).fetchone()[0])
 
     def test_the_sources_precision_is_kept(self):

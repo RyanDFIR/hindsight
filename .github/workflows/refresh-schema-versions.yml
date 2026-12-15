@@ -1,13 +1,13 @@
-# Keeps pyhindsight/browsers/chromium_schema_versions.py current. Hindsight maps each
-# database's meta.version to Chrome versions with that table, and Chrome ships a new
-# version every two weeks, so a table that isn't refreshed soon stops recognizing new
-# profiles.
+# Keeps pyhindsight/browsers/chromium_schema_versions.py and firefox_schema_versions.py
+# current. Hindsight maps each database's schema version to browser versions with those
+# tables, and Chrome ships a new version every two weeks, so a table that isn't refreshed
+# soon stops recognizing new profiles.
 #
 # Weekly, on Wednesday morning UTC, because Chrome's stable releases usually go out on
 # Tuesday.
 #
 # The job keeps one pull request open rather than opening one a week. Each run starts
-# from main, rewrites the table, and force-pushes the same branch, so the pull request
+# from main, rewrites the tables, and force-pushes the same branch, so the pull request
 # always shows everything that changed since main. Nothing merges on its own.
 #
 # Two GitHub limits shape this:
@@ -17,10 +17,10 @@
 #   pull request would arrive with no test runs. workflow_dispatch is the exception, so
 #   the job starts the unit and corpus tests on the branch itself.
 #
-# The script exits 1 when Chromium has moved a source file it reads. The job still opens
+# The scripts exit 1 when a source file they read has moved. The job still opens
 # the pull request with what it could read, then fails, so the failure notice goes out
 # and the log says which database needs a new path.
-name: Refresh Chrome schema versions
+name: Refresh browser schema versions
 
 on:
   schedule:
@@ -49,12 +49,14 @@ jobs:
           python-version: '3.14'
 
       # Standard library only, plus git for listing tags, so there is nothing to install.
-      - name: Read new Chrome releases
+      - name: Read new Chrome and Firefox releases
         id: refresh
         run: |
           set +e
-          python tools/update_chromium_schema_versions.py > refresh.txt 2>&1
-          echo "status=$?" >> "$GITHUB_OUTPUT"
+          status=0
+          python tools/update_chromium_schema_versions.py > refresh.txt 2>&1 || status=1
+          python tools/update_firefox_schema_versions.py >> refresh.txt 2>&1 || status=1
+          echo "status=$status" >> "$GITHUB_OUTPUT"
           cat refresh.txt
 
       - name: Open or update the pull request
@@ -62,18 +64,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if git diff --quiet; then
-            echo 'The table is already current.'
+            echo 'The tables are already current.'
             exit 0
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git switch -c "$BRANCH"
-          git commit -am 'Refresh the Chrome schema versions'
+          git commit -am 'Refresh the browser schema versions'
           git push --force origin "$BRANCH"
 
           {
-            echo 'Weekly refresh of pyhindsight/browsers/chromium_schema_versions.py from'
-            echo "Chromium's release tags, by tools/update_chromium_schema_versions.py."
+            echo 'Weekly refresh of the Chrome and Firefox schema versions in pyhindsight/browsers/'
+            echo 'from their release tags, by the update_*_schema_versions.py scripts in tools/.'
             echo
             echo 'What changed since main:'
             echo
@@ -85,7 +87,8 @@ jobs:
             gh pr edit "$BRANCH" --body-file body.md
           else
             gh pr create --head "$BRANCH" --base main \
-              --title 'Refresh the Chrome schema versions' --body-file body.md
+              --title 'Refresh the browser schema versions' --body-file body.md \
+              --label ignore-for-release
           fi
 
           gh workflow run tests.yml --ref "$BRANCH"
@@ -94,5 +97,5 @@ jobs:
       - name: Fail if a database could not be read
         if: steps.refresh.outputs.status != '0'
         run: |
-          echo 'The script could not read every database; see "Read new Chrome releases" above.'
+          echo 'The script could not read every database; see "Read new Chrome and Firefox releases" above.'
           exit 1

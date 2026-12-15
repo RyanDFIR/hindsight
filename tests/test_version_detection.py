@@ -118,7 +118,7 @@ class TestChromeVersionsForSchema(unittest.TestCase):
         self.assertEqual([13], self.lookup('History', 23))
 
     def test_a_version_newer_than_the_data_is_the_newest_release_with_a_warning(self):
-        with self.assertLogs('pyhindsight.browsers.chrome', level='WARNING'):
+        with self.assertLogs('pyhindsight.browsers.webbrowser', level='WARNING'):
             self.assertEqual([13], self.lookup('History', 30))
 
     def test_what_the_data_cannot_place_is_none(self):
