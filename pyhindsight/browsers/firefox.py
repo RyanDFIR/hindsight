@@ -381,6 +381,14 @@ class Firefox(WebBrowser):
         finally:
             conn.close()
 
+    @staticmethod
+    def _table_columns(cursor, table):
+        try:
+            cursor.execute(f"PRAGMA table_info({table})")
+            return {r['name'] for r in cursor.fetchall()}
+        except Exception:
+            return set()
+
     def get_cookies(self, path, database='cookies.sqlite'):
         # Firefox cookies are unencrypted at rest. Emit separate (created)
         # and (accessed) rows like the Chrome parser does.
@@ -393,11 +401,16 @@ class Firefox(WebBrowser):
 
         try:
             cursor = conn.cursor()
+            cols = self._table_columns(cursor, 'moz_cookies')
+            select_cols = [
+                'name', 'value', 'host', 'path', 'expiry', 'lastAccessed',
+                'creationTime', 'isSecure', 'isHttpOnly',
+            ]
+            if not cols or 'sameSite' in cols:
+                select_cols.append('sameSite')
             try:
                 cursor.execute(
-                    "SELECT name, value, host, path, expiry, lastAccessed, creationTime, "
-                    "       isSecure, isHttpOnly, sameSite "
-                    "FROM moz_cookies"
+                    f"SELECT {', '.join(select_cols)} FROM moz_cookies"
                 )
             except Exception as e:
                 log.error(f' - Could not query cookies: {e}')
@@ -614,12 +627,31 @@ class Firefox(WebBrowser):
 
         try:
             cursor = conn.cursor()
-            try:
-                cursor.execute(
+            table = 'moz_perms'
+            cols = self._table_columns(cursor, 'moz_perms')
+            if not cols:
+                hosts_cols = self._table_columns(cursor, 'moz_hosts')
+                if hosts_cols:
+                    table = 'moz_hosts'
+                    cols = hosts_cols
+
+            if cols:
+                origin_col = 'origin' if 'origin' in cols else (
+                    'host AS origin' if 'host' in cols else 'origin'
+                )
+                select_cols = [origin_col, 'type', 'permission']
+                for optional in ('expireType', 'expireTime', 'modificationTime'):
+                    if optional in cols:
+                        select_cols.append(optional)
+                query = f"SELECT {', '.join(select_cols)} FROM {table}"
+            else:
+                query = (
                     "SELECT origin, type, permission, expireType, expireTime, "
                     "       modificationTime "
                     "FROM moz_perms"
                 )
+            try:
+                cursor.execute(query)
             except Exception as e:
                 log.error(f' - Could not query permissions: {e}')
                 return None
@@ -3006,14 +3038,19 @@ class Firefox(WebBrowser):
                 except Exception:
                     pass
 
+                entry_cols = self._table_columns(cursor, 'entries')
+                select_cols = [
+                    'id', 'cache_id', 'request_method',
+                    'request_url_no_query', 'request_url_query',
+                    'request_referrer', 'response_status',
+                    'response_status_text', 'response_body_id',
+                ]
+                if not entry_cols or 'response_body_disk_size' in entry_cols:
+                    select_cols.append('response_body_disk_size')
+
                 try:
                     cursor.execute(
-                        'SELECT id, cache_id, request_method, '
-                        '       request_url_no_query, request_url_query, '
-                        '       request_referrer, response_status, '
-                        '       response_status_text, response_body_id, '
-                        '       response_body_disk_size '
-                        'FROM entries'
+                        f"SELECT {', '.join(select_cols)} FROM entries"
                     )
                 except Exception as e:
                     unparsed.source(f'{origin_folder}/cache/caches.sqlite',

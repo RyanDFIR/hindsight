@@ -332,5 +332,54 @@ class TestLocalStorage(unittest.TestCase):
             'http://localhost:8080')
 
 
+class TestCacheStorage(unittest.TestCase):
+    def test_reads_entries_when_response_body_disk_size_column_is_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = os.path.join(
+                tmp, 'storage', 'default', 'https+++example.com', 'cache')
+            os.makedirs(cache_dir)
+            db_path = os.path.join(cache_dir, 'caches.sqlite')
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                'CREATE TABLE storage (cache_id INTEGER, key BLOB)')
+            conn.execute(
+                'INSERT INTO storage VALUES (1, ?)',
+                ('v1'.encode('utf-16-le'),))
+            conn.execute(
+                'CREATE TABLE response_headers ('
+                'entry_id INTEGER, name TEXT, value TEXT)')
+            conn.execute(
+                "INSERT INTO response_headers VALUES (1, 'content-type', 'text/html')")
+            conn.execute(
+                'CREATE TABLE entries ('
+                'id INTEGER PRIMARY KEY, cache_id INTEGER, '
+                'request_method TEXT, request_url_no_query TEXT, '
+                'request_url_query TEXT, request_referrer TEXT, '
+                'response_status INTEGER, response_status_text TEXT, '
+                'response_body_id TEXT)')
+            conn.execute(
+                "INSERT INTO entries VALUES ("
+                "1, 1, 'GET', 'https://example.com/index.html', '', '', "
+                "200, 'OK', '')")
+            conn.commit()
+            conn.close()
+
+            ff = Firefox(tmp, no_copy=True, temp_dir=None,
+                         timezone=datetime.timezone.utc)
+            ff.parsed_artifacts = []
+            ff.parsed_storage = []
+            ff.preferences = []
+
+            reported = ff.get_cache_storage(tmp)
+
+        self.assertEqual(reported.count, 1)
+        self.assertFalse(reported.is_partial)
+        self.assertEqual(len(ff.parsed_artifacts), 1)
+        item = ff.parsed_artifacts[0]
+        self.assertEqual(item.url, 'https://example.com/index.html')
+        self.assertEqual(item.row_type, 'cache (Cache API)')
+        self.assertEqual(item.data_summary, 'text/html')
+
+
 if __name__ == '__main__':
     unittest.main()

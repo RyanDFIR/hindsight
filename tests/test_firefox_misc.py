@@ -1,5 +1,7 @@
 import datetime
 import os
+import sqlite3
+import tempfile
 import unittest
 
 from pyhindsight.browsers.firefox import Firefox
@@ -32,6 +34,73 @@ class TestFirefoxPermissions(unittest.TestCase):
         geo = rows[('https://example.com', 'geo')]
         self.assertEqual(geo.value, 'Allow')
         self.assertIn('At a specific time', geo.interpretation)
+
+    def test_permissions_legacy_moz_hosts_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, 'permissions.sqlite')
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                'CREATE TABLE moz_hosts ('
+                'id INTEGER PRIMARY KEY, host TEXT, type TEXT, '
+                'permission INTEGER, expireType INTEGER, expireTime INTEGER)')
+            conn.execute(
+                "INSERT INTO moz_hosts VALUES (1, 'example.org', 'cookie', 1, 0, 0)")
+            conn.execute(
+                "INSERT INTO moz_hosts VALUES (2, 'news.example.com', 'popup', 2, 1, 0)")
+            conn.commit()
+            conn.close()
+
+            ff = Firefox(tmp, no_copy=True, temp_dir=None,
+                         timezone=datetime.timezone.utc)
+            ff.parsed_artifacts = []
+            ff.parsed_storage = []
+            ff.preferences = []
+
+            reported = ff.get_permissions(tmp, 'permissions.sqlite')
+
+        self.assertEqual(reported, 2)
+        rows = {(a.url, a.key): a for a in ff.parsed_artifacts}
+        cookie_perm = rows[('example.org', 'cookie')]
+        self.assertEqual(cookie_perm.value, 'Allow')
+        self.assertEqual(cookie_perm.interpretation, 'Never')
+        self.assertEqual(
+            cookie_perm.timestamp,
+            datetime.datetime.fromtimestamp(0, datetime.timezone.utc))
+
+        popup_perm = rows[('news.example.com', 'popup')]
+        self.assertEqual(popup_perm.value, 'Deny')
+        self.assertEqual(popup_perm.interpretation, 'At session end')
+
+    def test_permissions_moz_perms_without_modification_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, 'permissions.sqlite')
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                'CREATE TABLE moz_perms ('
+                'id INTEGER PRIMARY KEY, origin TEXT, type TEXT, '
+                'permission INTEGER, expireType INTEGER, expireTime INTEGER)')
+            conn.execute(
+                "INSERT INTO moz_perms VALUES "
+                "(1, 'https://example.org', 'geo', 1, 0, 0)")
+            conn.commit()
+            conn.close()
+
+            ff = Firefox(tmp, no_copy=True, temp_dir=None,
+                         timezone=datetime.timezone.utc)
+            ff.parsed_artifacts = []
+            ff.parsed_storage = []
+            ff.preferences = []
+
+            reported = ff.get_permissions(tmp, 'permissions.sqlite')
+
+        self.assertEqual(reported, 1)
+        item = ff.parsed_artifacts[0]
+        self.assertEqual(item.url, 'https://example.org')
+        self.assertEqual(item.key, 'geo')
+        self.assertEqual(item.value, 'Allow')
+        self.assertEqual(
+            item.timestamp,
+            datetime.datetime.fromtimestamp(0, datetime.timezone.utc))
 
 
 class TestFirefoxPrefs(unittest.TestCase):

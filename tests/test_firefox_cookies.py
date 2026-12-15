@@ -1,5 +1,7 @@
 import datetime
 import os
+import sqlite3
+import tempfile
 import unittest
 
 from pyhindsight.browsers.firefox import Firefox
@@ -60,6 +62,43 @@ class TestFirefoxCookies(unittest.TestCase):
         session = session[0]
         self.assertFalse(session.persistent)
         self.assertIsNone(session.expires_utc)
+
+    def test_cookies_without_samesite_column(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, 'cookies.sqlite')
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                'CREATE TABLE moz_cookies ('
+                'id INTEGER PRIMARY KEY, name TEXT, value TEXT, host TEXT, '
+                'path TEXT, expiry INTEGER, lastAccessed INTEGER, '
+                'creationTime INTEGER, isSecure INTEGER, isHttpOnly INTEGER)')
+            created_us = int(REF_DT.timestamp() * 1_000_000)
+            accessed_us = created_us + 60_000_000
+            conn.execute(
+                "INSERT INTO moz_cookies VALUES ("
+                "1, 'sid', 'abc123', '.example.org', '/', 1736942400, ?, ?, 1, 1)",
+                (accessed_us, created_us))
+            conn.commit()
+            conn.close()
+
+            ff = Firefox(tmp, no_copy=True, temp_dir=None,
+                         timezone=datetime.timezone.utc)
+            ff.parsed_artifacts = []
+            ff.parsed_storage = []
+            ff.preferences = []
+
+            reported = ff.get_cookies(tmp, 'cookies.sqlite')
+
+        self.assertEqual(reported, 2)
+        created = [a for a in ff.parsed_artifacts if a.row_type == 'cookie (created)']
+        accessed = [a for a in ff.parsed_artifacts if a.row_type == 'cookie (accessed)']
+        self.assertEqual(len(created), 1)
+        self.assertEqual(len(accessed), 1)
+        self.assertEqual(created[0].name, 'sid')
+        self.assertEqual(created[0].value, 'abc123')
+        self.assertEqual(created[0].url, 'example.org')
+        self.assertTrue(created[0].secure)
+        self.assertTrue(created[0].httponly)
 
 
 if __name__ == '__main__':
