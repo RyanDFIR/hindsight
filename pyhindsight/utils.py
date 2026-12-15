@@ -555,7 +555,8 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
     Pass `unit` ('webkit_us', 'unix_us', 'unix_ms' or 'unix_s') when the source's format
     says what the number is. Without it the unit is guessed from the number's size, which
     only works for some ranges of dates: Unix microseconds and milliseconds, for example,
-    are recognized from mid-2010 to early 2049 and are unreadable outside that.
+    are recognized from mid-2010 to early 2049 and are unreadable outside that. With a unit,
+    None (the source has no value) returns None, rather than the 1970 stand-in.
 
     Each flag changes one thing:
 
@@ -576,6 +577,8 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
     original = timestamp
     if unit is not None and unit not in _TIMESTAMP_UNITS:
         raise ValueError(f'unknown timestamp unit {unit!r}')
+    if unit is not None and timestamp is None:
+        return None
 
     def unreadable(reason):
         if not quiet:

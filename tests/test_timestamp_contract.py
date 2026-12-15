@@ -5,6 +5,7 @@ as year 9999, as 1970 or as None depending on `quiet`, on the report's timezone 
 the operating system, so fixing it for one combination left another wrong.
 """
 import datetime
+import io
 import itertools
 import json
 import os
@@ -14,6 +15,7 @@ import types
 import unittest
 import zoneinfo
 
+from pyhindsight.analysis import AnalysisSession
 from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.firefox import Firefox
 from pyhindsight.browsers.webbrowser import timeline_sort_key, utc_instant
@@ -164,8 +166,10 @@ class TestKnownUnit(unittest.TestCase):
             for zone_name, zone in ZONES.items():
                 with self.subTest(unit=unit, zone=zone_name):
                     self.assertEqual(9999, to_datetime(10 ** 30, zone, quiet=True, unit=unit).year)
-                    for bad in (-10 ** 30, 'garbage', None):
+                    for bad in (-10 ** 30, 'garbage'):
                         self.assertEqual(EPOCH, to_datetime(bad, zone, quiet=True, unit=unit))
+                    self.assertIsNone(to_datetime(None, zone, unit=unit))
+                    self.assertIsNotNone(to_datetime(0, zone, unit=unit))
                     for bad in (10 ** 30, -10 ** 30, 'garbage', None):
                         self.assertIsNone(to_datetime(
                             bad, zone, quiet=True, none_on_failure=True, unit=unit))
@@ -176,6 +180,42 @@ class TestKnownUnit(unittest.TestCase):
 
 
 class TestCallers(unittest.TestCase):
+
+    def test_firefox_null_times_stay_empty(self):
+        con = sqlite3.connect(os.path.join(self.tmp, 'places.sqlite'))
+        con.execute('CREATE TABLE moz_places (id, url, title, visit_count, typed, hidden, '
+                    'last_visit_date, frecency)')
+        con.execute('CREATE TABLE moz_historyvisits (id, from_visit, place_id, visit_date, '
+                    'visit_type, session)')
+        con.execute('CREATE TABLE moz_bookmarks (id, type, fk, parent, title, dateAdded, '
+                    'lastModified, guid)')
+        con.execute("INSERT INTO moz_places VALUES (1, 'https://a.example/', 'A', 1, 0, 0, NULL, 1)")
+        con.execute('INSERT INTO moz_historyvisits VALUES (1, 0, 1, NULL, 1, 0)')
+        con.execute("INSERT INTO moz_bookmarks VALUES (3, 1, 1, 2, 'A', NULL, NULL, 'b')")
+        con.commit()
+        con.close()
+        con = sqlite3.connect(os.path.join(self.tmp, 'cookies.sqlite'))
+        con.execute('CREATE TABLE moz_cookies (name, value, host, path, expiry, lastAccessed, '
+                    'creationTime, isSecure, isHttpOnly, sameSite)')
+        con.execute("INSERT INTO moz_cookies VALUES ('n', 'v', '.a.example', '/', 0, NULL, NULL, 0, 0, 0)")
+        con.commit()
+        con.close()
+        firefox = Firefox(self.tmp, no_copy=True, temp_dir=None, timezone=UTC)
+        firefox.get_history(self.tmp, 'places.sqlite')
+        firefox.get_bookmarks(self.tmp, 'places.sqlite')
+        firefox.get_cookies(self.tmp, 'cookies.sqlite')
+        self.assertEqual([None] * 3, [i.timestamp for i in firefox.parsed_artifacts])
+
+        # Every output still writes the untimed rows.
+        session = AnalysisSession()
+        session.timezone = UTC
+        session.parsed_artifacts = firefox.parsed_artifacts
+        session.generate_excel(io.BytesIO())
+        session.generate_sqlite(os.path.join(self.tmp, 'out.sqlite'))
+        session.generate_jsonl(os.path.join(self.tmp, 'out.jsonl'))
+        con = sqlite3.connect(os.path.join(self.tmp, 'out.sqlite'))
+        self.assertEqual([(None,)] * 3, con.execute('SELECT timestamp FROM timeline').fetchall())
+        con.close()
 
     def test_firefox_dates_before_mid_2010(self):
         # A 2009 visit, bookmark and cookie, and a built-in add-on's 2000-01-01 install
