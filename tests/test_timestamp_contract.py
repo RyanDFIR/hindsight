@@ -66,6 +66,14 @@ class TestContract(unittest.TestCase):
                     self.assertEqual(loud, quiet)
                     self.assertIs(type(loud), type(quiet))
 
+    def test_warning_stays_on_one_line(self):
+        # The value comes from the profile, so a line break in it must not start a new log entry.
+        for value in ('garbage\n2026-01-01 forged entry', '9' * 40 + '\n'):
+            with self.subTest(value=value):
+                with self.assertLogs('pyhindsight.utils', 'WARNING') as logs:
+                    to_datetime(value, UTC)
+                self.assertNotIn('\n', logs.output[0])
+
     def test_time_that_fits_in_utc_but_not_in_the_zone(self):
         # One second before the end of year 9999. It converts, until it is moved ahead.
         value = MAX_CONVERTIBLE_WEBKIT_MICROSECONDS - 1_000_000

@@ -561,7 +561,7 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
 
     def unreadable(reason):
         if not quiet:
-            log.warning(f'Exception parsing {original} to datetime: {reason}')
+            log.warning(f'Exception parsing {original!r} to datetime: {reason}')
         return None if none_on_failure else UNIX_EPOCH
 
     def too_far_in_future():
@@ -577,7 +577,7 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
                     stand_in = datetime.datetime.max.replace(tzinfo=timezone)
         if not quiet:
             outcome = 'not used as a time' if stand_in is None else f'replaced with {stand_in}'
-            log.warning(f'Timestamp value {original} is too large to convert; {outcome}')
+            log.warning(f'Timestamp value {original!r} is too large to convert; {outcome}')
         return stand_in
 
     def in_timezone(converted):
