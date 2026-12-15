@@ -216,7 +216,9 @@ class Firefox(WebBrowser):
         """
         try:
             with open(os.path.join(path, 'compatibility.ini'), encoding='utf-8', errors='replace') as f:
-                match = re.search(r'^LastVersion=(\d+)\.(\S*)', f.read(), re.MULTILINE)
+                # At most four digits: int() raises on thousands of them, and a damaged file
+                # shouldn't stop the run.
+                match = re.search(r'^LastVersion=(\d{1,4})\.(\S*)', f.read(), re.MULTILINE)
         except FileNotFoundError:
             return None
         except OSError as e:

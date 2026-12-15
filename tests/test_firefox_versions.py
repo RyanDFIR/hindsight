@@ -82,6 +82,11 @@ class TestDetermineVersion(ProfileTest):
         self.write_last_version('12.0')
         self.assertEqual([12], self.detected().version)
 
+    def test_a_damaged_compatibility_ini_is_ignored(self):
+        self.make_schemas(places=53, cookies=11, permissions=11)
+        self.write_last_version('7' * 5000 + '.0')
+        self.assertEqual([74, 75, 76, 77, 78], self.detected().version)
+
     def test_a_version_the_databases_contradict_is_not_used(self):
         # Waterfox numbers its own releases; 6.0 is built on Firefox 115.
         self.make_schemas(places=74, cookies=12, permissions=12)
