@@ -541,6 +541,8 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
       and sorts as the far future.
     - It can't be read as a time at all, and the 1970 epoch is returned.
 
+    A datetime with no timezone is taken as UTC.
+
     Each flag changes one thing:
 
     - none_on_failure returns None in place of both stand-ins (year 9999 and 1970), since
@@ -602,6 +604,10 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
                 pass  # not an integer-like value (e.g. a datetime or unparseable string)
 
         if isinstance(timestamp, datetime.datetime):
+            # The vendored readers return UTC times with no timezone set. astimezone()
+            # would take one as local time on the machine running Hindsight.
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=datetime.UTC)
             return in_timezone(timestamp)
 
         # Keep an integer as an integer. A WebKit microsecond value of today's size has
