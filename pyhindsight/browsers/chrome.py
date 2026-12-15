@@ -1432,15 +1432,11 @@ class Chrome(WebBrowser):
                         document_type = self.shortcut_document_type(row.get('document_type'))
                         transition = utils.decode_page_transition(row.get('transition'))
                         # An unreadable time stays empty rather than becoming the 1970 epoch.
+                        # quiet because the warning below says which row it was.
                         raw_time = row.get('last_access_time')
-                        # to_datetime turns a value too large to convert into datetime.max
-                        # (year 9999) rather than failing, which would read as a real time.
-                        try:
-                            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
-                        except (TypeError, ValueError, OverflowError):
-                            too_large = False
-                        last_access = None if too_large else utils.to_datetime(
-                            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
+                        last_access = utils.to_datetime(
+                            raw_time, self.timezone, quiet=True, none_if_unset=True,
+                            none_on_failure=True)
                         if last_access is None and raw_time not in (None, 0, 0xffffffffffffffff):
                             log.warning(f' - Shortcut row {position} (id {row.get("id")}): '
                                         f'could not read last_access_time {raw_time!r}')
@@ -1724,16 +1720,11 @@ class Chrome(WebBrowser):
         if isinstance(redirects, str) and redirects.split() == [row.get('url')]:
             redirects = None
         # An unreadable time stays empty rather than becoming the 1970 epoch, and the
-        # stored value is kept so it is not lost.
+        # stored value is kept so it is not lost. quiet because the warning below says
+        # which row it was.
         raw_time = row.get('last_updated')
-        # to_datetime turns a value too large to convert into datetime.max (year 9999)
-        # rather than failing, which would read as a real time here.
-        try:
-            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
-        except (TypeError, ValueError, OverflowError):
-            too_large = False
-        last_updated = None if too_large else utils.to_datetime(
-            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
+        last_updated = utils.to_datetime(
+            raw_time, self.timezone, quiet=True, none_if_unset=True, none_on_failure=True)
         unreadable_time = None
         if last_updated is None and raw_time not in (None, 0, 0xffffffffffffffff):
             unreadable_time = raw_time
@@ -3006,8 +2997,11 @@ class Chrome(WebBrowser):
             # Prefer first_install_time; fall back to legacy install_time.
             raw_install = v.get('first_install_time') or v.get('install_time')
             raw_update = v.get('last_update_time')
-            install_dt = utils.to_datetime(raw_install, self.timezone, quiet=True) if raw_install else None
-            update_dt = utils.to_datetime(raw_update, self.timezone, quiet=True) if raw_update else None
+            # An unreadable time is left off (and logged) rather than shown as 1970 or 9999.
+            install_dt = utils.to_datetime(
+                raw_install, self.timezone, none_on_failure=True) if raw_install else None
+            update_dt = utils.to_datetime(
+                raw_update, self.timezone, none_on_failure=True) if raw_update else None
 
             name = manifest.get('name')
 
@@ -3692,8 +3686,10 @@ class Chrome(WebBrowser):
             if isinstance(raw_value, (list, dict)):
                 return
 
-            parsed_timestamp = utils.to_datetime(raw_value, timezone=self.timezone, quiet=True)
-            if parsed_timestamp < timestamp_floor:
+            # Most preferences are not times, so one that doesn't convert is just skipped.
+            parsed_timestamp = utils.to_datetime(
+                raw_value, timezone=self.timezone, quiet=True, none_on_failure=True)
+            if parsed_timestamp is None or parsed_timestamp < timestamp_floor:
                 return
 
             pref_item = Chrome.PreferenceItem(
