@@ -167,7 +167,7 @@ RELEASE_TAGS = {
 # {Firefox version: {database: schema version}}
 SCHEMA_VERSIONS = {
     13: {'places.sqlite': 19, 'cookies.sqlite': 4, 'permissions.sqlite': 2},
-    14: {'places.sqlite': 20, 'cookies.sqlite': 4, 'permissions.sqlite': 2},
+    14: {'places.sqlite': 21, 'cookies.sqlite': 4, 'permissions.sqlite': 2},
     15: {'places.sqlite': 21, 'cookies.sqlite': 4, 'permissions.sqlite': 2},
     16: {'places.sqlite': 21, 'cookies.sqlite': 4, 'permissions.sqlite': 2},
     17: {'places.sqlite': 21, 'cookies.sqlite': 4, 'permissions.sqlite': 3},
@@ -176,7 +176,7 @@ SCHEMA_VERSIONS = {
     20: {'places.sqlite': 21, 'cookies.sqlite': 5, 'permissions.sqlite': 3},
     21: {'places.sqlite': 21, 'cookies.sqlite': 5, 'permissions.sqlite': 3},
     22: {'places.sqlite': 22, 'cookies.sqlite': 5, 'permissions.sqlite': 3},
-    23: {'places.sqlite': 22, 'cookies.sqlite': 5, 'permissions.sqlite': 3},
+    23: {'places.sqlite': 23, 'cookies.sqlite': 5, 'permissions.sqlite': 3},
     24: {'places.sqlite': 23, 'cookies.sqlite': 5, 'permissions.sqlite': 3},
     25: {'places.sqlite': 23, 'cookies.sqlite': 5, 'permissions.sqlite': 3},
     26: {'places.sqlite': 23, 'cookies.sqlite': 5, 'permissions.sqlite': 3},

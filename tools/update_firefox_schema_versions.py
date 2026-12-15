@@ -79,6 +79,15 @@ TAG_PATTERNS = [
     re.compile(r'FIREFOX_AURORA_(?P<major>\d+)_BASE'),
 ]
 
+# {Firefox version: {database: schema version}} where the only tag there is predates a
+# schema change made later in that version's release cycle. Read from the release
+# branches in github.com/mozilla/gecko-dev: GECKO140_2012071314_RELBRANCH and
+# GECKO230_2013073013_RELBRANCH. The other versions from 13 to 45 match theirs.
+CORRECTIONS = {
+    14: {'places.sqlite': 21},
+    23: {'places.sqlite': 23},
+}
+
 # The oldest version with a tag at or after its own source. 4.0's betas are tagged too,
 # but 5 to 12 have nothing.
 OLDEST_VERSION = 13
@@ -151,6 +160,9 @@ def collect(release_tags, old):
             schema_versions[major][database] = version
             first, last = source_paths[database].get(path, (major, major))
             source_paths[database][path] = (min(first, major), max(last, major))
+    for major, row in CORRECTIONS.items():
+        if major in schema_versions:
+            schema_versions[major].update(row)
     return schema_versions, source_paths, unresolved
 
 

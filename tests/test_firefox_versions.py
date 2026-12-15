@@ -69,6 +69,15 @@ class TestDetermineVersion(ProfileTest):
         self.assertEqual([76], firefox.version)
         self.assertEqual('Firefox v76', firefox.browser_and_version())
 
+    def test_schema_changes_made_after_the_tag_a_version_was_read_at(self):
+        # Firefox 14 and 23 were released with the schema of the version after them.
+        for version, places, cookies, permissions in ((14, 21, 4, 2), (23, 23, 5, 3)):
+            with self.subTest(version=version):
+                self.setUp()
+                self.make_schemas(places=places, cookies=cookies, permissions=permissions)
+                self.write_last_version(f'{version}.0.1')
+                self.assertEqual([version], self.detected().version)
+
     def test_compatibility_ini_alone_is_enough(self):
         self.write_last_version('12.0')
         self.assertEqual([12], self.detected().version)
