@@ -296,16 +296,19 @@ class Firefox(WebBrowser):
             self.version_is_browser_version = False
             self.display_version = f'based on Firefox {self.display_version}'
 
-    def _execute_versioned_query(self, cursor, queries, artifact_name):
+    def _execute_versioned_query(self, cursor, queries, artifact_name, version=None):
         """Execute the right query from a {oldest Firefox version it works on: sql} dict.
 
-        As the Chrome parser does: pick the query for the detected Firefox version, then
-        fall back to older ones if it names a column or table the database doesn't have
-        (a partial profile, or a database Firefox hasn't migrated yet). Raises the last
-        error if none of them work.
+        Starts with the query for the newest Firefox version the profile could be from, or
+        'version' if given. A query that is too new fails and the next older one is tried,
+        but one that is too old works and silently leaves out the newer columns. If no
+        older query works either, the database is newer than the detected version, so the
+        newer queries are tried too. Raises the last error if none of them work.
         """
-        version = self.version[0] if self.version else max(queries)
-        candidates = sorted((v for v in queries if v <= version), reverse=True) or [min(queries)]
+        if version is None:
+            version = self.version[-1] if self.version else max(queries)
+        candidates = (sorted((v for v in queries if v <= version), reverse=True)
+                      + sorted(v for v in queries if v > version))
         for candidate in candidates:
             try:
                 cursor.execute(queries[candidate])
@@ -315,7 +318,7 @@ class Firefox(WebBrowser):
                 if candidate == candidates[-1]:
                     raise
                 log.warning(f' - {artifact_name} query for Firefox v{candidate} '
-                            f'failed ({e}); trying an older one')
+                            f'failed ({e}); trying another')
 
     def get_history(self, path, database='places.sqlite', row_type='url'):
         results = []
@@ -3049,7 +3052,8 @@ class Firefox(WebBrowser):
             return 0
 
         # Queries for different versions. Each origin's database is migrated only when the
-        # origin next uses it, so one profile can need more than one of these.
+        # origin next uses it, so one profile can need more than one of these, and the
+        # profile's version doesn't say which: each database is tried newest query first.
         queries = {
             # caches schema 29 added response_body_disk_size.
             122: ('SELECT id, cache_id, request_method, '
@@ -3125,7 +3129,8 @@ class Firefox(WebBrowser):
                     pass
 
                 try:
-                    self._execute_versioned_query(cursor, queries, 'Cache API')
+                    self._execute_versioned_query(
+                        cursor, queries, 'Cache API', version=max(queries))
                 except Exception as e:
                     unparsed.source(f'{origin_folder}/cache/caches.sqlite',
                                   f'entries unreadable ({e})')

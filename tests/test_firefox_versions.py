@@ -193,6 +193,19 @@ class TestPermissions(ProfileTest):
                                (1, 'example.com', 'geo', 1, 0, 0, None))
         self.assertIsNone(item.timestamp)
 
+    def test_a_database_newer_than_the_detected_version(self):
+        # places 30 is Firefox 41-47, permissions 12 is 96-149.
+        self.make_schemas(places=30, cookies=5)
+        self.write_last_version('41.0')
+        self.make_db('permissions.sqlite', 12,
+                     'CREATE TABLE moz_perms(id INTEGER PRIMARY KEY, origin TEXT, type TEXT, '
+                     'permission INTEGER, expireType INTEGER, expireTime INTEGER, modificationTime INTEGER);',
+                     [("INSERT INTO moz_perms VALUES (1, 'https://example.com', 'geo', 1, 0, 0, ?)",
+                       (1_700_000_000_000,))])
+        firefox = self.detected()
+        self.assertEqual([41], firefox.version)
+        self.assertEqual(1, firefox.get_permissions(self.profile, 'permissions.sqlite'))
+
     def test_no_known_table_is_a_failure(self):
         self.make_db('permissions.sqlite', 12)
         with self.assertLogs(LOGGER, level='ERROR'):
@@ -223,6 +236,20 @@ class TestCacheApi(ProfileTest):
         self.assertEqual((2, 0), (result.count, result.unparsed_sources))
         self.assertEqual({'https://new.example/a': '10 bytes', 'https://old.example/a': ''},
                          {item.url: item.data_summary for item in firefox.parsed_artifacts})
+
+    def test_the_size_is_read_whatever_version_was_detected(self):
+        # places 75 and cookies 12 are Firefox 118-123; the size column came in 122. Waterfox
+        # writes its own version number.
+        for schemas, last_version in (({'places': 75, 'cookies': 12}, None), ({}, '6.5.1')):
+            with self.subTest(schemas=schemas, last_version=last_version):
+                self.setUp()
+                self.make_schemas(**schemas)
+                if last_version:
+                    self.write_last_version(last_version)
+                self.make_origin('https+++a.example', [(1, 'https://a.example/a', self.BODY_ID, 10)], True)
+                firefox = self.detected()
+                firefox.get_cache_storage(self.profile)
+                self.assertEqual(['10 bytes'], [item.data_summary for item in firefox.parsed_artifacts])
 
     def test_a_body_of_unknown_size_is_not_called_no_body(self):
         self.make_origin('https+++a.example', [
