@@ -134,10 +134,10 @@ class TestChrome(LinkTestCase):
         (self.profile / 'Local Storage' / 'leveldb').mkdir(parents=True)
         scan = utils.outside_links
 
-        def unreadable(path, roots):
+        def unreadable(path, *args):
             if 'Local Storage' in path:
                 raise PermissionError(13, 'Invented: entry cannot be read')
-            return scan(path, roots)
+            return scan(path, *args)
 
         with mock.patch.object(utils, 'outside_links', unreadable):
             session = self.run_session()
@@ -180,6 +180,89 @@ class TestChrome(LinkTestCase):
     @staticmethod
     def cookies(browser, path, database, version):
         return 0
+
+    def make_network_and_copies(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        for folder in (self.profile, self.profile / 'Network'):
+            folder.mkdir(exist_ok=True)
+            con = sqlite3.connect(folder / 'Cookies')
+            con.execute(f'CREATE TABLE cookies(host_key, {folder.name.lower()}_column)')
+            con.close()
+            (folder / 'TransportSecurity').write_text('{"version": 2, "sts": []}', encoding='utf-8')
+
+    def browser(self):
+        browser = Chrome(str(self.profile))
+        browser.progress_mode = 'none'
+        with mock.patch.object(Chrome, 'get_cookies', autospec=True, side_effect=self.read_cookies):
+            browser.process()
+        return browser
+
+    @staticmethod
+    def read_cookies(browser, path, database, version):
+        con = utils.open_sqlite_db(browser, path, database)
+        if not con:
+            return None
+        con.close()
+        return 0
+
+    def assert_copies_parsed(self, browser, keys=('Cookies', 'HSTS')):
+        for key in keys:
+            self.assertEqual(0, browser.artifact_results[key].count)
+            self.assertEqual(ARTIFACT_STATUS_FAILED, browser.artifact_results[f'Network {key}'].status)
+        self.assertIn('default_column', browser.structure['Cookies']['cookies'])
+
+    def test_a_network_folder_that_cannot_be_listed_does_not_end_the_run(self):
+        self.make_network_and_copies()
+        network = utils.short_path(str(self.profile / 'Network'))
+        real = {name: getattr(os, name) for name in ('listdir', 'scandir')}
+
+        def denied(name):
+            def call(path='.'):
+                if utils.short_path(str(path)).startswith(network):
+                    raise PermissionError(13, 'Permission denied', str(path))
+                return real[name](path)
+            return call
+
+        real_open = open
+
+        def denied_open(path, *args, **kwargs):
+            if utils.short_path(str(path)).startswith(network):
+                raise PermissionError(13, 'Permission denied', str(path))
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(os, 'listdir', denied('listdir')), mock.patch.object(os, 'scandir', denied('scandir')), \
+                mock.patch('builtins.open', denied_open), \
+                mock.patch.object(shutil, 'copyfile', side_effect=self.copy_unless(network)):
+            browser = self.browser()
+        self.assert_copies_parsed(browser)
+        for key in ('Network Cookies', 'Network HSTS'):
+            self.assertIn('Permission denied', browser.artifact_results[key].detail)
+
+    @staticmethod
+    def copy_unless(folder):
+        real = shutil.copyfile
+
+        def copy(source, target):
+            if utils.short_path(str(source)).startswith(folder):
+                raise PermissionError(13, 'Permission denied', str(source))
+            return real(source, target)
+        return copy
+
+    def test_the_copies_beside_linked_network_files_are_parsed(self):
+        for name, key in (('Cookies', 'Cookies'), ('Cookies-wal', 'Cookies'), ('TransportSecurity', 'HSTS')):
+            with self.subTest(name):
+                shutil.rmtree(self.profile)
+                self.profile.mkdir()
+                self.make_network_and_copies()
+                at = self.profile / 'Network' / name
+                at.unlink(missing_ok=True)
+                (self.outside / name).write_bytes(b'')
+                self.link(at, self.outside / name)
+                browser = self.browser()
+                self.assertEqual(0, browser.artifact_results[key].count)
+                self.assertIn(f'{at} is a link to ', browser.artifact_results[f'Network {key}'].detail)
+                if key == 'Cookies':
+                    self.assertIn('default_column', browser.structure['Cookies']['cookies'])
 
     def test_a_linked_sidecar_of_a_file_that_has_none_is_ignored(self):
         make_history(self.profile / 'History', INSIDE_URL)
@@ -304,6 +387,38 @@ class TestFirefox(LinkTestCase):
                     self.assert_not_read(session, key, self.profile / 'storage')
                 link = self.profile / 'storage'
                 link.unlink() if link.is_symlink() else os.rmdir(link)
+
+    def test_a_link_in_one_kind_of_storage_leaves_the_others(self):
+        site = self.profile / 'storage' / 'default' / 'https+++inside.example'
+        for name in ('ls', 'idb', 'cache'):
+            (site / name).mkdir(parents=True)
+        for name, key in (('ls', 'Local Storage'), ('idb', 'IndexedDB'), ('cache', 'Cache API')):
+            with self.subTest(name):
+                link = site / name / 'invented'
+                self.link(link, self.outside, directory=True)
+                session = self.run_session()
+                self.assert_not_read(session, key, link)
+                for other in {'Local Storage', 'IndexedDB', 'Cache API'} - {key}:
+                    self.assertEqual(0, self.result(session, other).count)
+                link.unlink() if link.is_symlink() else os.rmdir(link)
+
+    def test_a_storage_folder_that_cannot_be_listed_is_reported(self):
+        folder = self.profile / 'storage' / 'default' / 'https+++inside.example' / 'ls'
+        folder.mkdir(parents=True)
+        scandir = os.scandir
+
+        def denied(path='.'):
+            if utils.short_path(str(path)) == str(folder):
+                raise PermissionError(13, 'Permission denied', str(path))
+            return scandir(path)
+
+        with mock.patch.object(os, 'scandir', denied):
+            session = self.run_session()
+        result = self.result(session, 'Local Storage')
+        self.assertTrue(result.is_partial)
+        self.assertEqual(1, result.unparsed_sources)
+        self.assertIn(f'{folder} could not be read', result.detail)
+        self.assertFalse(self.result(session, 'IndexedDB').is_partial)
 
     def test_a_linked_compatibility_ini_does_not_give_the_version(self):
         (self.outside / 'compatibility.ini').write_text(

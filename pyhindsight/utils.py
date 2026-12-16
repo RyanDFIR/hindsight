@@ -335,10 +335,11 @@ def outside_link(path, roots):
     return None
 
 
-def outside_links(path, roots):
+def outside_links(path, roots, unreadable=None):
     """[(link, target)] for links leaving `roots`, on the way to `path` or anywhere in it.
 
-    Links that stay inside `roots` are followed, as reading the directory would.
+    Links that stay inside `roots` are followed, as reading the directory would. A directory
+    that can't be listed is added to the list `unreadable`, as (directory, error).
     """
     found = outside_link(path, roots)
     if found:
@@ -351,8 +352,12 @@ def outside_links(path, roots):
         try:
             with os.scandir(directory) as entries:
                 entries = list(entries)
-        except OSError:
-            continue  # a file, or missing or unreadable, which its parser reports
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # missing, or a file
+        except OSError as e:
+            if unreadable is not None:
+                unreadable.append((directory, e))
+            continue
         for entry in entries:
             # The listing already says which entries are links of some kind, so a cache of
             # many thousand files isn't opened one file at a time to find out.

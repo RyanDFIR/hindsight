@@ -471,9 +471,11 @@ class ProcessingDisplay:
         self._row_started(display_label)
 
         detail = None
+        unreadable = []
         try:
-            links = [link for path in self._paths_read(args, reads)
-                     for link in self.browser.outside_links(path)]
+            paths = self._paths_read(args, reads)
+            links = [link for path in paths for link in self.browser.outside_links(path)]
+            unreadable = [folder for path in paths for folder in self.browser.unreadable_folders(path)]
         except OSError as e:
             # Whether the entry is a link is unknown, so nothing is read through it.
             detail = f'could not be checked for links that lead outside the input folder, so it was not read ({e})'
@@ -492,6 +494,15 @@ class ProcessingDisplay:
             self._row_finished(display_label, 'Failed', result)
             return
 
+        # Many parsers pass over a folder they can't list, which would read as an empty one.
+        folder_detail = None
+        for folder, error in unreadable:
+            log.warning(f' - {display_label}: {utils.short_path(folder)} could not be read ({error})')
+        if unreadable:
+            folder_detail = f'{utils.short_path(unreadable[0][0])} could not be read ({unreadable[0][1]})'
+            if len(unreadable) > 1:
+                folder_detail += f' (and {len(unreadable) - 1} more such folders)'
+
         sizes_before = self.browser.collection_sizes()
         self.browser.last_open_failure = None
         parser_error = None
@@ -507,6 +518,12 @@ class ProcessingDisplay:
             returned = None
         sizes_after = self.browser.collection_sizes()
         open_failure = self.browser.last_open_failure
+
+        if unreadable and parser_error is None and returned is not None:
+            if not isinstance(returned, ParseResult):
+                returned = ParseResult(returned, 0, 0)
+            if not returned.unparsed_sources:
+                returned = ParseResult(returned.count, len(unreadable), returned.unparsed_records)
 
         delivered = sum(max(0, sizes_after.get(name, 0) - sizes_before.get(name, 0))
                         for name in sizes_after)
@@ -529,7 +546,7 @@ class ProcessingDisplay:
             # The parser could not read its artifact. Recorded as a status, never as a
             # count of 0, so "could not read this" stays distinguishable from "read it
             # and found nothing".
-            detail = f'{open_failure[0]}: {open_failure[1]}' if open_failure else None
+            detail = folder_detail or (f'{open_failure[0]}: {open_failure[1]}' if open_failure else None)
             result = self.browser.record_artifact(
                 count_key, label=display_label, status=ARTIFACT_STATUS_FAILED,
                 detail=detail)
@@ -541,7 +558,8 @@ class ProcessingDisplay:
                 count_key, label=display_label, count=returned.count,
                 unparsed_sources=returned.unparsed_sources,
                 unparsed_records=returned.unparsed_records,
-                status=ARTIFACT_STATUS_PARTIAL if returned.is_partial else None)
+                status=ARTIFACT_STATUS_PARTIAL if returned.is_partial else None,
+                detail=folder_detail)
             cell = returned.count
         else:
             result = self.browser.record_artifact(
@@ -905,6 +923,7 @@ class WebBrowser(object):
         self.evidence_roots = [path for path in (self.profile_path, self.cache_path) if path]
         # {path: what utils.outside_links found}, as several artifacts can share a directory.
         self._outside_links = {}
+        self._unreadable_folders = {}
         # (read through, shown as) for any other directory a parser finds outside both,
         # such as a Firefox cache that Windows keeps beside the profile.
         self.display_path_aliases = []
@@ -1092,8 +1111,15 @@ class WebBrowser(object):
     def outside_links(self, path):
         """Links at, above or inside `path` that lead out of the evidence."""
         if path not in self._outside_links:
-            self._outside_links[path] = utils.outside_links(path, self.evidence_roots)
+            unreadable = []
+            self._outside_links[path] = utils.outside_links(path, self.evidence_roots, unreadable)
+            self._unreadable_folders[path] = unreadable
         return self._outside_links[path]
+
+    def unreadable_folders(self, path):
+        """(folder, error) for each folder at or inside `path` that can't be listed."""
+        self.outside_links(path)
+        return self._unreadable_folders[path]
 
     def collection_sizes(self):
         """{collection name: current size} for everything a parser can deliver into.

@@ -2495,6 +2495,16 @@ class Firefox(WebBrowser):
                         f'undecodable bytes are shown as \\x escapes')
             return data.decode(encoding, errors='backslashreplace')
 
+    def _storage_folders(self, storage_path, name):
+        """Each site's `name` folder in storage/default, so that a link in one kind of
+        storage doesn't stop the others from being read."""
+        if utils.outside_link(storage_path, self.evidence_roots):
+            return [storage_path]
+        try:
+            return [os.path.join(storage_path, origin, name) for origin in os.listdir(storage_path)]
+        except OSError:
+            return [storage_path]
+
     def get_local_storage(self, path):
         storage_root = os.path.join(path, 'storage', 'default')
         log.info(f'localStorage from {storage_root}:')
@@ -3351,19 +3361,19 @@ class Firefox(WebBrowser):
             if os.path.isdir(storage_path) or utils.outside_link(storage_path, self.evidence_roots):
                 driver.run(
                     'Local Storage records', 'Local Storage', self.get_local_storage,
-                    self.profile_path, reads=[storage_path],
+                    self.profile_path, reads=self._storage_folders(storage_path, 'ls'),
                     display_value='Local Storage records',
                     artifact='local-storage')
 
                 driver.run(
                     'IndexedDB records', 'IndexedDB', self.get_indexeddb,
-                    self.profile_path, reads=[storage_path],
+                    self.profile_path, reads=self._storage_folders(storage_path, 'idb'),
                     display_value='IndexedDB records',
                     artifact='indexeddb')
 
                 driver.run(
                     'Cache API records', 'Cache API', self.get_cache_storage,
-                    self.profile_path, reads=[storage_path],
+                    self.profile_path, reads=self._storage_folders(storage_path, 'cache'),
                     display_value='Cache API records',
                     artifact='cache-api')
 

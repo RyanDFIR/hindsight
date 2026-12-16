@@ -5901,6 +5901,37 @@ class Chrome(WebBrowser):
                 self.hsts_hashes[hashed_domain] = '.'.join(domain_parts)
                 domain_parts = domain_parts[1:]
 
+    def _list_network(self, network_path):
+        """(names in Network, those of Cookies and TransportSecurity that can't be read).
+
+        When Network itself can't be read (a link out of the evidence or to a folder that
+        wasn't copied with it, or one that can't be listed), both are named as if they were
+        there, so that each is reported.
+        """
+        files = {'Cookies': utils.SQLITE_SIDECAR_SUFFIXES, 'TransportSecurity': ('',)}
+        if not os.path.isdir(network_path) or utils.outside_link(network_path, self.evidence_roots):
+            return list(files), set(files)
+        try:
+            listing = os.listdir(network_path)
+        except OSError as e:
+            log.warning(f' - {network_path} could not be listed ({e})')
+            return list(files), set(files)
+
+        refused = set()
+        for name, suffixes in files.items():
+            if name not in listing:
+                continue
+            path = os.path.join(network_path, name)
+            if any(utils.outside_link(path + suffix, self.evidence_roots) for suffix in suffixes):
+                refused.add(name)
+                continue
+            try:
+                with open(path, 'rb'):
+                    pass
+            except OSError:
+                refused.add(name)
+        return listing, refused
+
     def get_transport_security(self, path, dir_name):
         result_list = []
 
@@ -6358,17 +6389,14 @@ class Chrome(WebBrowser):
         # Probe Network/ first: build_structure keeps the first copy of a database it sees,
         # and the parsers prefer Network/Cookies over a top-level Cookies when both exist.
         network_listing = []
-        # A link out of the evidence, or to a folder that wasn't copied with it. What it would
-        # hold is reported as not read, and the copies beside it are still parsed.
-        network_refused = False
+        # Files in Network that can't be read. Each is reported, and the copy beside Network
+        # is still parsed.
+        network_refused = set()
         if 'Network' in input_listing:
             network_path = os.path.join(self.profile_path, 'Network')
-            network_refused = (not os.path.isdir(network_path)
-                               or bool(utils.outside_link(network_path, self.evidence_roots)))
-            if not network_refused:
-                network_listing = os.listdir(network_path)
+            network_listing, network_refused = self._list_network(network_path)
             for input_file in network_listing:
-                if input_file in version_probe_databases:
+                if input_file in version_probe_databases and input_file not in network_refused:
                     # Process structure from Chrome database files
                     self.build_structure(network_path, input_file)
 
@@ -6504,15 +6532,16 @@ class Chrome(WebBrowser):
 
             # Website Storage
             driver.group("Website Storage")
-            if 'Cookies' in network_listing or network_refused:
-                both = network_refused and 'Cookies' in input_listing
+            if 'Cookies' in network_listing:
+                both = 'Cookies' in network_refused and 'Cookies' in input_listing
                 driver.run(
                     'Network Cookies', 'Network Cookies' if both else 'Cookies', self.get_cookies,
                     os.path.join(self.profile_path, 'Network'), 'Cookies', self.version,
                     display_value='Cookie records (Network)' if both else 'Cookie records',
                     artifact='cookies')
 
-            if 'Cookies' in input_listing and 'Cookies' not in network_listing:
+            if 'Cookies' in input_listing and (
+                    'Cookies' not in network_listing or 'Cookies' in network_refused):
                 driver.run(
                     'Cookies', 'Cookies', self.get_cookies,
                     self.profile_path, 'Cookies', self.version,
@@ -6682,15 +6711,16 @@ class Chrome(WebBrowser):
                     display_value='Sync metadata records',
                     artifact='sync-data')
 
-            if 'TransportSecurity' in network_listing or network_refused:
-                both = network_refused and 'TransportSecurity' in input_listing
+            if 'TransportSecurity' in network_listing:
+                both = 'TransportSecurity' in network_refused and 'TransportSecurity' in input_listing
                 driver.run(
                     'Network HSTS', 'Network HSTS' if both else 'HSTS', self.get_transport_security,
                     os.path.join(self.profile_path, 'Network'), 'TransportSecurity',
                     display_value='HSTS records (Network)' if both else 'HSTS records',
                     artifact='hsts')
 
-            if 'TransportSecurity' in input_listing and 'TransportSecurity' not in network_listing:
+            if 'TransportSecurity' in input_listing and (
+                    'TransportSecurity' not in network_listing or 'TransportSecurity' in network_refused):
                 driver.run(
                     'HSTS', 'HSTS', self.get_transport_security,
                     self.profile_path, 'TransportSecurity',
