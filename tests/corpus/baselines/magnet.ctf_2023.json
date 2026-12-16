@@ -1570,6 +1570,8 @@
       "keys": {
         "active": 7,
         "app_name": 5,
+        "closed": 7,
+        "closed_at": 1,
         "data_type": 7,
         "datetime": 7,
         "message": 7,
@@ -1588,9 +1590,10 @@
       },
       "max_len": {
         "app_name": 0,
+        "closed_at": 32,
         "data_type": 21,
         "datetime": 32,
-        "message": 77,
+        "message": 85,
         "profile": 68,
         "source_long": 15,
         "source_short": 7,
@@ -1600,9 +1603,10 @@
       },
       "median_len": {
         "app_name": 0,
+        "closed_at": 32,
         "data_type": 21,
         "datetime": 32,
-        "message": 68,
+        "message": 76,
         "profile": 67,
         "source_long": 15,
         "source_short": 7,
@@ -1811,7 +1815,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-12T01:39:41Z",
+    "generated_utc": "2026-12-16T02:42:31Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {

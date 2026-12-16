@@ -3344,9 +3344,14 @@ class AnalysisSession(object):
                         win_type = win.get('type', '?')
                         win_state = win.get('show_state', '?')
                         win_bounds = win.get('bounds', '')
-                        active_str = ' [Active]' if window_id == active_window else ''
+                        active_str = ' [Active]' if window_id == active_window and not win.get('closed') else ''
+                        if win.get('closed'):
+                            closed_str = (f' [Closed {friendly_date(win["closed_at"])}]' if win.get('closed_at')
+                                          else ' [Closed]')
+                        else:
+                            closed_str = ' [All tabs closed]' if self.only_closed_tabs(window_id, tabs) else ''
                         app_name = f' - {win["app_name"]}' if win.get('app_name') else ''
-                        window_desc = f'Window {window_id}: {win_type}{app_name} | {win_state} | {win_bounds}{active_str}'
+                        window_desc = f'Window {window_id}: {win_type}{app_name} | {win_state} | {win_bounds}{active_str}{closed_str}'
 
                         sess_ws.merge_range(row_number, 0, row_number, 8, window_desc, window_header_format)
                         row_number += 1
@@ -3746,7 +3751,9 @@ class AnalysisSession(object):
             c.execute(
                 'CREATE TABLE session_windows(profile TEXT, browser TEXT, window_id TEXT, timestamp TEXT, '
                 'window_type TEXT, window_state TEXT, x INT, y INT, width INT, height INT, app_name TEXT, '
-                'active BOOL, selected_tab_index INT, tab_count INT)')
+                'active BOOL, selected_tab_index INT, tab_count INT, '
+                # 1 for a window the browser recorded closing, and when.
+                'closed BOOL, closed_at TEXT)')
             c.execute(
                 'CREATE TABLE session_tabs(profile TEXT, window_id TEXT, tab_id TEXT, tab_index INT, '
                 'selected BOOL, pinned BOOL, tab_group TEXT, extension_app_id TEXT, user_agent_override TEXT, '
@@ -4210,8 +4217,9 @@ class AnalysisSession(object):
                 rect = window.get('window_rect') or {}
                 c.execute(
                     'INSERT INTO session_windows (profile, browser, window_id, timestamp, window_type, '
-                    'window_state, x, y, width, height, app_name, active, selected_tab_index, tab_count) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    'window_state, x, y, width, height, app_name, active, selected_tab_index, tab_count, '
+                    'closed, closed_at) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     (window.get('profile'), window['source_long'].split(' ')[0], window['window_id'],
                      # Written like the timeline's times; NULL rather than the epoch when no
                      # navigation dates the window.
@@ -4220,7 +4228,7 @@ class AnalysisSession(object):
                      window.get('window_type'), window.get('window_state'),
                      rect.get('x'), rect.get('y'), rect.get('width'), rect.get('height'),
                      window.get('app_name'), window.get('active'), window.get('selected_tab_index'),
-                     window.get('tab_count')))
+                     window.get('tab_count'), window.get('closed'), sql_date(window.get('closed_at'))))
                 for tab in window.get('tabs', []):
                     c.execute(
                         'INSERT INTO session_tabs (profile, window_id, tab_id, tab_index, selected, pinned, '
@@ -4329,13 +4337,20 @@ class AnalysisSession(object):
                 for name, count in unparsed_types.most_common():
                     log.error(f'  - {count} x {name}')
 
+    @staticmethod
+    def only_closed_tabs(window_id, tabs):
+        """Whether a window had tabs and every one of them was closed."""
+        closed = [bool(t.get('closed')) for t in tabs.values() if t.get('window_id') == window_id]
+        return bool(closed) and all(closed)
+
     def session_window_records(self):
         """One JSONL record per window in each profile's session structure.
 
         The Sessions sheet is built from this structure, but until now none of it reached
-        JSONL: the windows open when the browser last saved its session, their size,
-        position and state, and which tabs each holds in what order. Session rows carry
-        a window_id that matches these records.
+        JSONL: the windows in the browser's saved session, their size, position and
+        state, and which tabs each holds in what order. Session rows carry a window_id
+        that matches these records, so a window that was closed during the session is
+        here too, marked closed.
         """
         for session in getattr(self, 'session_structures', None) or []:
             browser = session.get('browser', 'Chrome')
@@ -4353,15 +4368,21 @@ class AnalysisSession(object):
                     key=lambda x: (x[1].get('index') is None, x[1].get('index') or 0))
                 selected_tab_index = win.get('selected_tab_index')
 
-                tab_records = []
+                # A tab closed since was still used in this window, and is all there is to
+                # date a window whose tabs were all closed.
                 latest = None
-                for tab_id, tab in window_tabs:
-                    url, title = tab_current_urls.get(tab_id, ('', ''))
-                    stack = tab_nav_stacks.get(tab_id, {})
-                    for _, _, when in stack.values():
+                for tab_id, tab in tabs.items():
+                    if tab.get('window_id') != window_id:
+                        continue
+                    for _, _, when in tab_nav_stacks.get(tab_id, {}).values():
                         if isinstance(when, datetime.datetime) and (
                                 latest is None or utc_instant(when) > utc_instant(latest)):
                             latest = when
+
+                tab_records = []
+                for tab_id, tab in window_tabs:
+                    url, title = tab_current_urls.get(tab_id, ('', ''))
+                    stack = tab_nav_stacks.get(tab_id, {})
                     group = tab_groups.get(tab.get('group_token'), {}).get('title') if tab.get('group_token') else None
                     tab_record = {
                         'tab_id': tab_id,
@@ -4404,7 +4425,11 @@ class AnalysisSession(object):
                     }
                     closed_records.append({k: v for k, v in closed_record.items() if v is not None})
 
-                active = window_id == active_window
+                closed = bool(win.get('closed'))
+                closed_at = win.get('closed_at')
+                active = window_id == active_window and not closed
+                state_note = (' [Closed]' if closed
+                              else ' [All tabs closed]' if self.only_closed_tabs(window_id, tabs) else '')
                 summary = ' | '.join(part for part in (
                     win.get('type'), win.get('show_state'), win.get('bounds')) if part)
                 record = {
@@ -4423,6 +4448,8 @@ class AnalysisSession(object):
                     'window_rect': win.get('rect'),
                     'app_name': win.get('app_name'),
                     'active': active,
+                    'closed': closed,
+                    'closed_at': closed_at.isoformat() if closed_at else None,
                     'selected_tab_index': selected_tab_index,
                     'tab_count': len(tab_records),
                     'tabs': tab_records,
@@ -4430,6 +4457,6 @@ class AnalysisSession(object):
                     'message': f'Window {window_id}: {summary}, {len(tab_records)} '
                                f'tab{"" if len(tab_records) == 1 else "s"}'
                                f'{f", {len(closed_records)} closed" if closed_records else ""}'
-                               f'{" [Active]" if active else ""}',
+                               f'{" [Active]" if active else ""}{state_note}',
                 }
                 yield {k: v for k, v in record.items() if v is not None}
