@@ -5720,6 +5720,10 @@ class Chrome(WebBrowser):
                 interpretation='', source_path=source_path, state='Live'))
 
         if file_name in ('Bookmarks', 'AccountBookmarks'):
+            outside = utils.outside_link(os.path.join(path, file_name), self.evidence_roots)
+            if outside:
+                unparsed.source(source_path, utils.describe_outside_link(*outside))
+                return unparsed.result(0)
             try:
                 with open(source_path, encoding='utf-8', errors='replace') as f:
                     encoded = json.load(f).get('sync_metadata')
@@ -6027,9 +6031,11 @@ class Chrome(WebBrowser):
                 hashes[hashed] = domain
         return hashes
 
-    @staticmethod
-    def read_browsing_topics_state(path):
+    def read_browsing_topics_state(self, path):
         """Return BrowsingTopicsState as a dict, or raise OSError / ValueError."""
+        outside = utils.outside_link(os.path.join(path, 'BrowsingTopicsState'), self.evidence_roots)
+        if outside:
+            raise OSError(utils.describe_outside_link(*outside))
         with open(os.path.join(path, 'BrowsingTopicsState'), encoding='utf-8') as f:
             state = json.load(f)
         if not isinstance(state, dict):
@@ -6348,7 +6354,12 @@ class Chrome(WebBrowser):
         network_listing = None
         if 'Network' in input_listing:
             network_path = os.path.join(self.profile_path, 'Network')
-            network_listing = os.listdir(network_path)
+            if not os.path.isdir(network_path) or utils.outside_link(network_path, self.evidence_roots):
+                # A link out of the evidence, or to a folder that wasn't copied with it.
+                # Naming the files it would hold has each artifact reported as not read.
+                network_listing = ['Cookies', 'TransportSecurity']
+            else:
+                network_listing = os.listdir(network_path)
             for input_file in network_listing:
                 if input_file in version_probe_databases:
                     # Process structure from Chrome database files

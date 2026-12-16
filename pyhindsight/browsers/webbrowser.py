@@ -414,8 +414,22 @@ class ProcessingDisplay:
         """Set the group subsequent run() calls are bucketed under."""
         self.current_group = name
 
+    @staticmethod
+    def _paths_read(args, reads):
+        """The paths to check for links before a parser is called with `args`."""
+        if reads is not None:
+            return reads
+        if not args or not isinstance(args[0], str) or not os.path.isabs(args[0]):
+            return []
+        if len(args) == 1:
+            return [args[0]]
+        if not isinstance(args[1], str):
+            return []  # a list of files, each checked as it is read
+        # A database is read together with its sidecar files.
+        return [os.path.join(args[0], args[1] + suffix) for suffix in utils.SQLITE_SIDECAR_SUFFIXES]
+
     def run(self, label, count_key, func, *args, display_value=None,
-            artifact=None, **kwargs):
+            artifact=None, reads=None, **kwargs):
         """Show a spinner row, run the parser, then record what it produced.
 
         This is the single place an artifact result is written. The driver already
@@ -434,6 +448,11 @@ class ProcessingDisplay:
         ``--only`` / ``--skip`` select on. An excluded artifact is recorded as skipped
         and its parser is never called, so a filtered-out artifact never reads as an
         artifact that wasn't there.
+
+        ``reads`` lists the files and directories the parser reads, for one whose
+        arguments don't start with a directory and a name in it. When any of them holds a
+        link that leads out of the evidence, the parser is not called and the artifact is
+        recorded as failed, naming the link.
         """
         group_rows = self.output_groups.setdefault(self.current_group, [])
         display_label = display_value or label
@@ -450,6 +469,20 @@ class ProcessingDisplay:
 
         group_rows.append((display_label, _SPINNER, None))
         self._row_started(display_label)
+
+        links = [link for path in self._paths_read(args, reads)
+                 for link in self.browser.outside_links(path)]
+        if links:
+            for link in links:
+                log.warning(f' - {display_label}: {utils.describe_outside_link(*link)}')
+            detail = utils.describe_outside_link(*links[0])
+            if len(links) > 1:
+                detail += f' (and {len(links) - 1} more such links)'
+            result = self.browser.record_artifact(
+                count_key, label=display_label, status=ARTIFACT_STATUS_FAILED, detail=detail)
+            group_rows[-1] = (display_label, 'Failed', self._unparsed_note(result))
+            self._row_finished(display_label, 'Failed', result)
+            return
 
         sizes_before = self.browser.collection_sizes()
         self.browser.last_open_failure = None
@@ -858,6 +891,12 @@ class WebBrowser(object):
         self.profile_path = utils.long_path(profile_path)
         self.browser_name = browser_name
         self.cache_path = utils.long_path(cache_path)
+        # The folders files may be read from. A link that leads out of all of them names a
+        # file on this computer, not evidence (see utils.outside_link). AnalysisSession
+        # widens it to the whole input folder.
+        self.evidence_roots = [path for path in (self.profile_path, self.cache_path) if path]
+        # {path: what utils.outside_links found}, as several artifacts can share a directory.
+        self._outside_links = {}
         # (read through, shown as) for any other directory a parser finds outside both,
         # such as a Firefox cache that Windows keeps beside the profile.
         self.display_path_aliases = []
@@ -1041,6 +1080,12 @@ class WebBrowser(object):
         if self.last_open_failure:
             return self.last_open_failure[1]
         return default
+
+    def outside_links(self, path):
+        """Links at, above or inside `path` that lead out of the evidence."""
+        if path not in self._outside_links:
+            self._outside_links[path] = utils.outside_links(path, self.evidence_roots)
+        return self._outside_links[path]
 
     def collection_sizes(self):
         """{collection name: current size} for everything a parser can deliver into.

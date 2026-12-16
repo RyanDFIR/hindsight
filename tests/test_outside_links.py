@@ -1,0 +1,331 @@
+"""Links in the evidence that lead out of it are reported, and never read."""
+
+import json
+import os
+import pathlib
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import types
+import unittest
+
+from pyhindsight import utils
+from pyhindsight.analysis import AnalysisSession
+from pyhindsight.browsers.firefox import Firefox
+from pyhindsight.browsers.webbrowser import ARTIFACT_STATUS_FAILED
+
+OUTSIDE_URL = 'https://outside.example/'
+INSIDE_URL = 'https://inside.example/'
+CHROME_TIME = 13350000000000000
+
+
+def make_history(path, url):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path)
+    con.executescript('''
+        CREATE TABLE urls(id INTEGER PRIMARY KEY, url, title, visit_count, typed_count,
+                          last_visit_time, hidden, favicon_id);
+        CREATE TABLE visits(id INTEGER PRIMARY KEY, url, visit_time, from_visit, transition,
+                            segment_id, is_indexed, visit_duration);''')
+    con.execute('INSERT INTO urls VALUES (1, ?, ?, 1, 0, ?, 0, 0)', (url, 'Invented', CHROME_TIME))
+    con.execute('INSERT INTO visits VALUES (1, 1, ?, 0, 0, 0, 0, 0)', (CHROME_TIME,))
+    con.commit()
+    con.close()
+
+
+def make_bookmarks(path, url):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'roots': {'bookmark_bar': {
+        'type': 'folder', 'name': 'bar', 'date_added': str(CHROME_TIME), 'children': [
+            {'type': 'url', 'name': 'Invented', 'url': url, 'date_added': str(CHROME_TIME)}]}}}),
+        encoding='utf-8')
+
+
+class LinkTestCase(unittest.TestCase):
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.evidence = self.root / 'evidence'
+        self.profile = self.evidence / 'User Data' / 'Default'
+        self.profile.mkdir(parents=True)
+        self.outside = self.root / 'examiner'
+        self.outside.mkdir()
+
+    def link(self, at, target, directory=False):
+        """Make a link at `at`; a junction when Windows won't allow a symbolic link."""
+        at.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.symlink(target, at, target_is_directory=directory)
+        except OSError:
+            if not directory or os.name != 'nt':
+                self.skipTest('symbolic links cannot be created here')
+            self.junction(at, target)
+
+    @staticmethod
+    def junction(at, target):
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(at), str(target)],
+                       check=True, capture_output=True)
+
+    def run_session(self, input_path=None, **kwargs):
+        session = AnalysisSession(input_path=str(input_path or self.evidence), **kwargs)
+        session.progress_mode = 'none'
+        self.assertTrue(session.run())
+        return session
+
+    def result(self, session, key):
+        (results,) = session.artifact_results.values()
+        return results[key]
+
+    def assert_not_read(self, session, key, link):
+        result = self.result(session, key)
+        self.assertEqual(ARTIFACT_STATUS_FAILED, result.status)
+        self.assertIsNone(result.count)
+        self.assertIn(f'{link} is a link to ', result.detail)
+        self.assertIn('outside the input folder', result.detail)
+
+    @staticmethod
+    def urls(session):
+        return {item.url for item in session.parsed_artifacts if getattr(item, 'url', None)}
+
+
+class TestChrome(LinkTestCase):
+    def test_a_linked_database_is_reported_and_the_rest_is_parsed(self):
+        make_history(self.outside / 'History', OUTSIDE_URL)
+        self.link(self.profile / 'History', self.outside / 'History')
+        make_bookmarks(self.profile / 'Bookmarks', INSIDE_URL)
+        session = self.run_session()
+        self.assertEqual({INSIDE_URL}, self.urls(session))
+        self.assert_not_read(session, 'History', self.profile / 'History')
+
+    def test_a_linked_json_file_is_reported(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        make_bookmarks(self.outside / 'Bookmarks', OUTSIDE_URL)
+        self.link(self.profile / 'Bookmarks', self.outside / 'Bookmarks')
+        session = self.run_session()
+        self.assertEqual({INSIDE_URL}, self.urls(session))
+        self.assert_not_read(session, 'Bookmarks', self.profile / 'Bookmarks')
+
+    def test_a_linked_sidecar_stops_the_database(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        (self.outside / 'wal').write_bytes(b'')
+        self.link(self.profile / 'History-wal', self.outside / 'wal')
+        session = self.run_session()
+        self.assertEqual(set(), self.urls(session))
+        self.assert_not_read(session, 'History', self.profile / 'History-wal')
+
+    def test_a_linked_directory_is_reported(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        (self.outside / 'leveldb').mkdir()
+        self.link(self.profile / 'Local Storage', self.outside, directory=True)
+        session = self.run_session()
+        self.assert_not_read(session, 'Local Storage', self.profile / 'Local Storage')
+
+    def test_a_link_inside_a_directory_is_found(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        link = self.profile / 'Local Storage' / 'leveldb' / 'nested'
+        self.link(link, self.outside, directory=True)
+        self.assert_not_read(self.run_session(), 'Local Storage', link)
+
+    def test_a_linked_network_folder_is_reported(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        for target in (self.outside, self.root / 'missing'):
+            with self.subTest(target=target.name):
+                self.link(self.profile / 'Network', target, directory=True)
+                session = self.run_session()
+                self.assertEqual({INSIDE_URL}, self.urls(session))
+                for key in ('Cookies', 'HSTS'):
+                    self.assert_not_read(session, key, self.profile / 'Network')
+                link = self.profile / 'Network'
+                link.unlink() if link.is_symlink() else os.rmdir(link)
+
+    def test_an_unreadable_network_folder_does_not_end_the_run(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        (self.profile / 'Network').write_bytes(b'')
+        session = self.run_session()
+        self.assertEqual({INSIDE_URL}, self.urls(session))
+        for key in ('Cookies', 'HSTS'):
+            self.assertEqual(ARTIFACT_STATUS_FAILED, self.result(session, key).status)
+
+    def test_a_link_to_a_missing_file_still_marks_the_profile(self):
+        self.link(self.profile / 'History', self.root / 'missing' / 'History')
+        session = self.run_session()
+        self.assertFalse(session.used_input_path_as_profile)
+        self.assert_not_read(session, 'History', self.profile / 'History')
+
+    def test_a_link_that_stays_in_the_input_is_followed(self):
+        make_history(self.evidence / 'moved' / 'kept', INSIDE_URL)
+        self.link(self.profile / 'History', self.evidence / 'moved' / 'kept')
+        self.assertEqual({INSIDE_URL}, self.urls(self.run_session()))
+        # With only the profile as the input, the same link leaves it.
+        session = self.run_session(self.profile)
+        self.assertEqual(set(), self.urls(session))
+        self.assert_not_read(session, 'History', self.profile / 'History')
+
+    def test_the_input_itself_may_be_a_link(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        make_bookmarks(self.profile / 'kept', INSIDE_URL + 'kept')
+        self.link(self.profile / 'Bookmarks', self.profile / 'kept')
+        for name, target in (('to-profile', self.profile), ('to-evidence', self.evidence)):
+            with self.subTest(name):
+                self.link(self.root / name, target, directory=True)
+                self.assertEqual({INSIDE_URL, INSIDE_URL + 'kept'},
+                                 self.urls(self.run_session(self.root / name)))
+
+    def test_preferences_outside_do_not_name_the_browser(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        (self.outside / 'Preferences').write_text('{"brave": {}}', encoding='utf-8')
+        self.link(self.profile / 'Preferences', self.outside / 'Preferences')
+        session = self.run_session()
+        self.assertEqual(['Chrome'], list(session.detected_profile_families.values()))
+        self.assert_not_read(session, 'Preferences', self.profile / 'Preferences')
+
+    def test_a_linked_folder_is_not_searched_for_profiles(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        make_history(self.outside / 'Default' / 'History', OUTSIDE_URL)
+        self.link(self.evidence / 'AppData', self.outside, directory=True)
+        with self.assertLogs('pyhindsight.analysis', 'INFO') as logs:
+            session = self.run_session()
+        self.assertEqual({INSIDE_URL}, self.urls(session))
+        self.assertTrue(any('Not searched for profiles' in line for line in logs.output))
+        self.assertTrue(any(line.startswith('WARNING') and '1 linked folder(s)' in line for line in logs.output))
+
+    @unittest.skipUnless(os.name == 'nt', 'junctions are a Windows feature')
+    def test_a_junction_is_a_link(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        make_history(self.outside / 'Default' / 'History', OUTSIDE_URL)
+        self.junction(self.evidence / 'Local Settings', self.outside)
+        self.junction(self.evidence / 'loop', self.evidence)
+        self.assertTrue(utils.is_link(str(self.evidence / 'loop')))
+        session = self.run_session()
+        self.assertEqual([str(self.profile)], session.profile_paths)
+
+
+class TestFirefox(LinkTestCase):
+    def setUp(self):
+        super().setUp()
+        sqlite3.connect(self.profile / 'places.sqlite').close()
+
+    def test_linked_storage_is_reported(self):
+        for target in (self.outside, self.root / 'missing'):
+            with self.subTest(target=target.name):
+                self.link(self.profile / 'storage', target, directory=True)
+                (self.outside / 'default').mkdir(exist_ok=True)
+                session = self.run_session()
+                for key in ('Local Storage', 'IndexedDB', 'Cache API'):
+                    self.assert_not_read(session, key, self.profile / 'storage')
+                link = self.profile / 'storage'
+                link.unlink() if link.is_symlink() else os.rmdir(link)
+
+    def test_a_linked_compatibility_ini_does_not_give_the_version(self):
+        (self.outside / 'compatibility.ini').write_text(
+            '[Compatibility]\nLastVersion=140.0_20250101000000/20250101000000\n', encoding='utf-8')
+        browser = Firefox(str(self.profile))
+        self.link(self.profile / 'compatibility.ini', self.outside / 'compatibility.ini')
+        with self.assertLogs('pyhindsight.browsers.firefox', 'WARNING') as logs:
+            self.assertIsNone(browser._last_version(str(self.profile)))
+        self.assertIn('outside the input folder', '\n'.join(logs.output))
+
+    def test_a_linked_session_backup_folder_is_reported(self):
+        self.link(self.profile / 'sessionstore-backups', self.outside, directory=True)
+        self.assert_not_read(self.run_session(), 'Sessions', self.profile / 'sessionstore-backups')
+
+    def test_a_linked_cache_is_reported(self):
+        self.link(self.profile / 'cache2', self.root / 'missing', directory=True)
+        self.assert_not_read(self.run_session(), 'Cache', self.profile / 'cache2')
+
+    def test_a_cache_folder_given_separately_may_be_linked_to(self):
+        (self.outside / 'cache2' / 'entries').mkdir(parents=True)
+        self.link(self.profile / 'cache2', self.outside / 'cache2', directory=True)
+        session = self.run_session(cache_path=str(self.outside / 'cache2'))
+        self.assertEqual(0, self.result(session, 'Cache').count)
+
+    def test_the_lock_link_firefox_leaves_is_no_failure(self):
+        self.link(self.profile / 'lock', pathlib.Path('127.0.1.1:+1234'))
+        session = self.run_session()
+        (results,) = session.artifact_results.values()
+        self.assertFalse([r for r in results.values() if 'is a link to' in (r.detail or '')])
+
+
+class TestSafari(LinkTestCase):
+    def setUp(self):
+        super().setUp()
+        self.profile = self.evidence / 'Users' / 'tester' / 'Library' / 'Safari'
+        shutil.rmtree(self.evidence)
+        self.profile.mkdir(parents=True)
+
+    @staticmethod
+    def make_safari(path, url):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(path)
+        con.executescript('''
+            CREATE TABLE history_items(id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER);
+            CREATE TABLE history_visits(id INTEGER PRIMARY KEY, history_item INTEGER,
+                                        visit_time REAL, title TEXT);''')
+        con.execute('INSERT INTO history_items VALUES (1, ?, 1)', (url,))
+        con.execute("INSERT INTO history_visits VALUES (1, 1, 727005600.25, 'Invented')")
+        con.commit()
+        con.close()
+
+    def test_a_linked_database_is_reported(self):
+        self.make_safari(self.outside / 'History.db', OUTSIDE_URL)
+        self.link(self.profile / 'History.db', self.outside / 'History.db')
+        session = self.run_session()
+        self.assertEqual(set(), self.urls(session))
+        self.assert_not_read(session, 'History.db', self.profile / 'History.db')
+
+    def test_a_linked_sidecar_stops_the_database(self):
+        self.make_safari(self.profile / 'History.db', INSIDE_URL)
+        (self.outside / 'wal').write_bytes(b'')
+        self.link(self.profile / 'History.db-wal', self.outside / 'wal')
+        session = self.run_session()
+        self.assertEqual(set(), self.urls(session))
+        self.assert_not_read(session, 'History.db', self.profile / 'History.db-wal')
+
+    def test_a_link_to_a_missing_file_still_marks_the_profile(self):
+        self.link(self.profile / 'History.db', self.outside / 'gone.db')
+        self.assert_not_read(self.run_session(), 'History.db', self.profile / 'History.db')
+
+    def test_a_link_that_stays_in_the_input_is_followed(self):
+        # Needs the whole input folder as the limit, not only the Safari folder.
+        self.make_safari(self.evidence / 'elsewhere' / 'kept.db', INSIDE_URL)
+        self.link(self.profile / 'History.db', self.evidence / 'elsewhere' / 'kept.db')
+        self.assertEqual({INSIDE_URL}, self.urls(self.run_session()))
+
+
+class TestScan(LinkTestCase):
+    def test_a_loop_inside_the_evidence_ends(self):
+        (self.profile / 'Cache').mkdir()
+        self.link(self.profile / 'Cache' / 'up', self.profile, directory=True)
+        self.assertEqual([], utils.outside_links(str(self.profile / 'Cache'), [str(self.evidence)]))
+
+    def test_a_link_to_itself_is_passed_over(self):
+        (self.profile / 'Cache').mkdir()
+        self.link(self.profile / 'Cache' / 'self', self.profile / 'Cache' / 'self')
+        self.assertEqual([], utils.outside_links(str(self.profile / 'Cache'), [str(self.evidence)]))
+
+    def test_links_reached_through_a_link_inside_the_evidence_are_found(self):
+        self.link(self.evidence / 'moved' / 'out', self.outside, directory=True)
+        self.link(self.profile / 'Cache', self.evidence / 'moved', directory=True)
+        ((link, target),) = utils.outside_links(str(self.profile / 'Cache'), [str(self.evidence)])
+        self.assertEqual('out', os.path.basename(link))
+        self.assertEqual(os.path.realpath(self.outside), os.path.realpath(target))
+
+    def test_a_folder_named_like_the_input_is_outside(self):
+        beside = self.root / 'evidence-copy'
+        beside.mkdir()
+        self.link(self.profile / 'Cache', beside, directory=True)
+        self.assertEqual(1, len(utils.outside_links(str(self.profile / 'Cache'), [str(self.evidence)])))
+
+
+class TestOpenDatabase(LinkTestCase):
+    def test_a_caller_without_evidence_roots_is_held_to_the_folder_it_names(self):
+        make_history(self.outside / 'History', OUTSIDE_URL)
+        self.link(self.profile / 'History', self.outside / 'History')
+        browser = types.SimpleNamespace(last_open_failure=None)
+        self.assertIsNone(utils.open_sqlite_db(browser, str(self.profile), 'History'))
+        self.assertIn('outside the input folder', browser.last_open_failure[1])
+
+
+if __name__ == '__main__':
+    unittest.main()

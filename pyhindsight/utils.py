@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import struct
 import sys
 import zoneinfo
@@ -256,6 +257,103 @@ def relpath_inside(path, start):
     return rel
 
 
+def is_link(path):
+    """Whether `path` is a symbolic link or a Windows junction.
+
+    os.path.islink() is False for a junction, which leads to another directory all the
+    same. A folder that a volume is mounted on is stored like one but isn't a link: it is
+    how an image is mounted below an evidence folder.
+    """
+    if os.path.islink(path):
+        return True
+    if os.name != 'nt':
+        return False
+    try:
+        tag = os.lstat(path).st_reparse_tag
+    except OSError:
+        return False
+    return tag == stat.IO_REPARSE_TAG_MOUNT_POINT and not os.path.ismount(path)
+
+
+def _leads_outside(link, roots):
+    """Where `link` leads, when that is outside every one of `roots`; otherwise None."""
+    target = os.path.realpath(link)
+    if any(relpath_inside(target, os.path.realpath(root)) is not None for root in roots):
+        return None
+    return target
+
+
+def outside_link(path, roots):
+    """(link, target) for the first link on the way to `path` that leaves `roots`, or None.
+
+    A link in an extracted image keeps the target it had on its own computer, such as
+    /home/user/.cache, and here that names a file on the examiner's computer. Only what
+    is below a root is checked: a root is what the examiner chose to parse, so it may
+    itself be a link, or be reached through one.
+    """
+    path = long_path(path)
+    below = ''
+    for root in roots:
+        try:
+            common = os.path.commonpath([path, long_path(root)])
+        except ValueError:
+            continue  # another drive on Windows
+        below = max(below, common, key=len)
+    current = below or os.path.splitdrive(path)[0] + os.sep
+    for name in path[len(current):].split(os.sep):
+        if not name:
+            continue
+        current = os.path.join(current, name)
+        if is_link(current):
+            target = _leads_outside(current, roots)
+            if target is not None:
+                return current, target
+    return None
+
+
+def outside_links(path, roots):
+    """[(link, target)] for links leaving `roots`, on the way to `path` or anywhere in it.
+
+    Links that stay inside `roots` are followed, as reading the directory would.
+    """
+    found = outside_link(path, roots)
+    if found:
+        return [found]
+    links = []
+    seen = set()
+    pending = [path]
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                entries = list(entries)
+        except OSError:
+            continue  # a file, or missing or unreadable, which its parser reports
+        for entry in entries:
+            # The listing already says which entries are links of some kind, so a cache of
+            # many thousand files isn't opened one file at a time to find out.
+            linked = entry.is_symlink() or (
+                os.name == 'nt' and entry.stat(follow_symlinks=False).st_reparse_tag and is_link(entry.path))
+            if linked:
+                target = _leads_outside(entry.path, roots)
+                if target is not None:
+                    links.append((entry.path, target))
+                    continue
+                inside = os.path.realpath(entry.path)
+                if inside in seen:
+                    continue
+                seen.add(inside)
+            # Not entry.is_dir(), which raises for a link that leads back to itself.
+            if os.path.isdir(entry.path) if linked else entry.is_dir(follow_symlinks=False):
+                pending.append(entry.path)
+    return links
+
+
+def describe_outside_link(link, target):
+    return (f'{short_path(link)} is a link to {short_path(target)}, outside the input '
+            f'folder, so it was not read')
+
+
 def note_open_failure(browser, database_path, database_name, reason):
     """Remember why a database could not be opened, for the caller to report.
 
@@ -279,6 +377,16 @@ SQLITE_SIDECAR_SUFFIXES = ('', '-wal', '-shm', '-journal')
 
 def open_sqlite_db(chrome, database_path, database_name):
     log.info(f' - Reading from {database_name} in {database_path}')
+
+    roots = getattr(chrome, 'evidence_roots', None) or [database_path]
+    for suffix in SQLITE_SIDECAR_SUFFIXES:
+        # A sidecar counts too: without it the database reads as older or damaged.
+        found = outside_link(os.path.join(database_path, database_name + suffix), roots)
+        if found:
+            reason = describe_outside_link(*found)
+            log.error(f' - Not opening {database_name}: {reason}')
+            note_open_failure(chrome, database_path, database_name, reason)
+            return None
 
     if not os.path.exists(os.path.join(database_path, database_name)):
         log.info(f'   - Failed; {database_name} does not exist in {database_path}')

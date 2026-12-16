@@ -22,7 +22,8 @@ from pyhindsight.browsers.webbrowser import (
     ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, PluginDisplay, WebBrowser,
     resolve_progress_mode, timeline_sort_key, utc_instant)
 from pyhindsight.lib import etag
-from pyhindsight.utils import (friendly_date, normalize_profile_path, parse_timezone,
+from pyhindsight.utils import (describe_outside_link, friendly_date, is_link,
+                               normalize_profile_path, outside_link, parse_timezone,
                                relpath_inside, to_datetime)
 import pyhindsight.plugins
 import rich.console
@@ -1045,6 +1046,8 @@ class AnalysisSession(object):
         self.fatal_error = None
         # {profile_path: detected family}; populated by find_browser_profiles().
         self.detected_profile_families = {}
+        # Linked folders find_browser_profiles() did not search, as they lead out of the input.
+        self.unsearched_links = 0
         # True when the search found no profile and fell back to treating the
         # input path as one; set by find_browser_profiles().
         self.used_input_path_as_profile = False
@@ -1394,13 +1397,17 @@ class AnalysisSession(object):
         """
         for required_file, family in (
                 ('History', 'Chrome'), ('places.sqlite', 'Firefox'), ('History.db', 'Safari')):
-            if required_file in existing_files and os.path.isfile(os.path.join(base_path, required_file)):
+            marker = os.path.join(base_path, required_file)
+            # A link to a file that isn't on this computer still marks a profile, so that
+            # the run reports the history it couldn't read.
+            if required_file in existing_files and (
+                    os.path.isfile(marker) or os.path.islink(marker) and not os.path.exists(marker)):
                 return family
 
         return None
 
     @classmethod
-    def detect_browser_variant(cls, base_path, existing_files, family):
+    def detect_browser_variant(cls, base_path, existing_files, family, evidence_root=None):
         """Refine an engine `family` from `is_profile()` into a specific variant.
 
         Chromium variants are told apart by a unique top-level key in the
@@ -1410,7 +1417,12 @@ class AnalysisSession(object):
         so detection works even when the original directory path is gone. Falls
         back to the plain variant ('Chrome'/'Firefox') when no marker is found —
         plain Chromium has no distinguishing key, so it stays 'Chrome'.
+
+        A file that is a link out of `evidence_root` (by default, the profile) isn't read.
         """
+        existing_files = [
+            name for name in ('Preferences', 'prefs.js') if name in existing_files
+            and not outside_link(os.path.join(base_path, name), [evidence_root or base_path])]
         if family == 'Chrome':
             if 'Preferences' in existing_files:
                 prefs = cls._load_json(os.path.join(base_path, 'Preferences'))
@@ -1463,8 +1475,14 @@ class AnalysisSession(object):
             return 'safari'
         return 'chrome'
 
-    def search_subdirs(self, base_path):
-        """Recursively search a path for browser profiles"""
+    def search_subdirs(self, base_path, evidence_root=None):
+        """Recursively search a path for browser profiles.
+
+        Links to directories aren't followed. One that stays inside the input leads to a
+        directory this search reaches anyway, or back to one above it; one that leaves it
+        leads to this computer's own files, and is logged.
+        """
+        evidence_root = evidence_root or base_path
         found_profile_paths = []
 
         try:
@@ -1477,11 +1495,16 @@ class AnalysisSession(object):
         if family:
             found_profile_paths.append(base_path)
             self.detected_profile_families[base_path] = \
-                self.detect_browser_variant(base_path, base_dir_listing, family)
+                self.detect_browser_variant(base_path, base_dir_listing, family, evidence_root)
         for item in base_dir_listing:
             item_path = os.path.join(base_path, item)
-            if os.path.isdir(item_path) and not os.path.islink(item_path):
-                profile_found_in_subdir = self.search_subdirs(item_path)
+            if is_link(item_path):
+                outside = os.path.isdir(item_path) and outside_link(item_path, [evidence_root])
+                if outside:
+                    log.info(f' - Not searched for profiles: {describe_outside_link(*outside)}')
+                    self.unsearched_links += 1
+            elif os.path.isdir(item_path):
+                profile_found_in_subdir = self.search_subdirs(item_path, evidence_root)
                 if profile_found_in_subdir:
                     found_profile_paths.extend(profile_found_in_subdir)
         return found_profile_paths
@@ -1512,6 +1535,7 @@ class AnalysisSession(object):
         # don't accumulate stale entries.
         self.detected_profile_families = {}
         self.used_input_path_as_profile = False
+        self.unsearched_links = 0
         found_profile_paths = []
         base_dir_listing = os.listdir(base_path)
 
@@ -1530,6 +1554,11 @@ class AnalysisSession(object):
             # nested). Safari is the exception: from Safari 17, a Safari folder can hold
             # each extra profile's History.db in Profiles/<UUID>.
             found_profile_paths.extend(self.search_subdirs(base_path))
+
+        if self.unsearched_links and warn:
+            # One line, as an image of a whole system can hold hundreds of them.
+            log.warning(f'{self.unsearched_links} linked folder(s) under {base_path} lead outside it '
+                        f'and were not searched for profiles; each is named above')
 
         # If we did not find any valid Profiles, attempt to process the input
         # path as a Profile
@@ -1722,6 +1751,10 @@ class AnalysisSession(object):
         assert isinstance(self.profile_paths, list)
         assert len(self.profile_paths) >= 1
 
+        # Files are only read from what the examiner pointed at. A link to elsewhere in
+        # the input is followed, such as from a profile to a cache kept beside it.
+        evidence_roots = [path for path in (self.run_input_path, cache_path) if path]
+
         for found_profile_path in self.profile_paths:
 
             # An explicit -b override wins; otherwise use the per-profile detected
@@ -1742,6 +1775,7 @@ class AnalysisSession(object):
                                           originator_guids=self.originator_guids,
                                           artifact_filter=self.artifact_filter)
                 browser_analysis.progress_mode = resolve_progress_mode(self.progress_mode)
+                browser_analysis.evidence_roots = evidence_roots
                 browser_analysis.process(api_keys=self.api_keys)
                 self.absorb_browser_analysis(found_profile_path, browser_analysis)
 
@@ -1752,6 +1786,7 @@ class AnalysisSession(object):
                                            no_copy=self.no_copy, temp_dir=self.temp_dir,
                                            artifact_filter=self.artifact_filter)
                 browser_analysis.progress_mode = resolve_progress_mode(self.progress_mode)
+                browser_analysis.evidence_roots = evidence_roots
                 browser_analysis.process()
                 self.absorb_browser_analysis(found_profile_path, browser_analysis)
 
@@ -1764,6 +1799,7 @@ class AnalysisSession(object):
                                           no_copy=self.no_copy, temp_dir=self.temp_dir,
                                           artifact_filter=self.artifact_filter)
                 browser_analysis.progress_mode = resolve_progress_mode(self.progress_mode)
+                browser_analysis.evidence_roots = evidence_roots
                 browser_analysis.process()
                 self.absorb_browser_analysis(found_profile_path, browser_analysis)
 
