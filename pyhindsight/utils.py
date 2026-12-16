@@ -276,8 +276,14 @@ def is_link(path):
 
 
 def _leads_outside(link, roots):
-    """Where `link` leads, when that is outside every one of `roots`; otherwise None."""
-    target = os.path.realpath(link)
+    """Where `link` leads, when that is outside every one of `roots`; otherwise None.
+
+    '' when that can't be worked out, so that such a link isn't read through either.
+    """
+    try:
+        target = os.path.realpath(link)
+    except (OSError, RecursionError):  # up to Python 3.12, a very long chain of links recurses
+        return ''
     # The root as given counts too: for a link it can't resolve, such as one to itself,
     # Windows leaves a short name (RUNNER~1) that realpath() spells out in the root.
     if any(relpath_inside(target, base) is not None
@@ -292,22 +298,32 @@ def outside_link(path, roots):
     A link in an extracted image keeps the target it had on its own computer, such as
     /home/user/.cache, and here that names a file on the examiner's computer. Only what
     is below a root is checked: a root is what the examiner chose to parse, so it may
-    itself be a link, or be reached through one. A path beside a root is checked below the
-    folder they share, and one that shares none with any root is held to its own folder: a
+    itself be a link, or be reached through one. A path in no root is checked below the
+    folder it shares with them, and one that shares none is held to its own folder: a
     link above that is this computer's, as /var is on macOS.
     """
     path = long_path(path)
-    below = ''
+    containing = []
+    shared = []
     for root in roots:
         root = long_path(root)
         try:
             common = os.path.commonpath([path, root])
         except ValueError:
             continue  # another drive on Windows
-        if common == os.path.dirname(common) and root != os.path.dirname(root):
-            continue  # only the top of the disk, unless that is the root, as for a mounted image
-        below = max(below, common, key=len)
-    current = below or os.path.dirname(path)
+        if len(common) >= len(root.rstrip(os.sep)):
+            containing.append(common)
+        elif common != os.path.dirname(common):  # more than the top of the disk
+            shared.append(common)
+    # A folder above a root isn't itself allowed: --cache can name one below a link, whose
+    # other files stay off limits. So a root that holds the path decides, and failing that
+    # the highest shared folder, which leaves the most to check.
+    if containing:
+        current = max(containing, key=len)
+    elif shared:
+        current = min(shared, key=len)
+    else:
+        current = os.path.dirname(path)
     for name in path[len(current):].split(os.sep):
         if not name:
             continue
@@ -358,6 +374,8 @@ def outside_links(path, roots):
 
 
 def describe_outside_link(link, target):
+    if not target:
+        return f'{short_path(link)} is a link that could not be followed to its end, so it was not read'
     return (f'{short_path(link)} is a link to {short_path(target)}, outside the input '
             f'folder, so it was not read')
 

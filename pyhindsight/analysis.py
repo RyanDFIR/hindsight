@@ -1383,8 +1383,16 @@ class AnalysisSession(object):
         'safari': 'Safari',
     }
 
-    @staticmethod
-    def is_profile(base_path, existing_files):
+    # The history file that marks a profile, and its engine family.
+    PROFILE_MARKERS = (('History', 'Chrome'), ('places.sqlite', 'Firefox'), ('History.db', 'Safari'))
+
+    @classmethod
+    def _has_readable_history(cls, base_path, names, evidence_roots):
+        return any(os.path.isfile(os.path.join(base_path, name))
+                   and not outside_link(os.path.join(base_path, name), evidence_roots) for name in names)
+
+    @classmethod
+    def is_profile(cls, base_path, existing_files, evidence_roots=None):
         """Return the detected browser engine family for `base_path`, or None.
 
         A Chromium profile (Chrome/Edge/Brave/...) has a ``History`` SQLite file;
@@ -1395,19 +1403,22 @@ class AnalysisSession(object):
         The return value is truthy for a recognized profile and falsy otherwise,
         so existing boolean callers keep working.
         """
-        for required_file, family in (
-                ('History', 'Chrome'), ('places.sqlite', 'Firefox'), ('History.db', 'Safari')):
-            marker = os.path.join(base_path, required_file)
-            # A link to a file that isn't on this computer still marks a profile, so that
-            # the run reports the history it couldn't read.
-            if required_file in existing_files and (
-                    os.path.isfile(marker) or os.path.islink(marker) and not os.path.exists(marker)):
+        markers = [(name, family) for name, family in cls.PROFILE_MARKERS if name in existing_files]
+        for name, family in markers:
+            if cls._has_readable_history(base_path, [name], evidence_roots or [base_path]):
+                return family
+        # A link out of `evidence_roots` (by default, the profile), or to a file that isn't on
+        # this computer, still marks a profile, so that the run reports the history it
+        # couldn't read; but only where no other history can be read.
+        for name, family in markers:
+            marker = os.path.join(base_path, name)
+            if os.path.isfile(marker) or os.path.islink(marker) and not os.path.exists(marker):
                 return family
 
         return None
 
     @classmethod
-    def detect_browser_variant(cls, base_path, existing_files, family, evidence_root=None):
+    def detect_browser_variant(cls, base_path, existing_files, family, evidence_roots=None):
         """Refine an engine `family` from `is_profile()` into a specific variant.
 
         Chromium variants are told apart by a unique top-level key in the
@@ -1418,11 +1429,11 @@ class AnalysisSession(object):
         back to the plain variant ('Chrome'/'Firefox') when no marker is found —
         plain Chromium has no distinguishing key, so it stays 'Chrome'.
 
-        A file that is a link out of `evidence_root` (by default, the profile) isn't read.
+        A file that is a link out of `evidence_roots` (by default, the profile) isn't read.
         """
         existing_files = [
             name for name in ('Preferences', 'prefs.js') if name in existing_files
-            and not outside_link(os.path.join(base_path, name), [evidence_root or base_path])]
+            and not outside_link(os.path.join(base_path, name), evidence_roots or [base_path])]
         if family == 'Chrome':
             if 'Preferences' in existing_files:
                 prefs = cls._load_json(os.path.join(base_path, 'Preferences'))
@@ -1475,6 +1486,11 @@ class AnalysisSession(object):
             return 'safari'
         return 'chrome'
 
+    def _evidence_roots(self, input_path):
+        """The folders files may be read from. A link to elsewhere in them is followed, such as
+        from a profile to a cache kept beside it; see utils.outside_link."""
+        return [path for path in (input_path, normalize_profile_path(self.cache_path)) if path]
+
     def search_subdirs(self, base_path, evidence_root=None):
         """Recursively search a path for browser profiles.
 
@@ -1491,11 +1507,12 @@ class AnalysisSession(object):
             log.warning(f'Unable to read directory; Exception: {e}')
             return found_profile_paths
 
-        family = self.is_profile(base_path, base_dir_listing)
+        evidence_roots = self._evidence_roots(evidence_root)
+        family = self.is_profile(base_path, base_dir_listing, evidence_roots)
         if family:
             found_profile_paths.append(base_path)
             self.detected_profile_families[base_path] = \
-                self.detect_browser_variant(base_path, base_dir_listing, family, evidence_root)
+                self.detect_browser_variant(base_path, base_dir_listing, family, evidence_roots)
         for item in base_dir_listing:
             item_path = os.path.join(base_path, item)
             if is_link(item_path):
@@ -1543,16 +1560,19 @@ class AnalysisSession(object):
         # Safari 'History.db') is the minimum required for useful analysis. Its
         # absence here says nothing yet: an app-data root is not itself a profile,
         # and the profiles under it are found by the search below.
-        family = self.is_profile(base_path, base_dir_listing)
-        if family and family != 'Safari':
+        evidence_roots = self._evidence_roots(base_path)
+        family = self.is_profile(base_path, base_dir_listing, evidence_roots)
+        if family and family != 'Safari' and self._has_readable_history(
+                base_path, [name for name, _ in self.PROFILE_MARKERS], evidence_roots):
             found_profile_paths.append(base_path)
             self.detected_profile_families[base_path] = \
-                self.detect_browser_variant(base_path, base_dir_listing, family)
+                self.detect_browser_variant(base_path, base_dir_listing, family, evidence_roots)
 
         else:
             # Only search sub dirs if the current dir is not a Profile (Profiles are not
             # nested). Safari is the exception: from Safari 17, a Safari folder can hold
-            # each extra profile's History.db in Profiles/<UUID>.
+            # each extra profile's History.db in Profiles/<UUID>. A history file that can't
+            # be read, as it is a link out of the input, doesn't end the search either.
             found_profile_paths.extend(self.search_subdirs(base_path))
 
         if self.unsearched_links and warn:
@@ -1751,9 +1771,8 @@ class AnalysisSession(object):
         assert isinstance(self.profile_paths, list)
         assert len(self.profile_paths) >= 1
 
-        # Files are only read from what the examiner pointed at. A link to elsewhere in
-        # the input is followed, such as from a profile to a cache kept beside it.
-        evidence_roots = [path for path in (self.run_input_path, cache_path) if path]
+        # Files are only read from what the examiner pointed at.
+        evidence_roots = self._evidence_roots(self.run_input_path)
 
         for found_profile_path in self.profile_paths:
 

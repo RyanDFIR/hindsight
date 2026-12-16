@@ -13,6 +13,7 @@ from unittest import mock
 
 from pyhindsight import utils
 from pyhindsight.analysis import AnalysisSession
+from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.firefox import Firefox
 from pyhindsight.browsers.webbrowser import ARTIFACT_STATUS_FAILED
 
@@ -156,6 +157,75 @@ class TestChrome(LinkTestCase):
                     self.assert_not_read(session, key, self.profile / 'Network')
                 link = self.profile / 'Network'
                 link.unlink() if link.is_symlink() else os.rmdir(link)
+
+    def test_the_copies_beside_a_linked_network_folder_are_parsed(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        con = sqlite3.connect(self.profile / 'Cookies')
+        con.execute('CREATE TABLE cookies(host_key, invented_column)')
+        con.close()
+        (self.profile / 'TransportSecurity').write_text('{"version": 2, "sts": []}', encoding='utf-8')
+        self.link(self.profile / 'Network', self.outside, directory=True)
+        with mock.patch.object(Chrome, 'get_cookies', autospec=True, side_effect=self.cookies) as get_cookies, \
+                mock.patch.object(Chrome, 'determine_version', autospec=True,
+                                  side_effect=Chrome.determine_version) as determine_version:
+            session = self.run_session()
+        self.assertEqual([str(self.profile)], [utils.short_path(call.args[1]) for call in get_cookies.call_args_list])
+        for key in ('Cookies', 'HSTS'):
+            self.assertNotEqual(ARTIFACT_STATUS_FAILED, self.result(session, key).status)
+            self.assert_not_read(session, f'Network {key}', self.profile / 'Network')
+        # Its columns count towards the version, too.
+        browser = determine_version.call_args.args[0]
+        self.assertIn('invented_column', browser.structure['Cookies']['cookies'])
+
+    @staticmethod
+    def cookies(browser, path, database, version):
+        return 0
+
+    def test_a_linked_sidecar_of_a_file_that_has_none_is_ignored(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        make_bookmarks(self.profile / 'Bookmarks', INSIDE_URL + 'kept')
+        (self.outside / 'wal').write_bytes(b'')
+        self.link(self.profile / 'Bookmarks-wal', self.outside / 'wal')
+        self.assertEqual({INSIDE_URL, INSIDE_URL + 'kept'}, self.urls(self.run_session()))
+
+    def test_every_unread_sync_metadata_file_is_named(self):
+        browser = Chrome(str(self.profile))
+        for name in ('History', 'Bookmarks'):
+            (self.outside / name).write_bytes(b'')
+            self.link(self.profile / name, self.outside / name)
+        self.assertIsNone(browser.get_sync_metadata_files(str(self.profile), ['History', 'Bookmarks']))
+        for name in ('History', 'Bookmarks'):
+            self.assertIn(f'{self.profile / name} is a link to ', browser.last_open_failure[1])
+
+    def test_an_unreadable_history_does_not_hide_other_profiles(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        make_history(self.outside / 'History', OUTSIDE_URL)
+        for target in (self.root / 'missing', self.outside / 'History'):
+            with self.subTest(target=target.name):
+                self.link(self.evidence / 'History', target)
+                session = self.run_session()
+                self.assertEqual({str(self.evidence), str(self.profile)}, set(session.profile_paths))
+                self.assertEqual({INSIDE_URL}, self.urls(session))
+                (self.evidence / 'History').unlink()
+
+    def test_an_unreadable_chrome_history_does_not_hide_firefox(self):
+        sqlite3.connect(self.profile / 'places.sqlite').close()
+        make_history(self.outside / 'History', OUTSIDE_URL)
+        for target in (self.root / 'missing', self.outside / 'History'):
+            with self.subTest(target=target.name):
+                self.link(self.profile / 'History', target)
+                session = AnalysisSession(input_path=str(self.evidence))
+                session.find_browser_profiles(str(self.evidence))
+                self.assertEqual({str(self.profile): 'Firefox'}, session.detected_profile_families)
+                (self.profile / 'History').unlink()
+
+    def test_preferences_linked_into_the_cache_folder_name_the_browser(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        (self.outside / 'Preferences').write_text('{"brave": {}}', encoding='utf-8')
+        self.link(self.profile / 'Preferences', self.outside / 'Preferences')
+        session = AnalysisSession(input_path=str(self.evidence), cache_path=str(self.outside))
+        session.find_browser_profiles(str(self.evidence))
+        self.assertEqual(['Brave'], list(session.detected_profile_families.values()))
 
     def test_an_unreadable_network_folder_does_not_end_the_run(self):
         make_history(self.profile / 'History', INSIDE_URL)
@@ -335,6 +405,22 @@ class TestScan(LinkTestCase):
         self.link(self.profile / 'Cache', beside, directory=True)
         self.assertEqual(1, len(utils.outside_links(str(self.profile / 'Cache'), [str(self.evidence)])))
 
+    def test_a_cache_folder_below_a_link_does_not_allow_what_is_beside_it(self):
+        (self.outside / 'cache').mkdir()
+        self.link(self.profile / 'Network', self.outside, directory=True)
+        network = self.profile / 'Network'
+        roots = [str(self.evidence), str(network / 'cache')]
+        for path in (network, network / 'Cookies'):
+            for order in (roots, roots[::-1]):
+                link, _ = utils.outside_link(str(path), order)
+                self.assertEqual(str(network), utils.short_path(link))
+        self.assertIsNone(utils.outside_link(str(network / 'cache' / 'index'), roots))
+
+    def test_a_link_too_long_to_follow_is_not_read(self):
+        with mock.patch.object(utils, 'is_link', return_value=True), \
+                mock.patch.object(utils.os.path, 'realpath', side_effect=RecursionError):
+            found = utils.outside_link(str(self.profile / 'Preferences'), [str(self.profile)])
+        self.assertIn('could not be followed', utils.describe_outside_link(*found))
 
     def checked(self, path, roots):
         """The paths outside_link() looks at, in order."""

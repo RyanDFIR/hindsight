@@ -5722,8 +5722,8 @@ class Chrome(WebBrowser):
         if file_name in ('Bookmarks', 'AccountBookmarks'):
             outside = utils.outside_link(os.path.join(path, file_name), self.evidence_roots)
             if outside:
-                unparsed.source(source_path, utils.describe_outside_link(*outside))
-                return unparsed.result(0)
+                utils.note_open_failure(self, path, file_name, utils.describe_outside_link(*outside))
+                return None
             try:
                 with open(source_path, encoding='utf-8', errors='replace') as f:
                     encoded = json.load(f).get('sync_metadata')
@@ -5861,6 +5861,12 @@ class Chrome(WebBrowser):
                 count += returned
                 read_any = True
         if not read_any:
+            if unreadable.sources:
+                # The reason for every file, not only the last one tried.
+                (first, reason), *others = unreadable.sources
+                self.last_open_failure = (
+                    utils.short_path(first),
+                    '; '.join([reason] + [f'{utils.short_path(name)}: {why}' for name, why in others]))
             return None
         return ParseResult(count, sources + len(unreadable.sources), records)
 
@@ -6351,14 +6357,15 @@ class Chrome(WebBrowser):
 
         # Probe Network/ first: build_structure keeps the first copy of a database it sees,
         # and the parsers prefer Network/Cookies over a top-level Cookies when both exist.
-        network_listing = None
+        network_listing = []
+        # A link out of the evidence, or to a folder that wasn't copied with it. What it would
+        # hold is reported as not read, and the copies beside it are still parsed.
+        network_refused = False
         if 'Network' in input_listing:
             network_path = os.path.join(self.profile_path, 'Network')
-            if not os.path.isdir(network_path) or utils.outside_link(network_path, self.evidence_roots):
-                # A link out of the evidence, or to a folder that wasn't copied with it.
-                # Naming the files it would hold has each artifact reported as not read.
-                network_listing = ['Cookies', 'TransportSecurity']
-            else:
+            network_refused = (not os.path.isdir(network_path)
+                               or bool(utils.outside_link(network_path, self.evidence_roots)))
+            if not network_refused:
                 network_listing = os.listdir(network_path)
             for input_file in network_listing:
                 if input_file in version_probe_databases:
@@ -6497,14 +6504,15 @@ class Chrome(WebBrowser):
 
             # Website Storage
             driver.group("Website Storage")
-            if network_listing and 'Cookies' in network_listing:
+            if 'Cookies' in network_listing or network_refused:
+                both = network_refused and 'Cookies' in input_listing
                 driver.run(
-                    'Network Cookies', 'Cookies', self.get_cookies,
+                    'Network Cookies', 'Network Cookies' if both else 'Cookies', self.get_cookies,
                     os.path.join(self.profile_path, 'Network'), 'Cookies', self.version,
-                    display_value='Cookie records',
+                    display_value='Cookie records (Network)' if both else 'Cookie records',
                     artifact='cookies')
 
-            elif 'Cookies' in input_listing:
+            if 'Cookies' in input_listing and 'Cookies' not in network_listing:
                 driver.run(
                     'Cookies', 'Cookies', self.get_cookies,
                     self.profile_path, 'Cookies', self.version,
@@ -6674,14 +6682,15 @@ class Chrome(WebBrowser):
                     display_value='Sync metadata records',
                     artifact='sync-data')
 
-            if network_listing and 'TransportSecurity' in network_listing:
+            if 'TransportSecurity' in network_listing or network_refused:
+                both = network_refused and 'TransportSecurity' in input_listing
                 driver.run(
-                    'Network HSTS', 'HSTS', self.get_transport_security,
+                    'Network HSTS', 'Network HSTS' if both else 'HSTS', self.get_transport_security,
                     os.path.join(self.profile_path, 'Network'), 'TransportSecurity',
-                    display_value='HSTS records',
+                    display_value='HSTS records (Network)' if both else 'HSTS records',
                     artifact='hsts')
 
-            elif 'TransportSecurity' in input_listing:
+            if 'TransportSecurity' in input_listing and 'TransportSecurity' not in network_listing:
                 driver.run(
                     'HSTS', 'HSTS', self.get_transport_security,
                     self.profile_path, 'TransportSecurity',

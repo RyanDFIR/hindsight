@@ -425,8 +425,8 @@ class ProcessingDisplay:
             return [args[0]]
         if not isinstance(args[1], str):
             return []  # a list of files, each checked as it is read
-        # A database is read together with its sidecar files.
-        return [os.path.join(args[0], args[1] + suffix) for suffix in utils.SQLITE_SIDECAR_SUFFIXES]
+        # A database's sidecar files are checked when it is opened; see utils.open_sqlite_db.
+        return [os.path.join(args[0], args[1])]
 
     def run(self, label, count_key, func, *args, display_value=None,
             artifact=None, reads=None, **kwargs):
