@@ -2003,7 +2003,10 @@ class Chrome(WebBrowser):
                             tab['window_id'] = window_id
                             # A tab placed in a window is open, whatever was said of it before.
                             tab.pop('closed', None)
-                            session_windows.setdefault(window_id, {})
+                            # So is the window it was placed in.
+                            win = session_windows.setdefault(window_id, {})
+                            win.pop('closed', None)
+                            win.pop('closed_at', None)
 
                         elif cmd_id == 2 and len(p) >= 8:    # SetTabIndexInWindow: tab_id, index
                             tab_id = struct.unpack('<I', p[0:4])[0]
@@ -2061,6 +2064,18 @@ class Chrome(WebBrowser):
                             if tab_id in session_tabs:
                                 session_tabs[tab_id]['closed'] = True
 
+                        elif cmd_id == 17 and len(p) >= 16:   # WindowClosed: window_id, close_time
+                            # Written after a TabClosed for each of the window's tabs. Chrome
+                            # holds it back for its last window, so that the session can be
+                            # restored: a window with only closed tabs may not have one.
+                            window_id = struct.unpack('<I', p[0:4])[0]
+                            close_time = struct.unpack('<q', p[8:16])[0]
+                            if window_id in session_windows:
+                                session_windows[window_id]['closed'] = True
+                                if close_time:
+                                    session_windows[window_id]['closed_at'] = utils.to_datetime(
+                                        close_time, self.timezone, none_on_failure=True)
+
                         elif cmd_id == 20 and len(p) >= 4:    # SetActiveWindow: window_id
                             session_active_window = struct.unpack('<I', p[0:4])[0]
 
@@ -2100,8 +2115,18 @@ class Chrome(WebBrowser):
             except Exception as e:
                 unparsed.source(filename, f'structural commands unreadable ({e})')
 
+        # Older Chromes start their IDs again at 1 in each run, so a window closed in one
+        # file can share its ID with another file's window, whose tabs are still open. Both
+        # are one window here, and it isn't closed while it has open tabs.
+        windows_with_open_tabs = {t.get('window_id') for t in session_tabs.values() if not t.get('closed')}
+        for window_id, win in session_windows.items():
+            if window_id in windows_with_open_tabs:
+                win.pop('closed', None)
+                win.pop('closed_at', None)
+
         closed_tabs = sum(1 for t in session_tabs.values() if t.get('closed'))
-        log.info(f' - Session structure: {len(session_windows)} windows, '
+        closed_windows = sum(1 for w in session_windows.values() if w.get('closed'))
+        log.info(f' - Session structure: {len(session_windows)} windows ({closed_windows} closed), '
                  f'{len(session_tabs) - closed_tabs} open tabs ({closed_tabs} closed), '
                  f'{len(session_tab_groups)} tab groups')
 

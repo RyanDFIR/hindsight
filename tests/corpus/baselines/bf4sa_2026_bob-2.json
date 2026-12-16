@@ -1682,6 +1682,7 @@
       "keys": {
         "active": 4,
         "app_name": 3,
+        "closed": 4,
         "data_type": 4,
         "datetime": 4,
         "message": 4,
@@ -1878,7 +1879,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-12T01:39:14Z",
+    "generated_utc": "2026-12-16T02:41:59Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {

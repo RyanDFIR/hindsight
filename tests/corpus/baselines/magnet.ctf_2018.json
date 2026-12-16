@@ -1983,6 +1983,7 @@
       "keys": {
         "active": 6,
         "app_name": 6,
+        "closed": 6,
         "data_type": 6,
         "datetime": 6,
         "message": 6,
@@ -2075,7 +2076,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-14T23:55:49Z",
+    "generated_utc": "2026-12-16T02:42:05Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
