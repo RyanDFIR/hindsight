@@ -177,6 +177,11 @@ class TestClosedSessionWindows(SessionFileTestCase):
         self.assertNotIn('closed_at', windows[8])
         self.assertIn(9, windows)
 
+    def test_a_small_close_time_is_not_taken_for_unix_seconds(self):
+        window = self._windows(self._parse(
+            *self._open(7, 1), *self._open(8, 2), tab_closed(2), window_closed(8, 1_000_000)))[8]
+        self.assertTrue(window['closed_at'].startswith('1601-01-01T00:00:01'), window['closed_at'])
+
     def test_other_windows_stay_open(self):
         window = self._windows(self._parse(
             *self._open(7, 1), *self._open(8, 2), tab_closed(2), window_closed(8)))[7]

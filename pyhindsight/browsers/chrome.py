@@ -2074,7 +2074,7 @@ class Chrome(WebBrowser):
                                 session_windows[window_id]['closed'] = True
                                 if close_time:
                                     session_windows[window_id]['closed_at'] = utils.to_datetime(
-                                        close_time, self.timezone, none_on_failure=True)
+                                        close_time, self.timezone, none_on_failure=True, unit='webkit_us')
 
                         elif cmd_id == 20 and len(p) >= 4:    # SetActiveWindow: window_id
                             session_active_window = struct.unpack('<I', p[0:4])[0]
