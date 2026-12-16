@@ -278,7 +278,10 @@ def is_link(path):
 def _leads_outside(link, roots):
     """Where `link` leads, when that is outside every one of `roots`; otherwise None."""
     target = os.path.realpath(link)
-    if any(relpath_inside(target, os.path.realpath(root)) is not None for root in roots):
+    # The root as given counts too: for a link it can't resolve, such as one to itself,
+    # Windows leaves a short name (RUNNER~1) that realpath() spells out in the root.
+    if any(relpath_inside(target, base) is not None
+           for root in roots for base in (os.path.realpath(root), long_path(root))):
         return None
     return target
 
@@ -289,17 +292,22 @@ def outside_link(path, roots):
     A link in an extracted image keeps the target it had on its own computer, such as
     /home/user/.cache, and here that names a file on the examiner's computer. Only what
     is below a root is checked: a root is what the examiner chose to parse, so it may
-    itself be a link, or be reached through one.
+    itself be a link, or be reached through one. A path beside a root is checked below the
+    folder they share, and one that shares none with any root is held to its own folder: a
+    link above that is this computer's, as /var is on macOS.
     """
     path = long_path(path)
     below = ''
     for root in roots:
+        root = long_path(root)
         try:
-            common = os.path.commonpath([path, long_path(root)])
+            common = os.path.commonpath([path, root])
         except ValueError:
             continue  # another drive on Windows
+        if common == os.path.dirname(common) and root != os.path.dirname(root):
+            continue  # only the top of the disk, unless that is the root, as for a mounted image
         below = max(below, common, key=len)
-    current = below or os.path.splitdrive(path)[0] + os.sep
+    current = below or os.path.dirname(path)
     for name in path[len(current):].split(os.sep):
         if not name:
             continue

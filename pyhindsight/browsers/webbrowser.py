@@ -470,14 +470,22 @@ class ProcessingDisplay:
         group_rows.append((display_label, _SPINNER, None))
         self._row_started(display_label)
 
-        links = [link for path in self._paths_read(args, reads)
-                 for link in self.browser.outside_links(path)]
-        if links:
+        detail = None
+        try:
+            links = [link for path in self._paths_read(args, reads)
+                     for link in self.browser.outside_links(path)]
+        except OSError as e:
+            # Whether the entry is a link is unknown, so nothing is read through it.
+            detail = f'could not be checked for links that lead outside the input folder, so it was not read ({e})'
+            log.warning(f' - {display_label}: {detail}')
+        else:
             for link in links:
                 log.warning(f' - {display_label}: {utils.describe_outside_link(*link)}')
-            detail = utils.describe_outside_link(*links[0])
+            if links:
+                detail = utils.describe_outside_link(*links[0])
             if len(links) > 1:
                 detail += f' (and {len(links) - 1} more such links)'
+        if detail:
             result = self.browser.record_artifact(
                 count_key, label=display_label, status=ARTIFACT_STATUS_FAILED, detail=detail)
             group_rows[-1] = (display_label, 'Failed', self._unparsed_note(result))

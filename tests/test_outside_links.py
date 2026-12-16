@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 from pyhindsight import utils
 from pyhindsight.analysis import AnalysisSession
@@ -126,6 +127,23 @@ class TestChrome(LinkTestCase):
         link = self.profile / 'Local Storage' / 'leveldb' / 'nested'
         self.link(link, self.outside, directory=True)
         self.assert_not_read(self.run_session(), 'Local Storage', link)
+
+    def test_a_folder_that_cannot_be_checked_fails_alone(self):
+        make_history(self.profile / 'History', INSIDE_URL)
+        (self.profile / 'Local Storage' / 'leveldb').mkdir(parents=True)
+        scan = utils.outside_links
+
+        def unreadable(path, roots):
+            if 'Local Storage' in path:
+                raise PermissionError(13, 'Invented: entry cannot be read')
+            return scan(path, roots)
+
+        with mock.patch.object(utils, 'outside_links', unreadable):
+            session = self.run_session()
+        self.assertEqual({INSIDE_URL}, self.urls(session))
+        result = self.result(session, 'Local Storage')
+        self.assertEqual(ARTIFACT_STATUS_FAILED, result.status)
+        self.assertIn('could not be checked for links', result.detail)
 
     def test_a_linked_network_folder_is_reported(self):
         make_history(self.profile / 'History', INSIDE_URL)
@@ -316,6 +334,31 @@ class TestScan(LinkTestCase):
         beside.mkdir()
         self.link(self.profile / 'Cache', beside, directory=True)
         self.assertEqual(1, len(utils.outside_links(str(self.profile / 'Cache'), [str(self.evidence)])))
+
+
+    def checked(self, path, roots):
+        """The paths outside_link() looks at, in order."""
+        with mock.patch.object(utils, 'is_link', return_value=False) as is_link:
+            self.assertIsNone(utils.outside_link(path, roots))
+        return [utils.short_path(call.args[0]) for call in is_link.call_args_list]
+
+    def test_links_above_an_unrelated_folder_are_this_computers_own(self):
+        # As /var is on macOS, a link to /private/var.
+        top = pathlib.Path(self.root.anchor)
+        path = str(top / 'var' / 'case' / 'History')
+        self.assertEqual([path], self.checked(path, [str(top / 'elsewhere' / 'profile')]))
+
+    def test_a_path_beside_the_evidence_is_checked_below_the_folder_they_share(self):
+        top = pathlib.Path(self.root.anchor) / 'image' / 'user'
+        path = top / 'Local' / 'cache2'
+        self.assertEqual([str(top / 'Local'), str(path)],
+                         self.checked(str(path), [str(top / 'Roaming' / 'profile')]))
+
+    def test_the_top_of_a_disk_can_be_the_evidence(self):
+        # As for an image mounted as a drive.
+        top = pathlib.Path(self.root.anchor)
+        self.assertEqual([str(top / 'Users'), str(top / 'Users' / 'History')],
+                         self.checked(str(top / 'Users' / 'History'), [str(top)]))
 
 
 class TestOpenDatabase(LinkTestCase):
