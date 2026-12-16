@@ -79,6 +79,7 @@ class SessionFileTestCase(unittest.TestCase):
                     f.write(command)
         chrome = Chrome(self.profile, timezone=UTC, no_copy=True)
         chrome.get_sessions(self.profile, 'Sessions')
+        self.rows = chrome.parsed_artifacts
         return chrome.session_structure
 
     def _windows(self, structure):
@@ -181,6 +182,15 @@ class TestClosedSessionWindows(SessionFileTestCase):
         window = self._windows(self._parse(
             *self._open(7, 1), *self._open(8, 2), tab_closed(2), window_closed(8, 1_000_000)))[8]
         self.assertTrue(window['closed_at'].startswith('1601-01-01T00:00:01'), window['closed_at'])
+        # The Timeline's row for the same record says the same.
+        row, = (r for r in self.rows if r.row_type == 'session (window closed)')
+        self.assertEqual(window['closed_at'], row.timestamp.isoformat())
+
+    def test_a_later_close_with_no_time_does_not_keep_the_earlier_one(self):
+        window = self._windows(self._parse(
+            *self._open(7, 1), *self._open(8, 2), tab_closed(2), window_closed(8), window_closed(8, 0)))[8]
+        self.assertTrue(window['closed'])
+        self.assertNotIn('closed_at', window)
 
     def test_other_windows_stay_open(self):
         window = self._windows(self._parse(

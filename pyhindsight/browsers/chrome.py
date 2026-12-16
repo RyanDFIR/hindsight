@@ -2072,9 +2072,9 @@ class Chrome(WebBrowser):
                             close_time = struct.unpack('<q', p[8:16])[0]
                             if window_id in session_windows:
                                 session_windows[window_id]['closed'] = True
-                                if close_time:
-                                    session_windows[window_id]['closed_at'] = utils.to_datetime(
-                                        close_time, self.timezone, none_on_failure=True, unit='webkit_us')
+                                session_windows[window_id]['closed_at'] = utils.to_datetime(
+                                    close_time, self.timezone, none_on_failure=True,
+                                    unit='webkit_us') if close_time else None
 
                         elif cmd_id == 20 and len(p) >= 4:    # SetActiveWindow: window_id
                             session_active_window = struct.unpack('<I', p[0:4])[0]
@@ -2353,7 +2353,8 @@ class Chrome(WebBrowser):
                                     continue
                                 item = Chrome.SessionItem(
                                     self.profile_path, url='', title='',
-                                    timestamp=utils.to_datetime(close_time, self.timezone), source_path=file_path)
+                                    timestamp=utils.to_datetime(close_time, self.timezone, unit='webkit_us'),
+                                    source_path=file_path)
                                 item.row_type = 'session (window closed)'
                                 # For window events, session_id holds the window_id
                                 item.session_id = window_id
