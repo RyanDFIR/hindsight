@@ -16,7 +16,7 @@ artifactTypes = ("cookie (created)", "cookie (accessed)", "local storage", "inde
 remoteLookups = 0
 browser = "Chrome"
 browserVersion = 1
-version = "20260905"
+version = "20261216"
 parsedItems = 0
 
 _TEN_DIGITS_RE = re.compile(r'\d{10}')
@@ -83,9 +83,21 @@ def plugin(analysis_session=None):
         if item.interpretation is not None:
             continue
 
-        # Read once: an IndexedDB value is rendered from its deserialized object on
-        # access, so repeating item.value repeats the rendering.
-        value = item.value
+        stored = getattr(item, 'value_obj', None)
+        if isinstance(stored, str) and timestamp_re.search(stored):
+            # An IndexedDB value renders as JSON, which puts a string in quotes.
+            value = stored
+        elif isinstance(stored, float) and stored.is_integer():
+            # JavaScript has one number type, and a whole number too long for 32 bits
+            # is stored as a double: 1619905544905 renders as 1619905544905.0.
+            value = str(int(stored))
+        elif getattr(item, 'has_value_obj', False) and not isinstance(stored, (int, float)) \
+                and not item.value_contains('timestamp'):
+            # An IndexedDB value is rendered from its deserialized object on access,
+            # which is slow for a large one. Nothing in this one can match.
+            continue
+        else:
+            value = item.value
         if not isinstance(value, str):
             # Deleted records carry None in place of a value.
             continue
