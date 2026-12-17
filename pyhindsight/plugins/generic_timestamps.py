@@ -1,13 +1,18 @@
 ###################################################################################################
 #
 # generic_timestamps.py
-#   If cookie data looks like it might be a timestamp, try to decode it
+#   If cookie or web storage data looks like it might hold a timestamp, try to decode it
 #
 # Plugin Author: Ryan Benson (ryan@hindsig.ht)
 #
 ###################################################################################################
 
+import datetime
+import functools
+import json
 import re
+
+from pyhindsight.utils import to_datetime
 
 # Config
 friendlyName = "Generic Timestamp Decoder"
@@ -21,6 +26,119 @@ parsedItems = 0
 
 _TEN_DIGITS_RE = re.compile(r'\d{10}')
 _TIMESTAMP_DIGITS_RE = re.compile(r'\d{10,17}')
+
+# A number is only called a time if it falls in this window: from the year Chrome was first
+# released, to far enough ahead for most expiry times.
+_EARLIEST = datetime.datetime(2008, 1, 1, tzinfo=datetime.UTC)
+_LATEST = datetime.datetime(2040, 1, 1, tzinfo=datetime.UTC)
+
+# The words of a field name that say its value is a time, and the ones that say it's when
+# something will expire. "Ms" is here for names like lastUseMs; a duration is nearly always
+# too short to match.
+_TIME_WORDS = frozenset((
+    'timestamp', 'ts', 'time', 'date', 'datetime', 'created', 'creation', 'updated', 'modified', 'accessed',
+    'visited', 'ctime', 'mtime', 'ms'))
+_EXPIRY_WORDS = frozenset(('expires', 'expiry', 'expiration', 'expire'))
+# Whole names that don't say time, but whose values that are as long as one nearly always are.
+_SHORT_NAMES = frozenset(('t', 'e'))
+# lastVisit -> last, Visit; HTTPDate -> HTTP, Date; created_at -> created, at.
+_WORD_RE = re.compile(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+')
+# A time's length in seconds, milliseconds, microseconds and WebKit microseconds.
+_TIME_RE = re.compile(r'[12](?:\d{9}|\d{12}|\d{15})|1\d{16}')
+
+# How well a field's name says its value is the time of an event; lower is better.
+_NAMED_TIMESTAMP, _NAMED_TIME, _NAMED_EXPIRY, _SHORT_NAME, _LABEL_IN_TEXT = range(5)
+
+
+@functools.lru_cache(maxsize=100_000)
+def _rank_name(name):
+    """One of the ranks above, or None if the name isn't one a time would have."""
+    words = {word.lower() for word in _WORD_RE.findall(name)}
+    if words & _EXPIRY_WORDS:
+        return _NAMED_EXPIRY
+    if 'timestamp' in name.lower():
+        return _NAMED_TIMESTAMP
+    if words & _TIME_WORDS or name.endswith(('At', '_at')):
+        return _NAMED_TIME
+    if name in _SHORT_NAMES:
+        return _SHORT_NAME
+    return None
+
+
+def _plausible_time(digits):
+    """The datetime the digits convert to, or None if they don't or it's outside the window."""
+    guess = to_datetime(int(digits), quiet=True, none_on_failure=True)
+    return guess if guess is not None and _EARLIEST <= guess < _LATEST else None
+
+
+def _time_digits(value):
+    """The digits of a value that is as long as a time and is a plausible one, or None."""
+    if isinstance(value, float):
+        # How JavaScript stores a number this large. A part of a millisecond is left out.
+        if not 1e9 <= value < 1e17:
+            return None
+        value = int(value)
+    elif isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    elif isinstance(value, int) and not 10 ** 9 <= value < 10 ** 17:
+        return None
+    digits = str(value).lstrip('0')  # some sites pad a time kept as text
+    if not _TIME_RE.fullmatch(digits) or _plausible_time(digits) is None:
+        return None
+    return digits
+
+
+def _parse_json(text):
+    """The dict or list a string holds as JSON, or None."""
+    if text[:1] in ('{', '['):
+        try:
+            return json.loads(text)
+        except (ValueError, RecursionError):
+            pass
+    return None
+
+
+def find_time_field(value):
+    """The digits of the field in a dict or list that best says when something happened.
+
+    A field counts when its own name is one a time would have and its value is a plausible one.
+    Looks at any depth, and in strings that hold JSON. Of the best named fields, the first
+    in the value is used. None if there are none.
+    """
+    best = best_rank = None
+    seen = set()
+    stack = [value]
+    while stack:
+        value = stack.pop()
+        kind = type(value)
+        if kind is str:
+            parsed = _parse_json(value)
+            if parsed is not None:
+                stack.append(parsed)
+            # Only with no field found yet, since this is a looser guess than any of them.
+            elif best is None and 'timestamp' in value:
+                best, best_rank = _time_digits(find_labelled_timestamp(value)), _LABEL_IN_TEXT
+        elif kind is dict or kind is list:
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            children = value
+            if kind is dict:
+                children = value.values()
+                for name, item in value.items():
+                    if type(name) is not str:
+                        continue
+                    rank = _rank_name(name)
+                    if rank is None or (best is not None and rank >= best_rank):
+                        continue
+                    digits = _time_digits(item)
+                    if digits:
+                        if rank == _NAMED_TIMESTAMP:
+                            return digits
+                        best, best_rank = digits, rank
+            # Reversed, so that the first comes off the stack first.
+            stack.extend([c for c in children if type(c) in (dict, list, str)][::-1])
+    return best
 
 
 def find_labelled_timestamp(value):
@@ -46,8 +164,7 @@ def find_labelled_timestamp(value):
 
 
 def plugin(analysis_session=None):
-    from pyhindsight.utils import friendly_date, to_datetime
-    import re
+    from pyhindsight.utils import friendly_date
     if analysis_session is None:
         return
 
@@ -58,11 +175,13 @@ def plugin(analysis_session=None):
     def decode(item, value):
         """Set an interpretation if the value looks like a timestamp. Returns 1 if it did."""
         m = re.search(timestamp_re, value)
-        digits = m.group(0) if m else find_labelled_timestamp(value)
+        return interpret(item, m.group(0) if m else find_labelled_timestamp(value))
+
+    def interpret(item, digits):
         if not digits:
             return 0
-        # This is a guess, so digits that don't convert are not called a timestamp.
-        guess = to_datetime(int(digits), quiet=True, none_on_failure=True)
+        # This is a guess, so digits that aren't a plausible time are not called a timestamp.
+        guess = _plausible_time(digits)
         if guess is None:
             return 0
         item.interpretation = friendly_date(guess) + ' [potential timestamp]'
@@ -83,26 +202,23 @@ def plugin(analysis_session=None):
         if item.interpretation is not None:
             continue
 
-        stored = getattr(item, 'value_obj', None)
-        if isinstance(stored, str) and timestamp_re.search(stored):
-            # An IndexedDB value renders as JSON, which puts a string in quotes.
-            value = stored
-        elif isinstance(stored, float) and stored.is_integer():
+        # An IndexedDB value is searched as the object it is, since writing it out as JSON
+        # is slow for a large one.
+        stored = item.value_obj if getattr(item, 'has_value_obj', False) else item.value
+        if isinstance(stored, float) and stored.is_integer():
             # JavaScript has one number type, and a whole number too long for 32 bits
             # is stored as a double: 1619905544905 renders as 1619905544905.0.
-            value = str(int(stored))
-        elif getattr(item, 'has_value_obj', False) and not isinstance(stored, (int, float)) \
-                and not item.value_contains('timestamp'):
-            # An IndexedDB value is rendered from its deserialized object on access,
-            # which is slow for a large one. Nothing in this one can match.
-            continue
-        else:
-            value = item.value
-        if not isinstance(value, str):
-            # Deleted records carry None in place of a value.
-            continue
-
-        parsedItems += decode(item, value)
+            stored = int(stored)
+        if isinstance(stored, int):
+            stored = str(stored) if abs(stored) < 10 ** 17 else ''
+        if isinstance(stored, str):
+            parsed = _parse_json(stored)
+            if parsed is None:
+                parsedItems += decode(item, stored)
+                continue
+            stored = parsed
+        # None for a deleted record, or one whose value could not be read, finds nothing.
+        parsedItems += interpret(item, find_time_field(stored))
 
     # Description of what the plugin did
     return "{} timestamps parsed".format(parsedItems)
