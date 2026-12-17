@@ -46,6 +46,11 @@ _WORD_RE = re.compile(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+')
 # A time's length in seconds, milliseconds, microseconds and WebKit microseconds.
 _TIME_RE = re.compile(r'[12](?:\d{9}|\d{12}|\d{15})|1\d{16}')
 
+_JSON_START_RE = re.compile(r'[ \t\r\n]*[{\[]')
+
+# What the IndexedDB readers and JSON give for a value that holds others.
+_CONTAINERS = frozenset((dict, list, tuple, set, frozenset))
+
 # How well a field's name says its value is the time of an event; lower is better.
 _NAMED_TIMESTAMP, _NAMED_TIME, _NAMED_EXPIRY, _SHORT_NAME, _LABEL_IN_TEXT = range(5)
 
@@ -67,30 +72,35 @@ def _rank_name(name):
 
 def _plausible_time(digits):
     """The datetime the digits convert to, or None if they don't or it's outside the window."""
-    guess = to_datetime(int(digits), quiet=True, none_on_failure=True)
+    number = float(digits) if '.' in digits else int(digits)
+    guess = to_datetime(number, quiet=True, none_on_failure=True)
     return guess if guess is not None and _EARLIEST <= guess < _LATEST else None
 
 
 def _time_digits(value):
-    """The digits of a value that is as long as a time and is a plausible one, or None."""
+    """The digits of a value that is as long as a time and is a plausible one, or None.
+    Any fraction is kept: it's part of the time that was stored."""
+    fraction = ''
     if isinstance(value, float):
-        # How JavaScript stores a number this large. A part of a millisecond is left out.
+        # How JavaScript stores a number this large.
         if not 1e9 <= value < 1e17:
             return None
+        if not value.is_integer():
+            fraction = '.' + f'{value!r}'.partition('.')[2]
         value = int(value)
     elif isinstance(value, bool) or not isinstance(value, (int, str)):
         return None
     elif isinstance(value, int) and not 10 ** 9 <= value < 10 ** 17:
         return None
     digits = str(value).lstrip('0')  # some sites pad a time kept as text
-    if not _TIME_RE.fullmatch(digits) or _plausible_time(digits) is None:
+    if not _TIME_RE.fullmatch(digits) or _plausible_time(digits + fraction) is None:
         return None
-    return digits
+    return digits + fraction
 
 
 def _parse_json(text):
     """The dict or list a string holds as JSON, or None."""
-    if text[:1] in ('{', '['):
+    if _JSON_START_RE.match(text):
         try:
             return json.loads(text)
         except (ValueError, RecursionError):
@@ -107,6 +117,9 @@ def find_time_field(value):
     """
     best = best_rank = None
     seen = set()
+    # Kept until the end: once freed, an object's id could be given to a later one, which would
+    # then look like it had been seen.
+    all_parsed = []
     stack = [value]
     while stack:
         value = stack.pop()
@@ -114,15 +127,20 @@ def find_time_field(value):
         if kind is str:
             parsed = _parse_json(value)
             if parsed is not None:
+                all_parsed.append(parsed)
                 stack.append(parsed)
             # Only with no field found yet, since this is a looser guess than any of them.
             elif best is None and 'timestamp' in value:
                 best, best_rank = _time_digits(find_labelled_timestamp(value)), _LABEL_IN_TEXT
-        elif kind is dict or kind is list:
+        elif kind in _CONTAINERS:
             if id(value) in seen:
                 continue
             seen.add(id(value))
-            children = value
+            if kind is tuple and value and type(value[0]) in (int, float):
+                # A typed array: only numbers, and sometimes a million of them.
+                continue
+            # A set has no order of its own, and the same evidence should always read the same.
+            children = sorted(value, key=str) if kind in (set, frozenset) else value
             if kind is dict:
                 children = value.values()
                 for name, item in value.items():
@@ -137,7 +155,7 @@ def find_time_field(value):
                             return digits
                         best, best_rank = digits, rank
             # Reversed, so that the first comes off the stack first.
-            stack.extend([c for c in children if type(c) in (dict, list, str)][::-1])
+            stack.extend([c for c in children if type(c) is str or type(c) in _CONTAINERS][::-1])
     return best
 
 
@@ -219,6 +237,9 @@ def plugin(analysis_session=None):
             stored = parsed
         # None for a deleted record, or one whose value could not be read, finds nothing.
         parsedItems += interpret(item, find_time_field(stored))
+
+    # The names came from this profile, so don't hold them once it's done.
+    _rank_name.cache_clear()
 
     # Description of what the plugin did
     return "{} timestamps parsed".format(parsedItems)
