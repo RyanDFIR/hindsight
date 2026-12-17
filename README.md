@@ -81,7 +81,7 @@ hindsight.py -i <profile> --only user-activity --skip sessions
 ```
 
 Artifact names are browser-neutral: `history` selects Chrome's `History` URL records,
-Firefox's `places.sqlite` URL records and Safari's `History.db` visits, so the same command works on any of them. Names are
+Firefox's `places.sqlite` URL records and Safari's `History.db` visits and deleted-history records, so the same command works on any of them. Names are
 case-insensitive, and spaces, underscores, and hyphens are interchangeable
 (`local-storage`, `local_storage`, and `"Local Storage"` are the same name).
 
@@ -116,7 +116,9 @@ Firefox keeps each profile in its own folder, named with a random prefix (for ex
 * Linux:   \[userdir\]/.mozilla/firefox/\<profile\>
 * macOS:   \[userdir\]/Library/Application Support/Firefox/Profiles/\<profile\>
 
-Safari keeps its history in one folder. From Safari, Hindsight currently reads visits (`History.db`) and nothing else. Other Safari files, and records of deleted history inside `History.db`, are not parsed yet. The default locations of the folder are:
+Safari keeps its history in one folder. From Safari, Hindsight currently reads `History.db` and nothing else: its visits, and its records of deleted history (`history_tombstones`, Safari 15 and later). Other Safari files are not parsed yet.
+
+Each record of deleted history is a `history deletion` row. Apple doesn't document these records, and what their `start_time` and `end_time` mark (the period that was deleted, when it was deleted, or both) hasn't been confirmed on real data. The row is placed at `end_time`, which JSONL calls "End Time", not a deletion time; both times and every other stored field are in its Value column, as stored. The default locations of the folder are:
 * macOS: \[userdir\]/Library/Safari
 * iOS:   /private/var/mobile/Library/Safari (from a file system extraction; Hindsight does not read iTunes/Finder backups)
 

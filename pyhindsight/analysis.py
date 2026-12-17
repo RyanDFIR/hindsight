@@ -869,6 +869,17 @@ class HindsightEncoder(json.JSONEncoder):
             item.pop('row_type', None)
             return item
 
+        if isinstance(obj, Safari.HistoryDeletionItem):
+            item = HindsightEncoder.base_encoder(obj)
+            # The record's end_time, which may or may not be when the history was deleted.
+            item['timestamp_desc'] = 'End Time' if getattr(obj, 'timestamp', None) else 'Not a time'
+            item['data_type'] = 'chrome:history:deletion'
+            item['message'] = (f"Deleted history{' for ' + item['url'] if item.get('url') else ''}: "
+                               f"{item.get('value')}")
+            for key in ('name', 'row_type'):
+                item.pop(key, None)
+            return item
+
         if isinstance(obj, Chrome.SiteSetting):
             item = HindsightEncoder.base_encoder(obj)
 
@@ -2433,7 +2444,8 @@ class AnalysisSession(object):
                                 w.write(row_number, 6, item.profile, red_type_format)
                                 w.write(row_number, 7, item.source_item or '', red_type_format)  # Source Item
 
-                elif item.row_type.startswith(("permission action", "profile creation", "notification")):
+                elif item.row_type.startswith(("permission action", "profile creation", "notification",
+                                               "history deletion")):
                     w.write_string(row_number, 0, item.row_type, blue_type_format)  # record_type
                     w.write(row_number, 1, friendly_date(item.timestamp), blue_date_format)  # date
                     w.write_string(row_number, 2, item.url, blue_url_format)  # URL
@@ -4055,7 +4067,8 @@ class AnalysisSession(object):
                          getattr(item, 'window_id', None), getattr(item, 'session_id', None)))
 
                 elif item.row_type.startswith(('preference', 'site setting', 'notification', 'session',
-                                               'permission action', 'profile creation', 'extension')):
+                                               'permission action', 'profile creation', 'extension',
+                                               'history deletion')):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',

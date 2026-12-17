@@ -12,6 +12,7 @@ import zoneinfo
 import openpyxl
 
 from pyhindsight.analysis import AnalysisSession
+from pyhindsight.artifact_filter import ArtifactFilter
 from pyhindsight.browsers.safari import MAC_EPOCH, SAFARI_VISIT_ORIGINS, Safari, mac_absolute_to_datetime
 from pyhindsight.browsers.webbrowser import ARTIFACT_STATUS_FAILED
 from pyhindsight.plugins import (
@@ -210,13 +211,15 @@ class TestDamagedAndUnparsedData(SafariTestCase):
         (record,) = self.parse(folder).parsed_artifacts
         self.assertEqual('a\\xffb', record.title)
 
-    def test_pages_without_visits_and_deletions_are_counted_as_unparsed(self):
+    def test_pages_without_visits_are_counted_as_unparsed(self):
         folder = self.make_db(
             'Safari', items=[(1, 'https://example.com/', 1), (2, 'https://example.org/', 3)],
             visits=[{'history_item': 1, 'visit_time': T0}],
             tombstones=[(T0, T0 + 1, 'https://example.net/'), (T0, T0 + 5, None)])
-        result = self.parse(folder).artifact_results['History.db']
-        self.assertEqual((1, 3), (result.count, result.unparsed_records))
+        browser = self.parse(folder)
+        result = browser.artifact_results['History.db']
+        self.assertEqual((1, 1), (result.count, result.unparsed_records))
+        self.assertEqual(2, browser.artifact_results['History.db tombstones'].count)
 
     def test_another_programs_history_db_is_reported_as_failed(self):
         folder = os.path.join(self.root, 'Other')
@@ -234,7 +237,9 @@ class TestDamagedAndUnparsedData(SafariTestCase):
         folder.mkdir()
         (folder / 'History').write_bytes(b'')
         with self.assertLogs('pyhindsight.browsers.webbrowser', 'WARNING') as logs:
-            result = self.parse(str(folder)).artifact_results['History.db']
+            browser = self.parse(str(folder))
+        result = browser.artifact_results['History.db']
+        self.assertNotIn('History.db tombstones', browser.artifact_results)  # one failure, not two
         self.assertEqual(ARTIFACT_STATUS_FAILED, result.status)
         self.assertIn('may not be a Safari profile', result.detail)
         self.assertIn('may not be a Safari profile', '\n'.join(logs.output))
@@ -328,6 +333,94 @@ class TestPlugins(SafariTestCase):
                 self.assertIsNone(record.interpretation)
 
 
+class TestDeletedHistory(SafariTestCase):
+    """Each history_tombstones row is a record of its own, with every field as stored."""
+
+    def deletions(self, tombstones, **kwargs):
+        folder = self.make_db('Safari', items=[(1, 'https://example.com/', 1)],
+                              visits=[{'history_item': 1, 'visit_time': T0}], tombstones=tombstones)
+        browser = self.parse(folder, **kwargs)
+        return [r for r in browser.parsed_artifacts if r.row_type == 'history deletion'], browser
+
+    def test_a_cleared_period(self):
+        (record,), browser = self.deletions([(T0, T0 + 3600, None)])
+        self.assertEqual(datetime.datetime(2024, 1, 15, 11, 0, 0, 250000, tzinfo=UTC), record.timestamp)
+        self.assertIsNone(record.url)
+        self.assertEqual('start_time 2024-01-15T10:00:00.250+00:00 (stored value: 727005600.25); '
+                         'end_time 2024-01-15T11:00:00.250+00:00 (stored value: 727009200.25); '
+                         'generation 0; id 1', record.value)
+        self.assertIsNone(record.interpretation)
+        self.assertEqual('History.db', record.source_item)
+        self.assertEqual(1, browser.artifact_results['History.db tombstones'].count)
+
+    def test_a_deleted_page_keeps_its_url(self):
+        (record,), _ = self.deletions([(T0, T0, 'https://example.net/')])
+        self.assertEqual('https://example.net/', record.url)
+
+    def test_the_timezone_is_applied_to_both_times(self):
+        (record,), _ = self.deletions([(T0, T0 + 1, None)], timezone=zoneinfo.ZoneInfo('Asia/Tokyo'))
+        self.assertEqual(9, record.timestamp.utcoffset().total_seconds() / 3600)
+        self.assertIn('start_time 2024-01-15T19:00:00.250+09:00', record.value)
+
+    def test_a_time_that_is_not_a_time_is_shown_as_stored(self):
+        folder = self.make_db('Safari')
+        conn = sqlite3.connect(os.path.join(folder, 'History.db'))
+        conn.execute("INSERT INTO history_tombstones (start_time, end_time) VALUES ('soon', 1e300)")
+        conn.commit()
+        conn.close()
+        (record,) = self.parse(folder).parsed_artifacts
+        self.assertIsNone(record.timestamp)
+        self.assertIn("start_time could not be read (stored value: 'soon')", record.value)
+        self.assertIn('end_time could not be read (stored value: 1e+300)', record.value)
+
+    def test_columns_of_newer_versions_are_kept(self):
+        folder = os.path.join(self.root, 'Safari')
+        os.makedirs(folder)
+        conn = sqlite3.connect(os.path.join(folder, 'History.db'))
+        conn.execute(VISITS)
+        conn.execute('CREATE TABLE history_tombstones (id INTEGER PRIMARY KEY, start_time REAL, '
+                     'end_time REAL, url TEXT, generation INTEGER, udid TEXT, attributes INTEGER)')
+        conn.execute("INSERT INTO history_tombstones VALUES (1, ?, ?, NULL, 7, 'INVENTED-UDID', 0)", (T0, T0))
+        conn.commit()
+        conn.close()
+        (record,) = self.parse(folder).parsed_artifacts
+        self.assertTrue(record.value.endswith("attributes 0; generation 7; id 1; udid 'INVENTED-UDID'"))
+
+    def test_another_programs_database_gives_no_deletions(self):
+        folder = os.path.join(self.root, 'Other')
+        os.makedirs(folder)
+        conn = sqlite3.connect(os.path.join(folder, 'History.db'))
+        conn.execute(TOMBSTONES)
+        conn.execute('INSERT INTO history_tombstones (start_time, end_time) VALUES (?, ?)', (T0, T0))
+        conn.commit()
+        conn.close()
+        browser = self.parse(folder)
+        self.assertEqual([], browser.parsed_artifacts)
+        self.assertEqual(ARTIFACT_STATUS_FAILED, browser.artifact_results['History.db'].status)
+        self.assertEqual(0, browser.artifact_results['History.db tombstones'].count)
+
+    def test_a_database_without_the_table_has_none(self):
+        folder = self.make_db('Safari', items=[(1, 'https://example.com/', 1)],
+                              visits=[{'history_item': 1, 'visit_time': T0}])
+        conn = sqlite3.connect(os.path.join(folder, 'History.db'))
+        conn.execute('DROP TABLE history_tombstones')
+        conn.commit()
+        conn.close()
+        browser = self.parse(folder)
+        self.assertEqual(0, browser.artifact_results['History.db tombstones'].count)
+
+    def test_the_history_filter_selects_them(self):
+        folder = self.make_db('Safari', tombstones=[(T0, T0 + 1, None)])
+        for only, expected in (('history', 1), ('downloads', 0)):
+            with self.subTest(only=only):
+                session = AnalysisSession(input_path=folder, timezone=UTC, temp_dir=self.root)
+                session.artifact_filter = ArtifactFilter(only=[only])
+                session.progress_mode = 'none'
+                self.assertTrue(session.run())
+                self.assertEqual(expected, sum(r.row_type == 'history deletion'
+                                               for r in session.parsed_artifacts))
+
+
 class TestOutputs(SafariTestCase):
     """The same visits reach all three report types."""
 
@@ -337,7 +430,8 @@ class TestOutputs(SafariTestCase):
             'Safari', items=[(1, 'https://example.com/', 4)],
             visits=[{'history_item': 1, 'visit_time': T0, 'title': 'Example', 'origin': 1},
                     {'history_item': 1, 'visit_time': T0 + 60, 'title': None},
-                    {'history_item': 9, 'visit_time': None, 'title': None}])
+                    {'history_item': 9, 'visit_time': None, 'title': None}],
+            tombstones=[(T0, T0 + 3600, 'https://example.net/')])
         self.session = AnalysisSession(input_path=folder, timezone=UTC, temp_dir=self.root)
         self.session.progress_mode = 'none'
         self.assertTrue(self.session.run())
@@ -357,6 +451,17 @@ class TestOutputs(SafariTestCase):
         (untimed,) = [r for r in records if 'url' not in r]
         self.assertEqual('Not a time', untimed['timestamp_desc'])
 
+    def test_jsonl_deletion(self):
+        path = os.path.join(self.root, 'out.jsonl')
+        self.session.generate_jsonl(path)
+        (record,) = [r for r in map(json.loads, pathlib.Path(path).read_text(encoding='utf-8').splitlines())
+                     if r.get('data_type') == 'safari:history:deletion']
+        self.assertEqual('2024-01-15T11:00:00.250+00:00', record['datetime'])
+        self.assertEqual('End Time', record['timestamp_desc'])
+        self.assertEqual('https://example.net/', record['url'])
+        self.assertEqual('Safari History', record['source_long'])
+        self.assertTrue(record['message'].startswith('Deleted history for https://example.net/: start_time'))
+
     def test_sqlite(self):
         path = os.path.join(self.root, 'out.sqlite')
         self.session.generate_sqlite(path)
@@ -370,6 +475,12 @@ class TestOutputs(SafariTestCase):
         self.assertEqual(3, len(rows))
         self.assertEqual((None, None), rows[2][:2])
         self.assertIn('Visit time could not be read', rows[2][-1])
+        (deletion,) = conn.execute(
+            "SELECT timestamp, url, title, value, interpretation FROM timeline WHERE type = 'history deletion'")
+        self.assertEqual(('2024-01-15T11:00:00.250+00:00', 'https://example.net/', 'Deleted history'),
+                         deletion[:3])
+        self.assertTrue(deletion[3].startswith('start_time 2024-01-15T10:00:00.250+00:00'))
+        self.assertIsNone(deletion[4])
 
     def test_xlsx(self):
         path = os.path.join(self.root, 'out.xlsx')
@@ -382,6 +493,10 @@ class TestOutputs(SafariTestCase):
         self.assertIn('https://example.com/', [row[2] for row in rows])
         self.assertIn(SAFARI_VISIT_ORIGINS[1], [row[8] for row in rows])
         self.assertTrue(any('Visit time could not be read' in (row[4] or '') for row in rows))
+        (deletion,) = [row for row in book['Timeline'].iter_rows(values_only=True)
+                       if row[0] == 'history deletion']
+        self.assertEqual(('https://example.net/', 'Deleted history'), deletion[2:4])
+        self.assertTrue(deletion[4].startswith('start_time 2024-01-15T10:00:00.250+00:00'))
 
 
 if __name__ == '__main__':
