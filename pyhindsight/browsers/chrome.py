@@ -92,6 +92,15 @@ def chrome_versions_for_schema(database, schema_version, schema_versions=None):
     return matches
 
 
+def cache_row_type(row_type, was_recovered):
+    """'cache' -> 'cache (recovered)' and 'cache (gpu)' -> 'cache (gpu, recovered)', for an
+    entry the cache's index no longer leads to. Others keep their type."""
+    if not was_recovered:
+        return row_type
+    row_type = row_type or 'cache'
+    return f'{row_type[:-1]}, recovered)' if row_type.endswith(')') else f'{row_type} (recovered)'
+
+
 def iterate_cache_entries(profile, decompress=True):
     """Yield (key, entry, error) for a Chromium cache, one cache key at a time.
 
@@ -4463,6 +4472,7 @@ class Chrome(WebBrowser):
         over_budget_bodies = 0
         untimed_entries = 0
         phantom_locations = 0
+        recovered_entries = 0
 
         # The files this cache directory actually holds, so a location can be checked
         # before it is reported as one.
@@ -4496,8 +4506,11 @@ class Chrome(WebBrowser):
                     phantom_locations += 1
                     continue
                 offset = getattr(location, 'offset', None)
+                # ccl doesn't read a recovered entry's blocks if a live entry uses them now.
+                reused = getattr(location, 'was_recovered', False) and getattr(entry, label, None) is None
                 described.append(
-                    f'{label}: {file_name}' + (f' @ {offset}' if offset else ''))
+                    f'{label}: {file_name}' + (f' @ {offset}' if offset else '')
+                    + (' (since reused)' if reused else ''))
             return '; '.join(described)
 
         try:
@@ -4512,6 +4525,13 @@ class Chrome(WebBrowser):
                     # was cached. This one really cannot be reported.
                     unparsed.record('<unknown key>', 'cache entry has no key')
                     continue
+
+                # Deleted or evicted: the entry is still in the cache's files, but its index
+                # no longer leads to it.
+                was_recovered = getattr(cache_item.metadata_location, 'was_recovered', False)
+                # ccl's stand-in for the key of a recovered entry whose key was overwritten.
+                key_is_lost = was_recovered and cache_key.raw_key.startswith('RECOVERED_CACHEKEY_')
+                url = '' if key_is_lost else cache_key.url
 
                 metadata = cache_item.metadata
                 if not metadata:
@@ -4552,12 +4572,13 @@ class Chrome(WebBrowser):
                             encoded_md5 = hashlib.md5(cache_item.data, usedforsecurity=False).hexdigest()
 
                     parsed_item = WebBrowser.CacheItem(
-                        profile=self.profile_path, url=cache_key.url,
+                        profile=self.profile_path, url=url,
                         request_time=utils.to_datetime(
                             metadata.request_time.replace(tzinfo=datetime.timezone.utc),
                             self.timezone) if metadata else None,
                         locations=describe_locations(cache_item),
-                        cache_key=cache_key.raw_key, metadata=metadata, data=data, title=None)
+                        cache_key=None if key_is_lost else cache_key.raw_key,
+                        metadata=metadata, data=data, title=None)
                     parsed_item.isolation_key_top_frame_site = getattr(
                         cache_key, 'isolation_key_top_frame_site', None)
                     parsed_item.isolation_key_variable_part = getattr(
@@ -4566,7 +4587,7 @@ class Chrome(WebBrowser):
                         self._describe_cache_response(parsed_item, metadata)
                     parsed_item.encoded_md5 = encoded_md5
 
-                    parsed_item.row_type = row_type
+                    parsed_item.row_type = cache_row_type(row_type, was_recovered)
                     parsed_item.data_summary = parsed_item.create_data_summary()
                     parsed_item.stringify_http_headers()
                     parsed_item.etag = (metadata.get_attribute("etag") or [""])[0] if metadata else ''
@@ -4583,6 +4604,7 @@ class Chrome(WebBrowser):
                     # empty hash cell otherwise reads as "no body", so count them.
                     unhashed_bodies += 1
                 parsed_item.source_item = source_item
+                recovered_entries += was_recovered
 
                 results.append(parsed_item)
 
@@ -4602,6 +4624,10 @@ class Chrome(WebBrowser):
         # of failing the whole cache; report each so the artifact shows as partial.
         for file_name, reason in getattr(getattr(profile, '_cache', None), 'skipped_files', ()):
             unparsed.record(file_name, f'cache file could not be opened ({reason})')
+
+        if recovered_entries:
+            log.info(f' - {recovered_entries} of {len(results)} cache entries were recovered: they are '
+                     f'still in the cache files, but its index no longer leads to them')
 
         if phantom_locations:
             log.info(f' - {phantom_locations} cache locations named a file not present in '

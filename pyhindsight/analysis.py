@@ -964,7 +964,10 @@ class HindsightEncoder(json.JSONEncoder):
             item['original_url'] = item.get('url')
             item['cache_type'] = item.get('row_type')
 
-            if item.get('data_summary') == '<no data>':
+            if 'recovered' in (item['cache_type'] or ''):
+                # Deleted from the cache, whether or not its body could still be read.
+                item['cached_state'] = 'Recovered'
+            elif item.get('data_summary') == '<no data>':
                 item['cached_state'] = 'Evicted'
             else:
                 item['cached_state'] = 'Cached'
