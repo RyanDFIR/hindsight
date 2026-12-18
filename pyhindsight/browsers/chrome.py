@@ -5746,6 +5746,10 @@ class Chrome(WebBrowser):
                 interpretation='', source_path=source_path, state='Live'))
 
         if file_name in ('Bookmarks', 'AccountBookmarks'):
+            outside = utils.outside_link(os.path.join(path, file_name), self.evidence_roots)
+            if outside:
+                utils.note_open_failure(self, path, file_name, utils.describe_outside_link(*outside))
+                return None
             try:
                 with open(source_path, encoding='utf-8', errors='replace') as f:
                     encoded = json.load(f).get('sync_metadata')
@@ -5857,12 +5861,14 @@ class Chrome(WebBrowser):
         none of them could be read, so that still shows as a failure rather than a count.
         """
         unreadable = ParseFailures('Sync metadata')
+        unread = []  # (name, reason) for files that were opened but held nothing readable
         count = sources = records = 0
         read_any = False
         for file_name in file_names:
             self.last_open_failure = None
             try:
-                returned = self.get_sync_metadata(path, file_name)
+                with ParseFailures.collect() as reported:
+                    returned = self.get_sync_metadata(path, file_name)
             except Exception as e:
                 log.exception(f' - Sync metadata from {file_name}: the parser raised an error')
                 unreadable.source(os.path.join(path, file_name), f'parser error ({utils.describe_exception(e)})')
@@ -5879,10 +5885,18 @@ class Chrome(WebBrowser):
                 # and then errored) is a file that couldn't be read, not one with no metadata.
                 if returned.count or not returned.unparsed_sources:
                     read_any = True
+                else:
+                    unread.extend(reported)
             else:
                 count += returned
                 read_any = True
         if not read_any:
+            if unreadable.sources or unread:
+                # The reason for every file, not only the last one tried.
+                (first, reason), *others = unreadable.sources + unread
+                self.last_open_failure = (
+                    utils.short_path(first),
+                    '; '.join([reason] + [f'{utils.short_path(name)}: {why}' for name, why in others]))
             return None
         return ParseResult(count, sources + len(unreadable.sources), records)
 
@@ -5917,6 +5931,46 @@ class Chrome(WebBrowser):
                 self.hsts_hashes[hashed_domain] = '.'.join(domain_parts)
                 domain_parts = domain_parts[1:]
 
+    def _list_network(self, network_path):
+        """(names in Network, those of Cookies and TransportSecurity that can't be read).
+
+        When Network itself can't be read (a link out of the evidence or to a folder that
+        wasn't copied with it, or one that can't be listed), both are named as if they were
+        there, so that each is reported. self.network_unlisted says whether it couldn't be
+        listed.
+        """
+        files = {'Cookies': utils.SQLITE_SIDECAR_SUFFIXES, 'TransportSecurity': ('',)}
+        self.network_unlisted = False
+        if not os.path.isdir(network_path) or utils.outside_link(network_path, self.evidence_roots):
+            return list(files), set(files)
+        try:
+            listing = os.listdir(network_path)
+        except OSError as e:
+            log.warning(f' - {network_path} could not be listed ({e})')
+            self.network_unlisted = True
+            return list(files), set(files)
+
+        return listing, {name for name, suffixes in files.items()
+                         if name in listing and not self._readable(os.path.join(network_path, name), suffixes)}
+
+    def _readable(self, path, suffixes):
+        """Whether the file at `path`, and each of its sidecars there is, can be read."""
+        for suffix in suffixes:
+            file_path = path + suffix
+            if utils.outside_link(file_path, self.evidence_roots):
+                return False
+            if suffix and not os.path.lexists(file_path):
+                continue
+            # Only a regular file is opened: opening a named pipe would wait for a writer.
+            if not os.path.isfile(file_path):
+                return False
+            try:
+                with open(file_path, 'rb'):
+                    pass
+            except OSError:
+                return False
+        return True
+
     def get_transport_security(self, path, dir_name):
         result_list = []
 
@@ -5937,6 +5991,12 @@ class Chrome(WebBrowser):
         #    serialized state on disk.
 
         source_item = utils.relpath(ts_file_path, self.profile_path)
+
+        # Opening a named pipe would wait for a writer, and a device could be read forever.
+        if os.path.exists(ts_file_path) and not os.path.isfile(ts_file_path):
+            log.warning(f' - {ts_file_path} is not a regular file, so it was not read')
+            utils.note_open_failure(self, path, dir_name, 'not a regular file, so it was not read')
+            return None
 
         with open(ts_file_path, encoding='utf-8', errors='replace') as f:
             ts_json = json.loads(f.read())
@@ -6053,9 +6113,11 @@ class Chrome(WebBrowser):
                 hashes[hashed] = domain
         return hashes
 
-    @staticmethod
-    def read_browsing_topics_state(path):
+    def read_browsing_topics_state(self, path):
         """Return BrowsingTopicsState as a dict, or raise OSError / ValueError."""
+        outside = utils.outside_link(os.path.join(path, 'BrowsingTopicsState'), self.evidence_roots)
+        if outside:
+            raise OSError(utils.describe_outside_link(*outside))
         with open(os.path.join(path, 'BrowsingTopicsState'), encoding='utf-8') as f:
             state = json.load(f)
         if not isinstance(state, dict):
@@ -6371,12 +6433,15 @@ class Chrome(WebBrowser):
 
         # Probe Network/ first: build_structure keeps the first copy of a database it sees,
         # and the parsers prefer Network/Cookies over a top-level Cookies when both exist.
-        network_listing = None
+        network_listing = []
+        # Files in Network that can't be read. Each is reported, and the copy beside Network
+        # is still parsed.
+        network_refused = set()
         if 'Network' in input_listing:
             network_path = os.path.join(self.profile_path, 'Network')
-            network_listing = os.listdir(network_path)
+            network_listing, network_refused = self._list_network(network_path)
             for input_file in network_listing:
-                if input_file in version_probe_databases:
+                if input_file in version_probe_databases and input_file not in network_refused:
                     # Process structure from Chrome database files
                     self.build_structure(network_path, input_file)
 
@@ -6512,14 +6577,25 @@ class Chrome(WebBrowser):
 
             # Website Storage
             driver.group("Website Storage")
-            if network_listing and 'Cookies' in network_listing:
+
+            def network_reads(name):
+                # A file can be opened in a folder that can't be listed. The folder is checked
+                # too, so that the artifact says it may be incomplete.
+                network = os.path.join(self.profile_path, 'Network')
+                if getattr(self, 'network_unlisted', False):
+                    return [network, os.path.join(network, name)]
+                return None
+            if 'Cookies' in network_listing:
+                both = 'Cookies' in network_refused and 'Cookies' in input_listing
                 driver.run(
-                    'Network Cookies', 'Cookies', self.get_cookies,
+                    'Network Cookies', 'Network Cookies' if both else 'Cookies', self.get_cookies,
                     os.path.join(self.profile_path, 'Network'), 'Cookies', self.version,
-                    display_value='Cookie records',
+                    display_value='Cookie records (Network)' if both else 'Cookie records',
+                    reads=network_reads('Cookies'),
                     artifact='cookies')
 
-            elif 'Cookies' in input_listing:
+            if 'Cookies' in input_listing and (
+                    'Cookies' not in network_listing or 'Cookies' in network_refused):
                 driver.run(
                     'Cookies', 'Cookies', self.get_cookies,
                     self.profile_path, 'Cookies', self.version,
@@ -6689,14 +6765,17 @@ class Chrome(WebBrowser):
                     display_value='Sync metadata records',
                     artifact='sync-data')
 
-            if network_listing and 'TransportSecurity' in network_listing:
+            if 'TransportSecurity' in network_listing:
+                both = 'TransportSecurity' in network_refused and 'TransportSecurity' in input_listing
                 driver.run(
-                    'Network HSTS', 'HSTS', self.get_transport_security,
+                    'Network HSTS', 'Network HSTS' if both else 'HSTS', self.get_transport_security,
                     os.path.join(self.profile_path, 'Network'), 'TransportSecurity',
-                    display_value='HSTS records',
+                    display_value='HSTS records (Network)' if both else 'HSTS records',
+                    reads=network_reads('TransportSecurity'),
                     artifact='hsts')
 
-            elif 'TransportSecurity' in input_listing:
+            if 'TransportSecurity' in input_listing and (
+                    'TransportSecurity' not in network_listing or 'TransportSecurity' in network_refused):
                 driver.run(
                     'HSTS', 'HSTS', self.get_transport_security,
                     self.profile_path, 'TransportSecurity',
