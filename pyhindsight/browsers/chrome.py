@@ -579,7 +579,7 @@ class Chrome(WebBrowser):
                     hidden=row.get('hidden'),
                     favicon_id=row.get('favicon_id'),
                     indexed=row.get('is_indexed'),
-                    visit_duration=str(duration),
+                    visit_duration=None if duration is None else str(duration),
                     visit_source=row.get('source'),
                     is_known_to_sync=row.get('is_known_to_sync'),
                     originator_cache_guid=row.get('originator_cache_guid'),
