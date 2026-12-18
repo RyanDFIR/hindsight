@@ -5966,6 +5966,12 @@ class Chrome(WebBrowser):
 
         source_item = utils.relpath(ts_file_path, self.profile_path)
 
+        # Opening a named pipe would wait for a writer, and a device could be read forever.
+        if os.path.exists(ts_file_path) and not os.path.isfile(ts_file_path):
+            log.warning(f' - {ts_file_path} is not a regular file, so it was not read')
+            utils.note_open_failure(self, path, dir_name, 'not a regular file, so it was not read')
+            return None
+
         with open(ts_file_path, encoding='utf-8', errors='replace') as f:
             ts_json = json.loads(f.read())
 

@@ -16,7 +16,7 @@ from pyhindsight import utils
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.firefox import Firefox
-from pyhindsight.browsers.webbrowser import ARTIFACT_STATUS_FAILED, ProcessingDisplay
+from pyhindsight.browsers.webbrowser import ARTIFACT_STATUS_FAILED, ParseFailures, ProcessingDisplay
 
 OUTSIDE_URL = 'https://outside.example/'
 INSIDE_URL = 'https://inside.example/'
@@ -349,6 +349,31 @@ class TestChrome(LinkTestCase):
         (self.outside / 'wal').write_bytes(b'')
         self.link(self.profile / 'Bookmarks-wal', self.outside / 'wal')
         self.assertEqual({INSIDE_URL, INSIDE_URL + 'kept'}, self.urls(self.run_session()))
+
+    def test_sync_metadata_with_one_unreadable_file_is_partial(self):
+        # Sync metadata collects failures inside the driver's own collection.
+        (self.profile / 'History').mkdir()
+        make_bookmarks(self.profile / 'Bookmarks', INSIDE_URL)
+        browser = Chrome(str(self.profile))
+        browser.progress_mode = 'none'
+        browser.process()
+        result = browser.artifact_results['Sync metadata']
+        self.assertNotIn('parser error', result.detail or '')
+        self.assertEqual((0, 1), (result.count, result.unparsed_sources))
+        self.assertEqual([], ParseFailures._collecting)
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes need POSIX')
+    def test_a_named_pipe_for_hsts_is_not_opened(self):
+        os.mkfifo(self.profile / 'TransportSecurity')
+        browser = Chrome(str(self.profile))
+        found = []
+        worker = threading.Thread(target=lambda: found.append(
+            browser.get_transport_security(str(self.profile), 'TransportSecurity')), daemon=True)
+        worker.start()
+        worker.join(10)
+        self.assertFalse(worker.is_alive(), 'waited on the named pipe')
+        self.assertEqual([None], found)
+        self.assertIn('not a regular file', browser.last_open_failure[1])
 
     def test_every_unread_sync_metadata_file_is_named(self):
         browser = Chrome(str(self.profile))

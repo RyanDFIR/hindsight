@@ -193,7 +193,9 @@ class ParseFailures:
         try:
             yield reported
         finally:
-            cls._collecting.remove(reported)
+            # By identity: list.remove() would take the first list equal to this one, such
+            # as an empty list of a collect() it is nested in.
+            cls._collecting[:] = [other for other in cls._collecting if other is not reported]
 
     def __init__(self, artifact_label):
         self.artifact_label = artifact_label
