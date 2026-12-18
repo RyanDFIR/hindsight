@@ -22,7 +22,7 @@ from pyhindsight.browsers.webbrowser import (
     ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, PluginDisplay, WebBrowser,
     resolve_progress_mode, timeline_sort_key, utc_instant)
 from pyhindsight.lib import etag
-from pyhindsight.utils import (describe_outside_link, friendly_date, is_link,
+from pyhindsight.utils import (SQLITE_SIDECAR_SUFFIXES, describe_outside_link, friendly_date, is_link,
                                normalize_profile_path, outside_link, parse_timezone,
                                relpath_inside, to_datetime)
 import pyhindsight.plugins
@@ -1388,8 +1388,11 @@ class AnalysisSession(object):
 
     @classmethod
     def _has_readable_history(cls, base_path, names, evidence_roots):
-        return any(os.path.isfile(os.path.join(base_path, name))
-                   and not outside_link(os.path.join(base_path, name), evidence_roots) for name in names)
+        """Whether one of `names` is a history database that would be opened: a file, with
+        neither it nor a sidecar a link out of `evidence_roots` (see utils.open_sqlite_db)."""
+        return any(os.path.isfile(os.path.join(base_path, name)) and not any(
+            outside_link(os.path.join(base_path, name + suffix), evidence_roots)
+            for suffix in SQLITE_SIDECAR_SUFFIXES) for name in names)
 
     @classmethod
     def is_profile(cls, base_path, existing_files, evidence_roots=None):

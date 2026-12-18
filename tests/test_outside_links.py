@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -15,7 +16,7 @@ from pyhindsight import utils
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.firefox import Firefox
-from pyhindsight.browsers.webbrowser import ARTIFACT_STATUS_FAILED
+from pyhindsight.browsers.webbrowser import ARTIFACT_STATUS_FAILED, ProcessingDisplay
 
 OUTSIDE_URL = 'https://outside.example/'
 INSIDE_URL = 'https://inside.example/'
@@ -180,6 +181,84 @@ class TestChrome(LinkTestCase):
     @staticmethod
     def cookies(browser, path, database, version):
         return 0
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes need POSIX')
+    def test_a_named_pipe_in_network_is_not_opened(self):
+        for name in ('TransportSecurity', 'Cookies', 'Cookies-wal'):
+            with self.subTest(name):
+                network = self.profile / 'Network'
+                shutil.rmtree(network, ignore_errors=True)
+                network.mkdir()
+                for plain in {'Cookies', 'TransportSecurity'} - {name}:
+                    (network / plain).write_bytes(b'')
+                os.mkfifo(network / name)
+                browser = Chrome(str(self.profile))
+                found = []
+                worker = threading.Thread(target=lambda: found.append(browser._list_network(str(network))),
+                                          daemon=True)
+                worker.start()
+                worker.join(10)
+                self.assertFalse(worker.is_alive(), 'waited on the named pipe')
+                self.assertEqual({name.split('-')[0]}, found[0][1])
+
+    def test_an_unreadable_sidecar_in_network_keeps_the_copy_beside_it(self):
+        network = self.profile / 'Network'
+        network.mkdir()
+        for name in ('Cookies', 'Cookies-wal', 'TransportSecurity'):
+            (network / name).write_bytes(b'')
+        real_open = open
+
+        def denied(path, *args, **kwargs):
+            if str(path).endswith('Cookies-wal'):
+                raise PermissionError(13, 'Permission denied', str(path))
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch('builtins.open', denied):
+            _, refused = Chrome(str(self.profile))._list_network(str(network))
+        self.assertEqual({'Cookies'}, refused)
+
+    def test_files_in_a_network_folder_that_cannot_be_listed_are_partial(self):
+        self.make_network_and_copies()
+        network = utils.short_path(str(self.profile / 'Network'))
+        real = {name: getattr(os, name) for name in ('listdir', 'scandir')}
+
+        def denied(name):
+            def call(path='.'):
+                if utils.short_path(str(path)) == network:
+                    raise PermissionError(13, 'Permission denied', str(path))
+                return real[name](path)
+            return call
+
+        with mock.patch.object(os, 'listdir', denied('listdir')), mock.patch.object(os, 'scandir', denied('scandir')):
+            browser = self.browser()
+        self.assert_copies_parsed(browser, keys=())
+        for key in ('Cookies', 'HSTS'):
+            self.assertEqual(0, browser.artifact_results[key].count)
+            network_result = browser.artifact_results[f'Network {key}']
+            self.assertTrue(network_result.is_partial)
+            self.assertIn(f'{network} could not be read', network_result.detail)
+
+    def test_sync_metadata_names_a_file_that_is_not_json(self):
+        browser = Chrome(str(self.profile))
+        (self.outside / 'History').write_bytes(b'')
+        self.link(self.profile / 'History', self.outside / 'History')
+        (self.profile / 'Bookmarks').write_text('{invented', encoding='utf-8')
+        self.assertIsNone(browser.get_sync_metadata_files(str(self.profile), ['History', 'Bookmarks']))
+        self.assertIn(f'{self.profile / "History"} is a link to ', browser.last_open_failure[1])
+        self.assertIn('could not be read as JSON', browser.last_open_failure[1])
+
+    def test_a_history_with_a_linked_sidecar_does_not_hide_other_history(self):
+        make_history(self.profile / 'History', OUTSIDE_URL)
+        sqlite3.connect(self.profile / 'places.sqlite').close()
+        (self.outside / 'wal').write_bytes(b'')
+        self.link(self.profile / 'History-wal', self.outside / 'wal')
+        nested = self.evidence / 'History'
+        make_history(nested, INSIDE_URL)
+        self.link(self.evidence / 'History-wal', self.outside / 'wal')
+        session = AnalysisSession(input_path=str(self.evidence))
+        session.find_browser_profiles(str(self.evidence))
+        self.assertEqual('Firefox', session.detected_profile_families[str(self.profile)])
+        self.assertIn(str(self.evidence), session.detected_profile_families)
 
     def make_network_and_copies(self):
         make_history(self.profile / 'History', INSIDE_URL)
@@ -419,6 +498,39 @@ class TestFirefox(LinkTestCase):
         self.assertEqual(1, result.unparsed_sources)
         self.assertIn(f'{folder} could not be read', result.detail)
         self.assertFalse(self.result(session, 'IndexedDB').is_partial)
+
+    def test_each_unreadable_folder_counts_once(self):
+        storage = self.profile / 'storage' / 'default'
+        for origin in ('https+++one.example', 'https+++two.example', 'https+++three.example'):
+            (storage / origin / 'ls').mkdir(parents=True)
+        sqlite3.connect(storage / 'https+++three.example' / 'ls' / 'data.sqlite').close()
+        denied_folders = {utils.short_path(str(storage / origin / 'ls'))
+                          for origin in ('https+++one.example', 'https+++two.example')}
+        scandir = os.scandir
+
+        def denied(path='.'):
+            if utils.short_path(str(path)) in denied_folders:
+                raise PermissionError(13, 'Permission denied', str(path))
+            return scandir(path)
+
+        with mock.patch.object(os, 'scandir', denied):
+            result = self.result(self.run_session(), 'Local Storage')
+        self.assertEqual(3, result.unparsed_sources)
+
+    def test_a_folder_the_parser_reports_is_not_counted_again(self):
+        base = str(self.profile)
+        for name in (str(self.profile / 'Local Storage' / 'leveldb'), 'abcdefghijklmnop',
+                     'https+++in.example/ls/data.sqlite'):
+            with self.subTest(name):
+                folder = {'abcdefghijklmnop': self.profile / 'Extensions' / 'abcdefghijklmnop' / '1.0_0',
+                          'https+++in.example/ls/data.sqlite': self.profile / 'storage' / 'default'
+                          / 'https+++in.example' / 'ls'}.get(name, self.profile / 'Local Storage' / 'leveldb')
+                self.assertTrue(ProcessingDisplay._reported(str(folder), [name], base))
+        self.assertFalse(ProcessingDisplay._reported(
+            str(self.profile / 'storage' / 'default' / 'https+++one.example' / 'ls'),
+            ['https+++three.example/ls/data.sqlite'], base))
+        # Not the profile's own folders, which a parser may name for another reason.
+        self.assertFalse(ProcessingDisplay._reported(str(self.profile / 'Cache'), ['Default'], base))
 
     def test_a_linked_compatibility_ini_does_not_give_the_version(self):
         (self.outside / 'compatibility.ini').write_text(

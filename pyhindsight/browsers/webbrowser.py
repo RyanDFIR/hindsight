@@ -1,4 +1,5 @@
 import abc
+import contextlib
 import dataclasses
 import datetime
 import hashlib
@@ -179,6 +180,21 @@ class ParseFailures:
     numbers in the log are by construction the numbers on screen.
     """
 
+    # Lists that each unparsed source is also added to, as (name, reason), while open; see
+    # collect().
+    _collecting = []
+
+    @classmethod
+    @contextlib.contextmanager
+    def collect(cls):
+        """Gather the unparsed sources every ParseFailures records inside the `with`."""
+        reported = []
+        cls._collecting.append(reported)
+        try:
+            yield reported
+        finally:
+            cls._collecting.remove(reported)
+
     def __init__(self, artifact_label):
         self.artifact_label = artifact_label
         self.sources = []
@@ -204,6 +220,8 @@ class ParseFailures:
         """Record a store/database/origin/file that could not be read at all."""
         if self._note(self.sources, name, reason):
             log.warning(f' - Unparsed source in {self.artifact_label}: {name} ({reason})')
+            for reported in self._collecting:
+                reported.append((str(name), str(reason)))
 
     def record(self, name, reason):
         """Record a single item that could not be decoded."""
@@ -415,6 +433,33 @@ class ProcessingDisplay:
         self.current_group = name
 
     @staticmethod
+    def _reported(folder, names, base):
+        """Whether a parser already counted `folder`, or something in it, as unparsed.
+
+        Parsers name a source by its path, by a part of the path from below `base` (the
+        profile), or by the name of the folder it is in, such as an extension's id.
+        """
+        def parts(path):
+            return [part for part in os.path.normcase(utils.short_path(path)).replace('\\', '/').split('/') if part]
+        folder_parts = parts(folder)
+        below = len(parts(base)) if base else 0
+        for name in names:
+            name_parts = parts(name)
+            if not name_parts:
+                continue
+            if os.path.isabs(name):
+                common = min(len(name_parts), len(folder_parts))
+                if name_parts[:common] == folder_parts[:common]:
+                    return True
+                continue
+            for start in range(below, len(folder_parts)):
+                tail = folder_parts[start:]
+                common = min(len(tail), len(name_parts))
+                if tail[:common] == name_parts[:common]:
+                    return True
+        return False
+
+    @staticmethod
     def _paths_read(args, reads):
         """The paths to check for links before a parser is called with `args`."""
         if reads is not None:
@@ -506,8 +551,10 @@ class ProcessingDisplay:
         sizes_before = self.browser.collection_sizes()
         self.browser.last_open_failure = None
         parser_error = None
+        reported = []
         try:
-            returned = func(*args, **kwargs)
+            with ParseFailures.collect() as reported:
+                returned = func(*args, **kwargs)
         except Exception as e:
             # A parser that raises must not cost the analyst the report for every other
             # artifact, as a damaged LevelDB log did in issue #374. The traceback goes to
@@ -519,11 +566,16 @@ class ProcessingDisplay:
         sizes_after = self.browser.collection_sizes()
         open_failure = self.browser.last_open_failure
 
-        if unreadable and parser_error is None and returned is not None:
+        # Each folder that couldn't be listed is an unparsed source, unless the parser
+        # already counted it.
+        names = [name for name, _ in reported]
+        unseen = [folder for folder, _ in unreadable
+                  if not self._reported(folder, names, getattr(self.browser, 'profile_path', None))]
+        if unseen and parser_error is None and returned is not None:
             if not isinstance(returned, ParseResult):
                 returned = ParseResult(returned, 0, 0)
-            if not returned.unparsed_sources:
-                returned = ParseResult(returned.count, len(unreadable), returned.unparsed_records)
+            returned = ParseResult(returned.count, returned.unparsed_sources + len(unseen),
+                                   returned.unparsed_records)
 
         delivered = sum(max(0, sizes_after.get(name, 0) - sizes_before.get(name, 0))
                         for name in sizes_after)

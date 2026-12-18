@@ -5835,12 +5835,14 @@ class Chrome(WebBrowser):
         none of them could be read, so that still shows as a failure rather than a count.
         """
         unreadable = ParseFailures('Sync metadata')
+        unread = []  # (name, reason) for files that were opened but held nothing readable
         count = sources = records = 0
         read_any = False
         for file_name in file_names:
             self.last_open_failure = None
             try:
-                returned = self.get_sync_metadata(path, file_name)
+                with ParseFailures.collect() as reported:
+                    returned = self.get_sync_metadata(path, file_name)
             except Exception as e:
                 log.exception(f' - Sync metadata from {file_name}: the parser raised an error')
                 unreadable.source(os.path.join(path, file_name), f'parser error ({utils.describe_exception(e)})')
@@ -5857,13 +5859,15 @@ class Chrome(WebBrowser):
                 # and then errored) is a file that couldn't be read, not one with no metadata.
                 if returned.count or not returned.unparsed_sources:
                     read_any = True
+                else:
+                    unread.extend(reported)
             else:
                 count += returned
                 read_any = True
         if not read_any:
-            if unreadable.sources:
+            if unreadable.sources or unread:
                 # The reason for every file, not only the last one tried.
-                (first, reason), *others = unreadable.sources
+                (first, reason), *others = unreadable.sources + unread
                 self.last_open_failure = (
                     utils.short_path(first),
                     '; '.join([reason] + [f'{utils.short_path(name)}: {why}' for name, why in others]))
@@ -5906,31 +5910,40 @@ class Chrome(WebBrowser):
 
         When Network itself can't be read (a link out of the evidence or to a folder that
         wasn't copied with it, or one that can't be listed), both are named as if they were
-        there, so that each is reported.
+        there, so that each is reported. self.network_unlisted says whether it couldn't be
+        listed.
         """
         files = {'Cookies': utils.SQLITE_SIDECAR_SUFFIXES, 'TransportSecurity': ('',)}
+        self.network_unlisted = False
         if not os.path.isdir(network_path) or utils.outside_link(network_path, self.evidence_roots):
             return list(files), set(files)
         try:
             listing = os.listdir(network_path)
         except OSError as e:
             log.warning(f' - {network_path} could not be listed ({e})')
+            self.network_unlisted = True
             return list(files), set(files)
 
-        refused = set()
-        for name, suffixes in files.items():
-            if name not in listing:
+        return listing, {name for name, suffixes in files.items()
+                         if name in listing and not self._readable(os.path.join(network_path, name), suffixes)}
+
+    def _readable(self, path, suffixes):
+        """Whether the file at `path`, and each of its sidecars there is, can be read."""
+        for suffix in suffixes:
+            file_path = path + suffix
+            if utils.outside_link(file_path, self.evidence_roots):
+                return False
+            if suffix and not os.path.lexists(file_path):
                 continue
-            path = os.path.join(network_path, name)
-            if any(utils.outside_link(path + suffix, self.evidence_roots) for suffix in suffixes):
-                refused.add(name)
-                continue
+            # Only a regular file is opened: opening a named pipe would wait for a writer.
+            if not os.path.isfile(file_path):
+                return False
             try:
-                with open(path, 'rb'):
+                with open(file_path, 'rb'):
                     pass
             except OSError:
-                refused.add(name)
-        return listing, refused
+                return False
+        return True
 
     def get_transport_security(self, path, dir_name):
         result_list = []
@@ -6532,12 +6545,21 @@ class Chrome(WebBrowser):
 
             # Website Storage
             driver.group("Website Storage")
+
+            def network_reads(name):
+                # A file can be opened in a folder that can't be listed. The folder is checked
+                # too, so that the artifact says it may be incomplete.
+                network = os.path.join(self.profile_path, 'Network')
+                if getattr(self, 'network_unlisted', False):
+                    return [network, os.path.join(network, name)]
+                return None
             if 'Cookies' in network_listing:
                 both = 'Cookies' in network_refused and 'Cookies' in input_listing
                 driver.run(
                     'Network Cookies', 'Network Cookies' if both else 'Cookies', self.get_cookies,
                     os.path.join(self.profile_path, 'Network'), 'Cookies', self.version,
                     display_value='Cookie records (Network)' if both else 'Cookie records',
+                    reads=network_reads('Cookies'),
                     artifact='cookies')
 
             if 'Cookies' in input_listing and (
@@ -6717,6 +6739,7 @@ class Chrome(WebBrowser):
                     'Network HSTS', 'Network HSTS' if both else 'HSTS', self.get_transport_security,
                     os.path.join(self.profile_path, 'Network'), 'TransportSecurity',
                     display_value='HSTS records (Network)' if both else 'HSTS records',
+                    reads=network_reads('TransportSecurity'),
                     artifact='hsts')
 
             if 'TransportSecurity' in input_listing and (
