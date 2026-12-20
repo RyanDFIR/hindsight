@@ -12,6 +12,13 @@
 #   systems mostly re-tests the same thing.
 # - Windows and macOS run the floor and the ceiling. OS-specific breakage (path
 #   separators, line endings, file locking) does not vary by Python minor version.
+# - macOS runs on Intel, except in the daily scheduled run, which uses Apple silicon.
+#   GitHub is short of arm64 macOS machines: on weekdays between 14:00 and 23:00 UTC
+#   about a third of our arm64 jobs got no runner within 15 minutes and were cancelled
+#   before the first step, which fails the run (actions/runner-images#15291). None were
+#   lost outside those hours, so the daily run is early in the UTC morning. When the
+#   shortage ends, put macos-15 back in the matrix and drop the schedule. GitHub plans
+#   to retire macos-15-intel in August 2027.
 # - Widening this is a one-line change: add entries to the include list.
 #
 # 3.11 is the floor, declared to match in pyproject.toml. ccl_chromium_reader allows
@@ -24,11 +31,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '17 5 * * *' # the arm64 macOS run; see "Matrix shape" above
   workflow_dispatch:
 
-# A newer push to the same branch makes an in-flight run redundant.
+# A newer push to the same branch makes an in-flight run redundant. The event name keeps
+# the daily run and a push to main from cancelling each other.
 concurrency:
-  group: tests-${{ github.workflow }}-${{ github.ref }}
+  group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -54,10 +64,11 @@ jobs:
             python: '3.11'
           - os: windows-latest
             python: '3.14'
-          - os: macos-15 # pinned rather than -latest so the environment does not
-                         # silently migrate underneath the suite
-            python: '3.11' # macOS floor; arm64 coverage for 3.10 is not dependable
-          - os: macos-15
+          # Pinned rather than -latest so the environment does not silently migrate
+          # underneath the suite. macos-15 is arm64.
+          - os: ${{ github.event_name == 'schedule' && 'macos-15' || 'macos-15-intel' }}
+            python: '3.11'
+          - os: ${{ github.event_name == 'schedule' && 'macos-15' || 'macos-15-intel' }}
             python: '3.14'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

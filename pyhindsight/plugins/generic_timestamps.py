@@ -16,7 +16,7 @@ artifactTypes = ("cookie (created)", "cookie (accessed)", "local storage", "inde
 remoteLookups = 0
 browser = "Chrome"
 browserVersion = 1
-version = "20260905"
+version = "20261216"
 parsedItems = 0
 
 _TEN_DIGITS_RE = re.compile(r'\d{10}')
@@ -46,7 +46,7 @@ def find_labelled_timestamp(value):
 
 
 def plugin(analysis_session=None):
-    from pyhindsight.utils import friendly_date
+    from pyhindsight.utils import friendly_date, to_datetime
     import re
     if analysis_session is None:
         return
@@ -58,14 +58,15 @@ def plugin(analysis_session=None):
     def decode(item, value):
         """Set an interpretation if the value looks like a timestamp. Returns 1 if it did."""
         m = re.search(timestamp_re, value)
-        if m:
-            item.interpretation = friendly_date(int(m.group(0))) + ' [potential timestamp]'
-            return 1
-        ls_digits = find_labelled_timestamp(value)
-        if ls_digits:
-            item.interpretation = friendly_date(int(ls_digits)) + ' [potential timestamp]'
-            return 1
-        return 0
+        digits = m.group(0) if m else find_labelled_timestamp(value)
+        if not digits:
+            return 0
+        # This is a guess, so digits that don't convert are not called a timestamp.
+        guess = to_datetime(int(digits), quiet=True, none_on_failure=True)
+        if guess is None:
+            return 0
+        item.interpretation = friendly_date(guess) + ' [potential timestamp]'
+        return 1
 
     for item in analysis_session.parsed_artifacts:
         if item.row_type.startswith(artifactTypes):
@@ -82,9 +83,21 @@ def plugin(analysis_session=None):
         if item.interpretation is not None:
             continue
 
-        # Read once: an IndexedDB value is rendered from its deserialized object on
-        # access, so repeating item.value repeats the rendering.
-        value = item.value
+        stored = getattr(item, 'value_obj', None)
+        if isinstance(stored, str) and timestamp_re.search(stored):
+            # An IndexedDB value renders as JSON, which puts a string in quotes.
+            value = stored
+        elif isinstance(stored, float) and stored.is_integer():
+            # JavaScript has one number type, and a whole number too long for 32 bits
+            # is stored as a double: 1619905544905 renders as 1619905544905.0.
+            value = str(int(stored))
+        elif getattr(item, 'has_value_obj', False) and not isinstance(stored, (int, float)) \
+                and not item.value_contains('timestamp'):
+            # An IndexedDB value is rendered from its deserialized object on access,
+            # which is slow for a large one. Nothing in this one can match.
+            continue
+        else:
+            value = item.value
         if not isinstance(value, str):
             # Deleted records carry None in place of a value.
             continue

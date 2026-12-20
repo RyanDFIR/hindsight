@@ -137,7 +137,14 @@ class TestFirefoxSessionstoreDedupe(unittest.TestCase):
         self.assertEqual(structure['windows']['w0']['sources'],
                          ['current', 'recovery.jsonlz4', 'previous.jsonlz4'])
         self.assertEqual(list(structure['tabs']), ['w0.t0'])
-        self.assertEqual(list(structure['tab_nav_stacks']), ['w0.t0'])
+        # The open tab's history, and the dated closed tab's (#327), once each however
+        # many snapshots hold them. The undated closed tab can't be shown to be the same
+        # closure in each snapshot, so it is recorded once per snapshot.
+        self.assertEqual(list(structure['tab_nav_stacks']),
+                         ['w0.t0', 'w0.closed0', 'w0.closed1', 'w0.closed2', 'w0.closed3'])
+        self.assertEqual([t['sources'] for t in structure['closed_tabs'].values()],
+                         [['current', 'recovery.jsonlz4', 'previous.jsonlz4'],
+                          ['current'], ['recovery.jsonlz4'], ['previous.jsonlz4']])
 
     def test_different_layout_gets_its_own_window(self):
         other = copy.deepcopy(SESSIONSTORE_DOC)

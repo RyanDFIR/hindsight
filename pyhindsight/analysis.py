@@ -14,14 +14,16 @@ import xlsxwriter.worksheet
 
 from pyhindsight import __version__
 from pyhindsight.artifact_filter import ArtifactFilter
-from pyhindsight.browsers import chromium_schema_versions
+from pyhindsight.browsers import chromium_schema_versions, firefox_schema_versions
 from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.firefox import Firefox
+from pyhindsight.browsers.safari import Safari
 from pyhindsight.browsers.webbrowser import (
     ARTIFACT_STATUS_FAILED, ARTIFACT_STATUS_SKIPPED, PluginDisplay, WebBrowser,
-    resolve_progress_mode, timeline_sort_key)
+    resolve_progress_mode, timeline_sort_key, utc_instant)
 from pyhindsight.lib import etag
-from pyhindsight.utils import (friendly_date, normalize_profile_path, parse_timezone,
+from pyhindsight.utils import (SQLITE_SIDECAR_SUFFIXES, describe_outside_link, friendly_date, is_link,
+                               normalize_profile_path, outside_link, parse_timezone,
                                relpath_inside, to_datetime)
 import pyhindsight.plugins
 import rich.console
@@ -396,6 +398,7 @@ class HindsightEncoder(json.JSONEncoder):
         (`firefox:cookie:entry`, 'Firefox Cookies'), the namespace plaso gives
         Firefox, so a mixed run can be split by browser. Names are by engine family,
         not variant: Edge and Brave stay `chrome:`, Tor is `firefox:`.
+        Safari's are `safari:`.
         """
         if not family or family == 'Chrome':
             return item
@@ -433,9 +436,12 @@ class HindsightEncoder(json.JSONEncoder):
         if isinstance(obj, WebBrowser.URLItem):
             item = HindsightEncoder.base_encoder(obj)
 
-            item['timestamp_desc'] = 'Last Visited Time'
+            # A visit whose time could not be read gets base_encoder's 1970 placeholder.
+            item['timestamp_desc'] = (
+                'Last Visited Time' if getattr(obj, 'timestamp', None) else 'Not a time')
             item['data_type'] = 'chrome:history:page_visited'
-            item['url_hidden'] = 'true' if item.get('hidden') else 'false'
+            if obj.browser_family != 'Safari':  # Safari doesn't record whether a URL is hidden
+                item['url_hidden'] = 'true' if item.get('hidden') else 'false'
             if item.get('visit_duration') == 'None':
                 item.pop('visit_duration', None)
 
@@ -883,7 +889,8 @@ class HindsightEncoder(json.JSONEncoder):
         if isinstance(obj, Chrome.SiteSetting):
             item = HindsightEncoder.base_encoder(obj)
 
-            if item.get('key') == 'Status: Deleted':
+            # base_encoder dates a setting with no recorded time to the epoch.
+            if item.get('key') == 'Status: Deleted' or obj.timestamp is None:
                 item['timestamp_desc'] = 'Not a time'
             else:
                 item['timestamp_desc'] = 'Update Time'
@@ -1055,15 +1062,20 @@ class AnalysisSession(object):
         self.fatal_error = None
         # {profile_path: detected family}; populated by find_browser_profiles().
         self.detected_profile_families = {}
+        # Linked folders find_browser_profiles() did not search, as they lead out of the input.
+        self.unsearched_links = 0
         # True when the search found no profile and fell back to treating the
         # input path as one; set by find_browser_profiles().
         self.used_input_path_as_profile = False
 
         if self.version is None:
             self.version = []
+        # (browser name, its versions, its display version, whether those are browser
+        # versions) for each parsed profile; generate_display_version() groups them.
+        self.detected_versions = []
 
         if self.available_input_types is None:
-            self.available_input_types = ['Chrome', 'Firefox']
+            self.available_input_types = ['Chrome', 'Firefox', 'Safari']
 
         if self.parsed_artifacts is None:
             self.parsed_artifacts = []
@@ -1356,11 +1368,12 @@ class AnalysisSession(object):
             setattr(self, item_name, item_value)
 
     # Variants a profile can be detected/dispatched as. `is_profile()` detects the
-    # engine family ('Chrome' for Chromium, 'Firefox'); `detect_browser_variant()`
-    # then refines that into a specific variant below. Chromium variants share the
+    # engine family ('Chrome' for Chromium, 'Firefox', 'Safari');
+    # `detect_browser_variant()` then refines that into a specific variant below. Chromium variants share the
     # Chrome parser and Tor shares the Firefox parser — they differ only in
     # variant, not in which files are present or how they're parsed.
     FIREFOX_VARIANTS = {'Firefox', 'Tor'}
+    SAFARI_VARIANTS = {'Safari'}
 
     # A unique top-level key in a Chromium profile's `Preferences` JSON identifies
     # the variant. Plain Chrome/Chromium has none of these.
@@ -1383,28 +1396,48 @@ class AnalysisSession(object):
         'vivaldi': 'Vivaldi',
         'firefox': 'Firefox',
         'tor': 'Tor',
+        'safari': 'Safari',
     }
 
-    @staticmethod
-    def is_profile(base_path, existing_files):
+    # The history file that marks a profile, and its engine family.
+    PROFILE_MARKERS = (('History', 'Chrome'), ('places.sqlite', 'Firefox'), ('History.db', 'Safari'))
+
+    @classmethod
+    def _has_readable_history(cls, base_path, names, evidence_roots):
+        """Whether one of `names` is a history database that would be opened: a file, with
+        neither it nor a sidecar a link out of `evidence_roots` (see utils.open_sqlite_db)."""
+        return any(os.path.isfile(os.path.join(base_path, name)) and not any(
+            outside_link(os.path.join(base_path, name + suffix), evidence_roots)
+            for suffix in SQLITE_SIDECAR_SUFFIXES) for name in names)
+
+    @classmethod
+    def is_profile(cls, base_path, existing_files, evidence_roots=None):
         """Return the detected browser engine family for `base_path`, or None.
 
         A Chromium profile (Chrome/Edge/Brave/...) has a ``History`` SQLite file;
-        a Firefox profile (Firefox/Tor) has ``places.sqlite``. Returns the engine
-        family name ('Chrome' or 'Firefox') so callers can dispatch per profile,
-        or None if neither marker is present. Variant (Chrome vs Edge vs Brave, or
-        Firefox vs Tor) is a separate refinement — see ``detect_browser_variant``.
+        a Firefox profile (Firefox/Tor) has ``places.sqlite``; a Safari folder has
+        ``History.db``. Returns the engine family name ('Chrome', 'Firefox' or
+        'Safari') so callers can dispatch per profile, or None if no marker is present.
+        Variant (Chrome vs Edge vs Brave, or Firefox vs Tor) is a separate refinement — see ``detect_browser_variant``.
         The return value is truthy for a recognized profile and falsy otherwise,
         so existing boolean callers keep working.
         """
-        for required_file, family in (('History', 'Chrome'), ('places.sqlite', 'Firefox')):
-            if required_file in existing_files and os.path.isfile(os.path.join(base_path, required_file)):
+        markers = [(name, family) for name, family in cls.PROFILE_MARKERS if name in existing_files]
+        for name, family in markers:
+            if cls._has_readable_history(base_path, [name], evidence_roots or [base_path]):
+                return family
+        # A link out of `evidence_roots` (by default, the profile), or to a file that isn't on
+        # this computer, still marks a profile, so that the run reports the history it
+        # couldn't read; but only where no other history can be read.
+        for name, family in markers:
+            marker = os.path.join(base_path, name)
+            if os.path.isfile(marker) or os.path.islink(marker) and not os.path.exists(marker):
                 return family
 
         return None
 
     @classmethod
-    def detect_browser_variant(cls, base_path, existing_files, family):
+    def detect_browser_variant(cls, base_path, existing_files, family, evidence_roots=None):
         """Refine an engine `family` from `is_profile()` into a specific variant.
 
         Chromium variants are told apart by a unique top-level key in the
@@ -1414,7 +1447,12 @@ class AnalysisSession(object):
         so detection works even when the original directory path is gone. Falls
         back to the plain variant ('Chrome'/'Firefox') when no marker is found —
         plain Chromium has no distinguishing key, so it stays 'Chrome'.
+
+        A file that is a link out of `evidence_roots` (by default, the profile) isn't read.
         """
+        existing_files = [
+            name for name in ('Preferences', 'prefs.js') if name in existing_files
+            and not outside_link(os.path.join(base_path, name), evidence_roots or [base_path])]
         if family == 'Chrome':
             if 'Preferences' in existing_files:
                 prefs = cls._load_json(os.path.join(base_path, 'Preferences'))
@@ -1451,22 +1489,35 @@ class AnalysisSession(object):
         """Map a variant to the parser pipeline that should process it.
 
         Chromium variants (Chrome/Edge/Brave/Vivaldi) use the Chrome parser;
-        Firefox/Tor use the Firefox parser.
+        Firefox/Tor use the Firefox parser; Safari has its own.
 
         Brave used to be special-cased here: Muon-era Brave (pre-2018) stored history
         in ``session-store-*`` JSON rather than a SQLite ``History``, and had its own
         parser. That parser was removed -- it had been raising ``TypeError`` on
         construction for some time, so the path was dead rather than merely unused, and
         no such profile is detected as a profile anyway (``is_profile`` requires
-        ``History`` or ``places.sqlite``). Modern Brave is Chromium and parses via
-        Chrome like any other variant.
+        ``History``, ``places.sqlite`` or ``History.db``). Modern Brave is Chromium and
+        parses via Chrome like any other variant.
         """
         if variant in self.FIREFOX_VARIANTS:
             return 'firefox'
+        if variant in self.SAFARI_VARIANTS:
+            return 'safari'
         return 'chrome'
 
-    def search_subdirs(self, base_path):
-        """Recursively search a path for browser profiles"""
+    def _evidence_roots(self, input_path):
+        """The folders files may be read from. A link to elsewhere in them is followed, such as
+        from a profile to a cache kept beside it; see utils.outside_link."""
+        return [path for path in (input_path, normalize_profile_path(self.cache_path)) if path]
+
+    def search_subdirs(self, base_path, evidence_root=None):
+        """Recursively search a path for browser profiles.
+
+        Links to directories aren't followed. One that stays inside the input leads to a
+        directory this search reaches anyway, or back to one above it; one that leaves it
+        leads to this computer's own files, and is logged.
+        """
+        evidence_root = evidence_root or base_path
         found_profile_paths = []
 
         try:
@@ -1475,15 +1526,21 @@ class AnalysisSession(object):
             log.warning(f'Unable to read directory; Exception: {e}')
             return found_profile_paths
 
-        family = self.is_profile(base_path, base_dir_listing)
+        evidence_roots = self._evidence_roots(evidence_root)
+        family = self.is_profile(base_path, base_dir_listing, evidence_roots)
         if family:
             found_profile_paths.append(base_path)
             self.detected_profile_families[base_path] = \
-                self.detect_browser_variant(base_path, base_dir_listing, family)
+                self.detect_browser_variant(base_path, base_dir_listing, family, evidence_roots)
         for item in base_dir_listing:
             item_path = os.path.join(base_path, item)
-            if os.path.isdir(item_path) and not os.path.islink(item_path):
-                profile_found_in_subdir = self.search_subdirs(item_path)
+            if is_link(item_path):
+                outside = os.path.isdir(item_path) and outside_link(item_path, [evidence_root])
+                if outside:
+                    log.info(f' - Not searched for profiles: {describe_outside_link(*outside)}')
+                    self.unsearched_links += 1
+            elif os.path.isdir(item_path):
+                profile_found_in_subdir = self.search_subdirs(item_path, evidence_root)
                 if profile_found_in_subdir:
                     found_profile_paths.extend(profile_found_in_subdir)
         return found_profile_paths
@@ -1491,7 +1548,7 @@ class AnalysisSession(object):
     def find_browser_profiles(self, base_path, warn=True):
         """Search a path for browser profiles, detecting each profile's browser family.
 
-        Records the detected family (Chrome/Firefox) per profile path in
+        Records the detected family (Chrome/Firefox/Safari) per profile path in
         ``self.detected_profile_families`` so ``run()`` can dispatch the right
         pipeline per profile when no ``-b`` override is given.
 
@@ -1514,31 +1571,42 @@ class AnalysisSession(object):
         # don't accumulate stale entries.
         self.detected_profile_families = {}
         self.used_input_path_as_profile = False
+        self.unsearched_links = 0
         found_profile_paths = []
         base_dir_listing = os.listdir(base_path)
 
-        # A recognized history file (Chrome 'History' or Firefox 'places.sqlite')
-        # is the minimum required for useful analysis. Its absence here says
-        # nothing yet: an app-data root is not itself a profile, and the profiles
-        # under it are found by the search below.
-        family = self.is_profile(base_path, base_dir_listing)
-        if family:
+        # A recognized history file (Chrome 'History', Firefox 'places.sqlite' or
+        # Safari 'History.db') is the minimum required for useful analysis. Its
+        # absence here says nothing yet: an app-data root is not itself a profile,
+        # and the profiles under it are found by the search below.
+        evidence_roots = self._evidence_roots(base_path)
+        family = self.is_profile(base_path, base_dir_listing, evidence_roots)
+        if family and family != 'Safari' and self._has_readable_history(
+                base_path, [name for name, _ in self.PROFILE_MARKERS], evidence_roots):
             found_profile_paths.append(base_path)
             self.detected_profile_families[base_path] = \
-                self.detect_browser_variant(base_path, base_dir_listing, family)
+                self.detect_browser_variant(base_path, base_dir_listing, family, evidence_roots)
 
         else:
-            # Only search sub dirs if the current dir is not a Profile (Profiles are not nested).
+            # Only search sub dirs if the current dir is not a Profile (Profiles are not
+            # nested). Safari is the exception: from Safari 17, a Safari folder can hold
+            # each extra profile's History.db in Profiles/<UUID>. A history file that can't
+            # be read, as it is a link out of the input, doesn't end the search either.
             found_profile_paths.extend(self.search_subdirs(base_path))
+
+        if self.unsearched_links and warn:
+            # One line, as an image of a whole system can hold hundreds of them.
+            log.warning(f'{self.unsearched_links} linked folder(s) under {base_path} lead outside it '
+                        f'and were not searched for profiles; each is named above')
 
         # If we did not find any valid Profiles, attempt to process the input
         # path as a Profile
         if not found_profile_paths:
             if warn:
                 log.warning(
-                    f"No browser profiles found under {base_path}; neither a Chrome 'History' "
-                    f"file nor a Firefox 'places.sqlite' is present there or in any "
-                    f"subdirectory. Processing the input path as a Profile; analysis may not "
+                    f"No browser profiles found under {base_path}; no Chrome 'History', "
+                    f"Firefox 'places.sqlite' or Safari 'History.db' file is present there or "
+                    f"in any subdirectory. Processing the input path as a Profile; analysis may not "
                     f"be very useful.")
             self.used_input_path_as_profile = True
             found_profile_paths = [base_path]
@@ -1547,14 +1615,30 @@ class AnalysisSession(object):
         return found_profile_paths
 
     def generate_display_version(self):
+        """Name each browser in the run with its versions: 'Chrome 63-65; Safari History.db schema v15'.
+
+        Browser versions of one browser merge into a range. A schema version (Safari's
+        History.db) is a different number, so it keeps its own label and never joins a
+        range.
+        """
         self.version = sorted(self.version)
-        if self.version is not None and len(self.version) >= 1:
-            if self.version[0] != self.version[-1]:
-                self.display_version = f'{self.version[0]}-{self.version[-1]}'
-            else:
-                self.display_version = self.version[0]
-        else:
-            self.display_version = "None"
+        groups = {}
+        for name, versions, display, is_browser_version in self.detected_versions:
+            group = groups.setdefault(name or 'Unknown browser', {'numbers': [], 'labels': []})
+            if is_browser_version:
+                group['numbers'].extend(versions)
+            elif display and display not in group['labels']:
+                group['labels'].append(display)
+
+        parts = []
+        for name, group in groups.items():
+            texts = []
+            if group['numbers']:
+                low, high = min(group['numbers']), max(group['numbers'])
+                texts.append(f'{low}-{high}' if low != high else f'{low}')
+            texts.extend(str(label) for label in group['labels'])
+            parts.append(f'{name} {", ".join(texts)}' if texts else f'{name} version unknown')
+        self.display_version = '; '.join(parts) if parts else 'None'
 
     # Lists folded from each browser analysis into the session, by attribute name.
     # parsed_extension_data and parsed_sync_data are Chrome-only for now; a browser
@@ -1564,7 +1648,6 @@ class AnalysisSession(object):
         'parsed_storage',
         'parsed_extension_data',
         'parsed_sync_data',
-        'version',
         'preferences',
     )
 
@@ -1584,7 +1667,15 @@ class AnalysisSession(object):
                 getattr(self, name).extend(values)
 
         self.record_profile_results(profile_path, browser_analysis)
-        self.display_version = browser_analysis.display_version
+        # The session's `version` holds browser versions only; a schema version is kept
+        # with its browser's name in detected_versions instead.
+        versions = list(getattr(browser_analysis, 'version', None) or [])
+        is_browser_version = getattr(browser_analysis, 'version_is_browser_version', True)
+        if is_browser_version:
+            self.version.extend(versions)
+        self.detected_versions.append((
+            getattr(browser_analysis, 'browser_name', None), versions,
+            getattr(browser_analysis, 'display_version', None), is_browser_version))
         self.kg_ids_sent += getattr(browser_analysis, 'kg_ids_sent', 0)
         self.kg_ids_resolved += getattr(browser_analysis, 'kg_ids_resolved', 0)
 
@@ -1675,6 +1766,8 @@ class AnalysisSession(object):
         log.info(f'Chrome version data goes up to Chrome {newest_chrome} (generated '
                  f'{chromium_schema_versions.GENERATED}); a profile from a newer Chrome is '
                  f'reported as {newest_chrome} at most.')
+        log.info(f'Firefox version data goes up to Firefox {max(firefox_schema_versions.RELEASE_TAGS)} '
+                 f'(generated {firefox_schema_versions.GENERATED}).')
         if self.artifact_filter.is_active:
             log.info(f'Artifact selection in effect -- {self.artifact_filter.describe()}')
 
@@ -1697,6 +1790,9 @@ class AnalysisSession(object):
         assert isinstance(self.profile_paths, list)
         assert len(self.profile_paths) >= 1
 
+        # Files are only read from what the examiner pointed at.
+        evidence_roots = self._evidence_roots(self.run_input_path)
+
         for found_profile_path in self.profile_paths:
 
             # An explicit -b override wins; otherwise use the per-profile detected
@@ -1717,6 +1813,7 @@ class AnalysisSession(object):
                                           originator_guids=self.originator_guids,
                                           artifact_filter=self.artifact_filter)
                 browser_analysis.progress_mode = resolve_progress_mode(self.progress_mode)
+                browser_analysis.evidence_roots = evidence_roots
                 browser_analysis.process(api_keys=self.api_keys)
                 self.absorb_browser_analysis(found_profile_path, browser_analysis)
 
@@ -1727,6 +1824,20 @@ class AnalysisSession(object):
                                            no_copy=self.no_copy, temp_dir=self.temp_dir,
                                            artifact_filter=self.artifact_filter)
                 browser_analysis.progress_mode = resolve_progress_mode(self.progress_mode)
+                browser_analysis.evidence_roots = evidence_roots
+                browser_analysis.process()
+                self.absorb_browser_analysis(found_profile_path, browser_analysis)
+
+            elif pipeline == "safari":
+                if cache_path:
+                    log.warning(f' - Cache path {cache_path} is not used for Safari; '
+                                f'Hindsight does not parse its cache')
+                browser_analysis = Safari(found_profile_path, browser_name=profile_browser_type,
+                                          timezone=self.timezone,
+                                          no_copy=self.no_copy, temp_dir=self.temp_dir,
+                                          artifact_filter=self.artifact_filter)
+                browser_analysis.progress_mode = resolve_progress_mode(self.progress_mode)
+                browser_analysis.evidence_roots = evidence_roots
                 browser_analysis.process()
                 self.absorb_browser_analysis(found_profile_path, browser_analysis)
 
@@ -2138,7 +2249,7 @@ class AnalysisSession(object):
                     w.write(row_number, 1, friendly_date(item.timestamp), black_date_format)  # date
                     w.write_string(row_number, 2, item.url, black_url_format)  # URL
                     w.write_string(row_number, 3, item.name, black_field_format)  # Title
-                    w.write(row_number, 4, "", black_value_format)  # Data / Value / Path
+                    w.write(row_number, 4, item.value or "", black_value_format)  # Data / Value / Path
                     w.write(row_number, 5, item.interpretation, black_value_format)  # Interpretation
                     w.write(row_number, 6, item.profile, black_type_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', black_type_format)  # Source Item
@@ -3022,8 +3133,11 @@ class AnalysisSession(object):
                     label = f'Cache "{cname}"' + (f'    ({uuid})' if uuid else '')
                     sw.merge_range(sw_row, 0, sw_row, last_col, label, sw_cache_name_fmt)
                     sw_row += 1
-                    # CacheStorage entries don't have an LDB seq; sort by entry_time.
-                    entries.sort(key=lambda e: _g(e, 'entry_time') or 0, reverse=True)
+                    # CacheStorage entries don't have an LDB seq; sort by entry_time,
+                    # newest first, and any with no time last.
+                    entries.sort(key=lambda e: (_g(e, 'entry_time') is not None,
+                                                utc_instant(_g(e, 'entry_time')) or 0),
+                                 reverse=True)
                     for entry in entries:
                         write_row(sw_row, entry, cache_entry_fmt,
                                   black_value_format, black_date_format, black_url_format)
@@ -3302,6 +3416,7 @@ class AnalysisSession(object):
                     active_window = session.get('active_window')
                     tab_current_urls = session.get('tab_current_urls', {})
                     tab_nav_stacks = session.get('tab_nav_stacks', {})
+                    closed_tabs = session.get('closed_tabs', {})
                     profile = session.get('profile', '')
 
                     # Sort windows: active first, then by ID
@@ -3313,9 +3428,14 @@ class AnalysisSession(object):
                         win_type = win.get('type', '?')
                         win_state = win.get('show_state', '?')
                         win_bounds = win.get('bounds', '')
-                        active_str = ' [Active]' if window_id == active_window else ''
+                        active_str = ' [Active]' if window_id == active_window and not win.get('closed') else ''
+                        if win.get('closed'):
+                            closed_str = (f' [Closed {friendly_date(win["closed_at"])}]' if win.get('closed_at')
+                                          else ' [Closed]')
+                        else:
+                            closed_str = ' [All tabs closed]' if self.only_closed_tabs(window_id, tabs) else ''
                         app_name = f' - {win["app_name"]}' if win.get('app_name') else ''
-                        window_desc = f'Window {window_id}: {win_type}{app_name} | {win_state} | {win_bounds}{active_str}'
+                        window_desc = f'Window {window_id}: {win_type}{app_name} | {win_state} | {win_bounds}{active_str}{closed_str}'
 
                         sess_ws.merge_range(row_number, 0, row_number, 8, window_desc, window_header_format)
                         row_number += 1
@@ -3383,6 +3503,48 @@ class AnalysisSession(object):
                                     sess_ws.write_string(row_number, 4, nav_url[:500] if nav_url else '', nav_fmt)
                                     sess_ws.write_string(row_number, 5, nav_title[:200] if nav_title else '', nav_fmt)
                                     sess_ws.write_string(row_number, 6, current_marker, nav_fmt)
+                                    row_number += 1
+
+                        # The window's closed tabs, after its open ones: when each closed,
+                        # the page it was showing then, and the rest of its history, which
+                        # the Timeline leaves out (one row per closed tab there).
+                        window_closed = sorted(
+                            ((tid, t) for tid, t in closed_tabs.items()
+                             if t.get('window_id') == window_id),
+                            key=lambda x: (x[1].get('closed_at') is None,
+                                           utc_instant(x[1].get('closed_at')) or 0, x[0]))
+                        for tab_id, tab in window_closed:
+                            url, title = tab_current_urls.get(tab_id, ('', ''))
+                            sel_nav = tab.get('selected_nav_index', '')
+                            closed_at = tab.get('closed_at')
+                            props = (f'Closed {friendly_date(closed_at)}' if closed_at
+                                     else 'Closed (no time saved)')
+                            if tab.get('pinned'):
+                                props += ', Pinned'
+                            if tab.get('sources'):
+                                props += f'; seen in: {", ".join(tab["sources"])}'
+                            sess_ws.write(row_number, 0, '', black_type_format)
+                            sess_ws.write(row_number, 1, '', tab_num_format)
+                            sess_ws.write(row_number, 2, tab_id, tab_num_format)
+                            sess_ws.write(row_number, 3, sel_nav, tab_num_format)
+                            sess_ws.write_string(row_number, 4, url or '', black_type_format)
+                            sess_ws.write_string(row_number, 5, title or '', black_type_format)
+                            sess_ws.write_string(row_number, 6, props, black_type_format)
+                            sess_ws.write_string(row_number, 7, '', black_type_format)
+                            sess_ws.write_string(row_number, 8, profile, black_type_format)
+                            row_number += 1
+
+                            nav_stack = tab_nav_stacks.get(tab_id, {})
+                            if len(nav_stack) > 1:
+                                for nav_idx in sorted(nav_stack.keys()):
+                                    nav_url, nav_title, _ = nav_stack[nav_idx]
+                                    is_current = (nav_idx == sel_nav)
+                                    nav_fmt = nav_current_format if is_current else nav_history_format
+                                    nav_num_fmt = nav_current_num_format if is_current else nav_history_num_format
+                                    sess_ws.write(row_number, 3, nav_idx, nav_num_fmt)
+                                    sess_ws.write_string(row_number, 4, nav_url or '', nav_fmt)
+                                    sess_ws.write_string(row_number, 5, nav_title or '', nav_fmt)
+                                    sess_ws.write_string(row_number, 6, '<< when closed' if is_current else '', nav_fmt)
                                     row_number += 1
 
                         row_number += 1  # blank row between windows
@@ -3673,11 +3835,19 @@ class AnalysisSession(object):
             c.execute(
                 'CREATE TABLE session_windows(profile TEXT, browser TEXT, window_id TEXT, timestamp TEXT, '
                 'window_type TEXT, window_state TEXT, x INT, y INT, width INT, height INT, app_name TEXT, '
-                'active BOOL, selected_tab_index INT, tab_count INT)')
+                'active BOOL, selected_tab_index INT, tab_count INT, '
+                # 1 for a window the browser recorded closing, and when.
+                'closed BOOL, closed_at TEXT)')
             c.execute(
                 'CREATE TABLE session_tabs(profile TEXT, window_id TEXT, tab_id TEXT, tab_index INT, '
                 'selected BOOL, pinned BOOL, tab_group TEXT, extension_app_id TEXT, user_agent_override TEXT, '
-                'selected_nav_index INT, navigation_count INT, url TEXT, title TEXT)')
+                'selected_nav_index INT, navigation_count INT, url TEXT, title TEXT, '
+                # 1 for a closed tab, 0 for an open one. closed_at can't say which, since it
+                # is NULL for a closed tab saved without a close time.
+                'closed BOOL, '
+                # Set only for a closed tab: when it closed, and its history as JSON
+                # ([{nav_index, url, title}]), which the timeline leaves out.
+                'closed_at TEXT, navigation TEXT)')
 
             c.execute(
                 'CREATE TABLE storage(type TEXT, origin TEXT, key TEXT, value TEXT, '
@@ -3854,12 +4024,13 @@ class AnalysisSession(object):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, interpretation, profile, source_item, '
                         'visit_source, visit_id, from_visit, opener_visit, visit_duration, visit_count, typed_count, '
-                        'url_hidden, transition, tab_id, window_id) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'url_hidden, transition, tab_id, window_id, value) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (item.row_type, sql_time(item.timestamp), item.url, item.name, item.interpretation,
                          item.profile, item.source_item, item.visit_source, item.visit_id, item.from_visit,
                          item.opener_visit, item.visit_duration, item.visit_count, item.typed_count, item.hidden,
-                         item.transition_friendly, getattr(item, 'tab_id', None), getattr(item, 'window_id', None)))
+                         item.transition_friendly, getattr(item, 'tab_id', None), getattr(item, 'window_id', None),
+                         item.value))
 
                 elif item.row_type.startswith('media'):
                     if item.source_title:
@@ -4138,8 +4309,9 @@ class AnalysisSession(object):
                 rect = window.get('window_rect') or {}
                 c.execute(
                     'INSERT INTO session_windows (profile, browser, window_id, timestamp, window_type, '
-                    'window_state, x, y, width, height, app_name, active, selected_tab_index, tab_count) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    'window_state, x, y, width, height, app_name, active, selected_tab_index, tab_count, '
+                    'closed, closed_at) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     (window.get('profile'), window['source_long'].split(' ')[0], window['window_id'],
                      # Written like the timeline's times; NULL rather than the epoch when no
                      # navigation dates the window.
@@ -4148,18 +4320,29 @@ class AnalysisSession(object):
                      window.get('window_type'), window.get('window_state'),
                      rect.get('x'), rect.get('y'), rect.get('width'), rect.get('height'),
                      window.get('app_name'), window.get('active'), window.get('selected_tab_index'),
-                     window.get('tab_count')))
+                     window.get('tab_count'), window.get('closed'), sql_date(window.get('closed_at'))))
                 for tab in window.get('tabs', []):
                     c.execute(
                         'INSERT INTO session_tabs (profile, window_id, tab_id, tab_index, selected, pinned, '
                         'tab_group, extension_app_id, user_agent_override, selected_nav_index, '
-                        'navigation_count, url, title) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'navigation_count, url, title, closed) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (window.get('profile'), window['window_id'], tab['tab_id'], tab.get('index'),
                          tab.get('selected'), tab.get('pinned'), tab.get('group'),
                          tab.get('extension_app_id'), tab.get('user_agent_override'),
                          tab.get('selected_nav_index'), tab.get('navigation_count'),
-                         tab.get('url'), tab.get('title')))
+                         tab.get('url'), tab.get('title'), False))
+                for tab in window.get('closed_tabs', []):
+                    c.execute(
+                        'INSERT INTO session_tabs (profile, window_id, tab_id, selected, pinned, '
+                        'selected_nav_index, navigation_count, url, title, closed, closed_at, navigation) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        (window.get('profile'), window['window_id'], tab['tab_id'], False, tab.get('pinned'),
+                         tab.get('selected_nav_index'), tab.get('navigation_count'),
+                         tab.get('url'), tab.get('title'), True,
+                         # As JSONL wrote it, keeping its precision; NULL when absent.
+                         sql_date(tab.get('closed_at')),
+                         json.dumps(tab.get('navigation', []), ensure_ascii=False)))
 
         output_db.close()
 
@@ -4246,13 +4429,20 @@ class AnalysisSession(object):
                 for name, count in unparsed_types.most_common():
                     log.error(f'  - {count} x {name}')
 
+    @staticmethod
+    def only_closed_tabs(window_id, tabs):
+        """Whether a window had tabs and every one of them was closed."""
+        closed = [bool(t.get('closed')) for t in tabs.values() if t.get('window_id') == window_id]
+        return bool(closed) and all(closed)
+
     def session_window_records(self):
         """One JSONL record per window in each profile's session structure.
 
         The Sessions sheet is built from this structure, but until now none of it reached
-        JSONL: the windows open when the browser last saved its session, their size,
-        position and state, and which tabs each holds in what order. Session rows carry
-        a window_id that matches these records.
+        JSONL: the windows in the browser's saved session, their size, position and
+        state, and which tabs each holds in what order. Session rows carry a window_id
+        that matches these records, so a window that was closed during the session is
+        here too, marked closed.
         """
         for session in getattr(self, 'session_structures', None) or []:
             browser = session.get('browser', 'Chrome')
@@ -4270,14 +4460,21 @@ class AnalysisSession(object):
                     key=lambda x: (x[1].get('index') is None, x[1].get('index') or 0))
                 selected_tab_index = win.get('selected_tab_index')
 
-                tab_records = []
+                # A tab closed since was still used in this window, and is all there is to
+                # date a window whose tabs were all closed.
                 latest = None
+                for tab_id, tab in tabs.items():
+                    if tab.get('window_id') != window_id:
+                        continue
+                    for _, _, when in tab_nav_stacks.get(tab_id, {}).values():
+                        if isinstance(when, datetime.datetime) and (
+                                latest is None or utc_instant(when) > utc_instant(latest)):
+                            latest = when
+
+                tab_records = []
                 for tab_id, tab in window_tabs:
                     url, title = tab_current_urls.get(tab_id, ('', ''))
                     stack = tab_nav_stacks.get(tab_id, {})
-                    for _, _, when in stack.values():
-                        if isinstance(when, datetime.datetime) and (latest is None or when > latest):
-                            latest = when
                     group = tab_groups.get(tab.get('group_token'), {}).get('title') if tab.get('group_token') else None
                     tab_record = {
                         'tab_id': tab_id,
@@ -4294,7 +4491,37 @@ class AnalysisSession(object):
                     }
                     tab_records.append({k: v for k, v in tab_record.items() if v is not None})
 
-                active = window_id == active_window
+                # Its closed tabs, each with its whole history: the Timeline carries only
+                # the page each was showing when it closed (#327).
+                closed_records = []
+                for tab_id, tab in sorted(
+                        ((tid, t) for tid, t in session.get('closed_tabs', {}).items()
+                         if t.get('window_id') == window_id),
+                        key=lambda x: (x[1].get('closed_at') is None,
+                                       utc_instant(x[1].get('closed_at')) or 0, x[0])):
+                    url, title = tab_current_urls.get(tab_id, ('', ''))
+                    stack = tab_nav_stacks.get(tab_id, {})
+                    closed_at = tab.get('closed_at')
+                    closed_record = {
+                        'tab_id': tab_id,
+                        'closed_at': closed_at.isoformat() if closed_at else None,
+                        'selected_nav_index': tab.get('selected_nav_index'),
+                        'pinned': tab.get('pinned'),
+                        'navigation_count': len(stack),
+                        'url': url or None,
+                        'title': title or None,
+                        'navigation': [{'nav_index': nav_idx, 'url': nav_url,
+                                        'title': nav_title or None}
+                                       for nav_idx, (nav_url, nav_title, _) in sorted(stack.items())],
+                        'seen_in': tab.get('sources') or None,
+                    }
+                    closed_records.append({k: v for k, v in closed_record.items() if v is not None})
+
+                closed = bool(win.get('closed'))
+                closed_at = win.get('closed_at')
+                active = window_id == active_window and not closed
+                state_note = (' [Closed]' if closed
+                              else ' [All tabs closed]' if self.only_closed_tabs(window_id, tabs) else '')
                 summary = ' | '.join(part for part in (
                     win.get('type'), win.get('show_state'), win.get('bounds')) if part)
                 record = {
@@ -4313,10 +4540,15 @@ class AnalysisSession(object):
                     'window_rect': win.get('rect'),
                     'app_name': win.get('app_name'),
                     'active': active,
+                    'closed': closed,
+                    'closed_at': closed_at.isoformat() if closed_at else None,
                     'selected_tab_index': selected_tab_index,
                     'tab_count': len(tab_records),
                     'tabs': tab_records,
+                    'closed_tabs': closed_records or None,
                     'message': f'Window {window_id}: {summary}, {len(tab_records)} '
-                               f'tab{"" if len(tab_records) == 1 else "s"}{" [Active]" if active else ""}',
+                               f'tab{"" if len(tab_records) == 1 else "s"}'
+                               f'{f", {len(closed_records)} closed" if closed_records else ""}'
+                               f'{" [Active]" if active else ""}{state_note}',
                 }
                 yield {k: v for k, v in record.items() if v is not None}

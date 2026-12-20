@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import struct
 import sys
 import zoneinfo
@@ -256,6 +257,134 @@ def relpath_inside(path, start):
     return rel
 
 
+def is_link(path):
+    """Whether `path` is a symbolic link or a Windows junction.
+
+    os.path.islink() is False for a junction, which leads to another directory all the
+    same. A folder that a volume is mounted on is stored like one but isn't a link: it is
+    how an image is mounted below an evidence folder.
+    """
+    if os.path.islink(path):
+        return True
+    if os.name != 'nt':
+        return False
+    try:
+        tag = os.lstat(path).st_reparse_tag
+    except OSError:
+        return False
+    return tag == stat.IO_REPARSE_TAG_MOUNT_POINT and not os.path.ismount(path)
+
+
+def _leads_outside(link, roots):
+    """Where `link` leads, when that is outside every one of `roots`; otherwise None.
+
+    '' when that can't be worked out, so that such a link isn't read through either.
+    """
+    try:
+        target = os.path.realpath(link)
+    except (OSError, RecursionError):  # up to Python 3.12, a very long chain of links recurses
+        return ''
+    # The root as given counts too: for a link it can't resolve, such as one to itself,
+    # Windows leaves a short name (RUNNER~1) that realpath() spells out in the root.
+    if any(relpath_inside(target, base) is not None
+           for root in roots for base in (os.path.realpath(root), long_path(root))):
+        return None
+    return target
+
+
+def outside_link(path, roots):
+    """(link, target) for the first link on the way to `path` that leaves `roots`, or None.
+
+    A link in an extracted image keeps the target it had on its own computer, such as
+    /home/user/.cache, and here that names a file on the examiner's computer. Only what
+    is below a root is checked: a root is what the examiner chose to parse, so it may
+    itself be a link, or be reached through one. A path in no root is checked below the
+    folder it shares with them, and one that shares none is held to its own folder: a
+    link above that is this computer's, as /var is on macOS.
+    """
+    path = long_path(path)
+    containing = []
+    shared = []
+    for root in roots:
+        root = long_path(root)
+        try:
+            common = os.path.commonpath([path, root])
+        except ValueError:
+            continue  # another drive on Windows
+        if len(common) >= len(root.rstrip(os.sep)):
+            containing.append(common)
+        elif common != os.path.dirname(common):  # more than the top of the disk
+            shared.append(common)
+    # A folder above a root isn't itself allowed: --cache can name one below a link, whose
+    # other files stay off limits. So a root that holds the path decides, and failing that
+    # the highest shared folder, which leaves the most to check.
+    if containing:
+        current = max(containing, key=len)
+    elif shared:
+        current = min(shared, key=len)
+    else:
+        current = os.path.dirname(path)
+    for name in path[len(current):].split(os.sep):
+        if not name:
+            continue
+        current = os.path.join(current, name)
+        if is_link(current):
+            target = _leads_outside(current, roots)
+            if target is not None:
+                return current, target
+    return None
+
+
+def outside_links(path, roots, unreadable=None):
+    """[(link, target)] for links leaving `roots`, on the way to `path` or anywhere in it.
+
+    Links that stay inside `roots` are followed, as reading the directory would. A directory
+    that can't be listed is added to the list `unreadable`, as (directory, error).
+    """
+    found = outside_link(path, roots)
+    if found:
+        return [found]
+    links = []
+    seen = set()
+    pending = [path]
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                entries = list(entries)
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # missing, or a file
+        except OSError as e:
+            if unreadable is not None:
+                unreadable.append((directory, e))
+            continue
+        for entry in entries:
+            # The listing already says which entries are links of some kind, so a cache of
+            # many thousand files isn't opened one file at a time to find out.
+            linked = entry.is_symlink() or (
+                os.name == 'nt' and entry.stat(follow_symlinks=False).st_reparse_tag and is_link(entry.path))
+            if linked:
+                target = _leads_outside(entry.path, roots)
+                if target is not None:
+                    links.append((entry.path, target))
+                    continue
+                inside = os.path.realpath(entry.path)
+                if inside in seen:
+                    continue
+                seen.add(inside)
+            # Not entry.is_dir(), which raises for a link that leads back to itself.
+            if os.path.isdir(entry.path) if linked else entry.is_dir(follow_symlinks=False):
+                pending.append(entry.path)
+    return links
+
+
+def describe_outside_link(link, target):
+    if not target:
+        return f'{short_path(link)} is a link that could not be followed to its end, so it was not read'
+    return (f'{short_path(link)} is a link to {short_path(target)}, outside the input '
+            f'folder, so it was not read')
+
+
 def note_open_failure(browser, database_path, database_name, reason):
     """Remember why a database could not be opened, for the caller to report.
 
@@ -279,6 +408,16 @@ SQLITE_SIDECAR_SUFFIXES = ('', '-wal', '-shm', '-journal')
 
 def open_sqlite_db(chrome, database_path, database_name):
     log.info(f' - Reading from {database_name} in {database_path}')
+
+    roots = getattr(chrome, 'evidence_roots', None) or [database_path]
+    for suffix in SQLITE_SIDECAR_SUFFIXES:
+        # A sidecar counts too: without it the database reads as older or damaged.
+        found = outside_link(os.path.join(database_path, database_name + suffix), roots)
+        if found:
+            reason = describe_outside_link(*found)
+            log.error(f' - Not opening {database_name}: {reason}')
+            note_open_failure(chrome, database_path, database_name, reason)
+            return None
 
     if not os.path.exists(os.path.join(database_path, database_name)):
         log.info(f'   - Failed; {database_name} does not exist in {database_path}')
@@ -518,6 +657,59 @@ def _jsonable(value, active):
     return str(value)
 
 
+def indexeddb_value_contains(value, word):
+    """Whether render_indexeddb_value(value) would contain word, without rendering it.
+
+    Rendering is the slow part of searching an IndexedDB value, and few values hold any
+    one word. `word` must be letters only, so that JSON never escapes it, and more than
+    hex digits, so that bytes never spell it.
+    """
+    seen = set()
+    stack = [value]
+    while stack:
+        value = stack.pop()
+        # Nearly every value is one of these exact types, and this is the check's inner loop.
+        kind = type(value)
+        if kind is str:
+            if word in value:
+                return True
+        elif kind is int or kind is float or kind is bool or value is None:
+            continue
+        elif kind is dict or kind is list:
+            if value and id(value) not in seen:
+                seen.add(id(value))
+                stack.extend(value)
+                if kind is dict:
+                    stack.extend(value.values())
+        # The rest, in the order _jsonable checks them.
+        elif isinstance(value, enum.Enum):
+            stack.append(value.name if value.name is not None else value.value)
+        elif isinstance(value, str):
+            if word in value:
+                return True
+        elif isinstance(value, (int, float, bytes, bytearray, memoryview, datetime.date, datetime.time)):
+            continue
+        elif isinstance(value, ObjectMapKey):
+            stack.append(value.value)
+        elif isinstance(value, (dict, list, tuple, set, frozenset)) or (
+                dataclasses.is_dataclass(value) and not isinstance(value, type)):
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            if isinstance(value, dict):
+                stack.extend(value.keys())
+                stack.extend(value.values())
+            elif dataclasses.is_dataclass(value):
+                for field in dataclasses.fields(value):
+                    stack.append(field.name)
+                    stack.append(getattr(value, field.name))
+            else:
+                stack.extend(value)
+        else:
+            stack.append(str(value.pattern) if isinstance(value, re.Pattern) else str(value))
+    return False
+
+
 class MyEncoder(json.JSONEncoder):
     def default(self, obj):
         if isinstance(obj, datetime.datetime):
@@ -528,23 +720,89 @@ class MyEncoder(json.JSONEncoder):
             return obj.__dict__
 
 
+# The units to_datetime can be told a number is in: epoch, timedelta argument, precision.
+_TIMESTAMP_UNITS = {
+    'webkit_us': (WEBKIT_EPOCH, 'microseconds', 'us'),
+    'unix_us': (UNIX_EPOCH, 'microseconds', 'us'),
+    'unix_ms': (UNIX_EPOCH, 'milliseconds', 'ms'),
+    'unix_s': (UNIX_EPOCH, 'seconds', 's'),
+}
+
+
 def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
-                none_on_failure=False):
+                none_on_failure=False, unit=None):
     """Convert a variety of timestamp formats to a datetime object.
 
-    If none_if_unset is True, the common Chrome "unset" sentinels -- 0 and the
-    all-ones value (0xffffffffffffffff / UINT64_MAX) -- return None instead of being
-    converted to 1601/1970 or datetime.max. Off by default to preserve existing behavior
-    (callers and the Timeline rely on 0 -> epoch, and sorting requires a real datetime).
+    A value ends up one of three ways:
 
-    If none_on_failure is True, a value that cannot be converted at all returns None
-    rather than the epoch. The epoch is a real date that browsers do record, so using it
-    as the "could not parse" marker makes a genuine 1970 timestamp indistinguishable from
-    a corrupt one. Callers that opt in should keep the raw value themselves -- None says
-    only that no time could be read, not what was actually stored.
+    - It converts, and the datetime is returned.
+    - It is too far in the future: past what a datetime can hold (the end of year 9999),
+      in UTC or once moved to `timezone`. Cookies set to never expire are the usual
+      case. The latest time that fits is returned in its place, so that it still reads
+      and sorts as the far future.
+    - It can't be read as a time at all, and the 1970 epoch is returned.
+
+    A datetime with no timezone is taken as UTC.
+
+    Pass `unit` ('webkit_us', 'unix_us', 'unix_ms' or 'unix_s') when the source's format
+    says what the number is. Without it the unit is guessed from the number's size, which
+    only works for some ranges of dates: Unix microseconds and milliseconds, for example,
+    are recognized from mid-2010 to early 2049 and are unreadable outside that. With a unit,
+    None (the source has no value) returns None, rather than the 1970 stand-in.
+
+    Each flag changes one thing:
+
+    - none_on_failure returns None in place of both stand-ins (year 9999 and 1970), since
+      either can pass for a time the browser recorded. Callers that opt in should keep
+      the raw value themselves: None says only that no time could be read, not what was
+      actually stored.
+    - quiet skips the log warning. It never changes what is returned.
+    - none_if_unset returns None for the common Chrome "unset" sentinels, 0 and the
+      all-ones value (0xffffffffffffffff / UINT64_MAX). Off by default to preserve
+      existing behavior (callers and the Timeline rely on 0 -> epoch).
+
+    For a field known to hold a time, the defaults suit: a bad value gets a stand-in and
+    a warning. To ask whether some value might be a time, pass quiet=True and
+    none_on_failure=True and skip it on None; the stand-ins would turn any large number
+    into a year 9999 event.
     """
-    def unconvertible():
-        return None if none_on_failure else datetime.datetime.fromtimestamp(0, datetime.UTC)
+    original = timestamp
+    if unit is not None and unit not in _TIMESTAMP_UNITS:
+        raise ValueError(f'unknown timestamp unit {unit!r}')
+    if unit is not None and timestamp is None:
+        return None
+
+    def unreadable(reason):
+        if not quiet:
+            log.warning(f'Exception parsing {original!r} to datetime: {reason}')
+        return None if none_on_failure else UNIX_EPOCH
+
+    def too_far_in_future():
+        if none_on_failure:
+            stand_in = None
+        else:
+            stand_in = datetime.datetime.max.replace(tzinfo=datetime.UTC)
+            if timezone is not None:
+                try:
+                    stand_in = stand_in.astimezone(timezone)
+                except OverflowError:
+                    # Ahead of UTC, local time reaches the end of year 9999 first.
+                    stand_in = datetime.datetime.max.replace(tzinfo=timezone)
+        if not quiet:
+            outcome = 'not used as a time' if stand_in is None else f'replaced with {stand_in}'
+            log.warning(f'Timestamp value {original!r} is too large to convert; {outcome}')
+        return stand_in
+
+    def in_timezone(converted):
+        if timezone is None:
+            return converted
+        try:
+            return converted.astimezone(timezone)
+        except OverflowError as e:
+            # Only a time within a day of either end of datetime's range gets here.
+            if converted.year == datetime.MAXYEAR:
+                return too_far_in_future()
+            return unreadable(e)
 
     try:
         if none_if_unset:
@@ -553,13 +811,15 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
             try:
                 if int(timestamp) in (0, 0xffffffffffffffff):
                     return None
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 pass  # not an integer-like value (e.g. a datetime or unparseable string)
 
         if isinstance(timestamp, datetime.datetime):
-            if timezone is not None:
-                return timestamp.astimezone(timezone)
-            return timestamp
+            # The vendored readers return UTC times with no timezone set. astimezone()
+            # would take one as local time on the machine running Hindsight.
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=datetime.UTC)
+            return in_timezone(timestamp)
 
         # Keep an integer as an integer. A WebKit microsecond value of today's size has
         # more digits than a double holds (float(13363303391354559) is ...560), and
@@ -572,73 +832,67 @@ def to_datetime(timestamp, timezone=None, quiet=False, none_if_unset=False,
                 value = int(timestamp)
             except ValueError:
                 pass  # e.g. '1.5'; falls back to the float below
-
-        try:
-            timestamp = float(timestamp)
-        except Exception as e:
-            if not quiet:
-                log.warning(f'Exception parsing {timestamp} to datetime: {e}')
-            return unconvertible()
         if value is None:
-            value = timestamp
+            value = float(timestamp)
 
-        # The sub-second units below are added to their epoch as a timedelta, which takes
-        # an int exactly (and rounds a float to the nearest microsecond), rather than
-        # divided down to float seconds first.
+        if unit is not None:
+            epoch, step, precision = _TIMESTAMP_UNITS[unit]
+            try:
+                converted = with_precision(epoch + datetime.timedelta(**{step: value}), precision)
+            except OverflowError:
+                if value > 0:
+                    return too_far_in_future()
+                return unreadable('before year 1')
+            return in_timezone(converted)
+
+        # The units below are added to their epoch as a timedelta, which takes an int
+        # exactly (and rounds a float to the nearest microsecond), rather than divided
+        # down to float seconds first.
 
         # Each branch marks the result with its unit's precision (see with_precision).
 
         # Very big Webkit microseconds (18 digits), most often cookie expiry dates.
-        if timestamp >= MAX_CONVERTIBLE_WEBKIT_MICROSECONDS and not quiet:
-            new_timestamp = datetime.datetime.max
-            log.warning(f'Timestamp value {timestamp} is too large to convert; replaced with {datetime.datetime.max}')
+        if value >= MAX_CONVERTIBLE_WEBKIT_MICROSECONDS:
+            return too_far_in_future()
 
         # Webkit microseconds (17 digits)
-        elif timestamp > 12000000000000000:  # ts > 1981
-            new_timestamp = with_precision(
+        elif value > 12000000000000000:  # ts > 1981
+            converted = with_precision(
                 WEBKIT_EPOCH + datetime.timedelta(microseconds=value), 'us')
 
         # Epoch microseconds (16 digits)
-        elif 2500000000000000 > timestamp > 1280000000000000:  # 2049 > ts > 2010
-            new_timestamp = with_precision(
+        elif 2500000000000000 > value > 1280000000000000:  # 2049 > ts > 2010
+            converted = with_precision(
                 UNIX_EPOCH + datetime.timedelta(microseconds=value), 'us')
 
         # Epoch milliseconds (13 digits)
-        elif 2500000000000 > timestamp > 1280000000000:  # 2049 > ts > 2010
-            new_timestamp = with_precision(
+        elif 2500000000000 > value > 1280000000000:  # 2049 > ts > 2010
+            converted = with_precision(
                 UNIX_EPOCH + datetime.timedelta(milliseconds=value), 'ms')
 
         # Webkit milliseconds (14 digits)
-        elif 15000000000000 > timestamp > 12906777600000:  # 2076 > ts > 2009
-            new_timestamp = with_precision(
+        elif 15000000000000 > value > 12906777600000:  # 2076 > ts > 2009
+            converted = with_precision(
                 WEBKIT_EPOCH + datetime.timedelta(milliseconds=value), 'ms')
 
         # Webkit seconds (11 digits)
-        elif 15000000000 > timestamp >= 12900000000:  # 2076 > ts > 2009
-            new_timestamp = with_precision(
-                datetime.datetime.fromtimestamp(timestamp - 11644473600, datetime.UTC), 's')
+        elif 15000000000 > value >= 12900000000:  # 2076 > ts > 2009
+            converted = with_precision(
+                WEBKIT_EPOCH + datetime.timedelta(seconds=value), 's')
 
-        # Epoch seconds (10 digits typically, but could be less)
+        # Epoch seconds (10 digits typically, but could be less). A number that fits none
+        # of the units above lands here too, and is unreadable if it is past year 9999 as
+        # seconds. Not fromtimestamp(): its range depends on the OS, and on Windows it
+        # fails past about year 3000.
         else:
-            try:
-                new_timestamp = with_precision(
-                    datetime.datetime.fromtimestamp(timestamp, datetime.UTC), 's')
-            except OSError as e:
-                log.warning(f'Exception parsing {timestamp} to datetime: {e}; '
-                            f'common issue is value is too big for the OS to convert it')
-                return unconvertible()
+            converted = with_precision(
+                UNIX_EPOCH + datetime.timedelta(seconds=value), 's')
 
-        if timezone is not None:
-            try:
-                return new_timestamp.replace(tzinfo=datetime.UTC).astimezone(timezone)
-            except NameError:
-                return new_timestamp
-        else:
-            return new_timestamp
+        return in_timezone(converted)
+    except OverflowError:
+        return unreadable('out of range for every unit it could be in')
     except Exception as e:
-        if not quiet:
-            log.warning(f'Exception parsing {timestamp} to datetime: {e}')
-        return unconvertible()
+        return unreadable(e)
 
 
 def decode_page_transition(raw, versions=None):
@@ -774,13 +1028,15 @@ def describe_exception(e):
 def iterate_leveldb_records(ldb_records, unparsed):
     """Yield the raw records of a RawLevelDb, one file at a time, reporting damage.
 
-    ccl_leveldb skips damage in a .log file and reads on, as LevelDB does, listing
+    ccl_leveldb skips damage in a .log file and reads on, as LevelDB does, and skips
+    an unreadable data block in a table (.ldb) file and reads the next one, listing
     each skip in the file's `damage`; a file with any is reported as an unparsed
     source after its readable records are yielded. Zero-filled space, which Chrome
     leaves at the end of a .log file after an abrupt shutdown, holds no records and
-    is not damage. A table (.ldb) file can still raise, and raised from
-    RawLevelDb.iterate_records_raw() that would end the run; instead the records
-    read before it are kept, the file is reported, and the remaining files are read.
+    is not damage. A table file whose index or footer is damaged can still raise, and
+    raised from RawLevelDb.iterate_records_raw() that would end the run; instead the
+    records read before it are kept, the file is reported, and the remaining files
+    are read.
     """
     # Same order as RawLevelDb.iterate_records_raw(), which offers no per-file hook.
     for ldb_file in sorted(ldb_records._files, key=lambda f: f.file_no):
@@ -788,6 +1044,12 @@ def iterate_leveldb_records(ldb_records, unparsed):
             yield from ldb_file
         except (ValueError, IndexError, struct.error) as e:
             unparsed.source(ldb_file.path, f'damaged LevelDB data ({describe_exception(e)})')
+            continue
+        except OSError as e:
+            # ccl opens each file by name when it is read, not when the LevelDB is opened,
+            # so a file removed in between (Chrome compacting a live profile read with
+            # --no-copy) fails here. Report it and read the other files.
+            unparsed.source(ldb_file.path, f'LevelDB file could not be read ({describe_exception(e)})')
             continue
         damage = getattr(ldb_file, 'damage', None)
         if damage:

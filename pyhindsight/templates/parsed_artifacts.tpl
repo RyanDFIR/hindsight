@@ -4,7 +4,7 @@
          <center>
          <table width=100%>
             <tr class="results-row">
-                <td align="right">Detected {{(browser_type + ' ') if browser_type else ''}}version:</td>
+                <td align="right">Detected version:</td>
                 <td align="right">{{display_version}}</td>
                 <td width=4px></td>
             </tr>

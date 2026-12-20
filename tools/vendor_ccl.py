@@ -73,6 +73,8 @@ def rewrite_imports(text, depth):
 
     text = re.sub(r'(?m)^([ \t]*)from ccl_chromium_reader((?:\.\w+)*) import ', own_package, text)
     text = re.sub(r'(?m)^([ \t]*)import ccl_simplesnappy[ \t]*$', rf'\1from {lib} import ccl_simplesnappy', text)
+    # from ccl_simplesnappy.ccl_simplesnappy import check_masked_crc
+    text = re.sub(r'(?m)^([ \t]*)from (ccl_simplesnappy(?:\.\w+)*) import ', rf'\1from {lib}\2 import ', text)
     return text
 
 
@@ -214,7 +216,17 @@ def main():
     snappy = args.snappy
     if not snappy:
         snappy = recorded_commit('ccl_simplesnappy') if (LIB / 'ccl_simplesnappy').exists() else SNAPPY_COMMIT
-    ccl_hash, snappy_hash = vendor(args.commit, snappy, LIB)
+    # Build the new copies in a scratch folder and replace the bundled ones only once that
+    # has finished. vendor() stops the script on anything it can't handle (an import it
+    # can't rewrite, a file that isn't Python), and doing that part way through writing
+    # into LIB used to leave a half-replaced bundle with VENDORED.md and LICENSE gone.
+    with tempfile.TemporaryDirectory() as staging:
+        staging = pathlib.Path(staging)
+        ccl_hash, snappy_hash = vendor(args.commit, snappy, staging)
+        for name in PACKAGES:
+            shutil.rmtree(LIB / name, ignore_errors=True)
+            shutil.copytree(staging / name, LIB / name)
+        shutil.copyfile(staging / VERSION_MODULE, LIB / VERSION_MODULE)
     print(f'Bundled ccl_chromium_reader {ccl_hash} and ccl_simplesnappy {snappy_hash} into {LIB}')
     return 0
 

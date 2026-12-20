@@ -1,4 +1,5 @@
 import abc
+import contextlib
 import dataclasses
 import datetime
 import hashlib
@@ -179,6 +180,23 @@ class ParseFailures:
     numbers in the log are by construction the numbers on screen.
     """
 
+    # Lists that each unparsed source is also added to, as (name, reason), while open; see
+    # collect().
+    _collecting = []
+
+    @classmethod
+    @contextlib.contextmanager
+    def collect(cls):
+        """Gather the unparsed sources every ParseFailures records inside the `with`."""
+        reported = []
+        cls._collecting.append(reported)
+        try:
+            yield reported
+        finally:
+            # By identity: list.remove() would take the first list equal to this one, such
+            # as an empty list of a collect() it is nested in.
+            cls._collecting[:] = [other for other in cls._collecting if other is not reported]
+
     def __init__(self, artifact_label):
         self.artifact_label = artifact_label
         self.sources = []
@@ -204,6 +222,8 @@ class ParseFailures:
         """Record a store/database/origin/file that could not be read at all."""
         if self._note(self.sources, name, reason):
             log.warning(f' - Unparsed source in {self.artifact_label}: {name} ({reason})')
+            for reported in self._collecting:
+                reported.append((str(name), str(reason)))
 
     def record(self, name, reason):
         """Record a single item that could not be decoded."""
@@ -280,6 +300,30 @@ class ArtifactResult:
 # Sorts before any real timestamp; only ever used to order un-timestamped items among
 # themselves, never rendered.
 _UNTIMED_PLACEHOLDER = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+_UTC_MAX = datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
+
+
+def utc_instant(timestamp):
+    """`timestamp` as the UTC instant it names, for ordering and comparing only.
+
+    Parsers convert times into the run's chosen timezone, one tzinfo object, and Python
+    compares two datetimes that share a tzinfo by clock reading alone, ignoring fold. In
+    the hour that repeats when clocks go back, that puts a later time first (01:10 EST
+    before 01:50 EDT). Converting to UTC compares the instants instead. A naive time is
+    taken as UTC, since mixing naive and aware datetimes raises; None stays None. A time
+    whose UTC instant is past datetime's range (datetime.max, the stand-in for a value
+    too large to convert, in a zone behind UTC) is clamped to the end of the range
+    rather than raising. Never store the result: records keep their time in the zone
+    they are shown in.
+    """
+    if timestamp is None:
+        return None
+    if timestamp.tzinfo is None:
+        return timestamp.replace(tzinfo=datetime.timezone.utc)
+    try:
+        return timestamp.astimezone(datetime.timezone.utc)
+    except OverflowError:
+        return _UTC_MAX if timestamp.year == datetime.MAXYEAR else _UNTIMED_PLACEHOLDER
 
 
 def timeline_sort_key(item):
@@ -289,14 +333,52 @@ def timeline_sort_key(item):
     an invented date. Sorting it last keeps the Timeline opening on real activity instead
     of on a block of placeholder values, which is why those rows previously had to be
     hidden. `timestamp is None` sorts after every real datetime because False < True.
+    Times are ordered by their UTC instant (see utc_instant).
     """
     timestamp = getattr(item, 'timestamp', None)
     if timestamp is None:
         return True, _UNTIMED_PLACEHOLDER
-    if timestamp.tzinfo is None:
-        # Defensive: mixing naive and aware datetimes raises during comparison.
-        timestamp = timestamp.replace(tzinfo=datetime.timezone.utc)
-    return False, timestamp
+    return False, utc_instant(timestamp)
+
+
+def versions_for_schema(database, schema_version, schema_versions, browser_name):
+    """The browser versions that leave 'database' with 'schema_version'.
+
+    'schema_versions' is {browser version: {database: schema version}}. A browser migrates
+    a database to its own schema version when it opens it, so a match is the newest
+    version that opened the file. A schema version between two releases' was written by a
+    pre-release build of the later release, and maps to that release.
+
+    Returns None when the data can't place the schema version: a database it doesn't
+    cover, or a version older than it goes back. A version newer than any in the data maps
+    to the newest browser version the data has, with a warning that the data is out of date.
+    """
+    if schema_version is None:
+        return None
+
+    releases = [(version, schema_versions[version][database])
+                for version in sorted(schema_versions) if database in schema_versions[version]]
+    if not releases:
+        return None
+
+    matches = []
+    previous = None
+    for version, release_schema_version in releases:
+        if schema_version == release_schema_version or \
+                (previous is not None and previous < schema_version < release_schema_version):
+            matches.append(version)
+        previous = release_schema_version
+    if matches:
+        return matches
+
+    newest_version, newest_schema_version = releases[-1]
+    if schema_version > newest_schema_version:
+        log.warning(f'{database} has schema version {schema_version}, newer than any {browser_name} release this '
+                    f'version of Hindsight knows ({browser_name} {newest_version}, schema version '
+                    f'{newest_schema_version}). Reporting it as {browser_name} {newest_version}; a newer '
+                    f'Hindsight may place it exactly.')
+        return [newest_version]
+    return None
 
 
 class ProcessingDisplay:
@@ -352,8 +434,49 @@ class ProcessingDisplay:
         """Set the group subsequent run() calls are bucketed under."""
         self.current_group = name
 
+    @staticmethod
+    def _reported(folder, names, base):
+        """Whether a parser already counted `folder`, or something in it, as unparsed.
+
+        Parsers name a source by its path, by a part of the path from below `base` (the
+        profile), or by the name of the folder it is in, such as an extension's id.
+        """
+        def parts(path):
+            return [part for part in os.path.normcase(utils.short_path(path)).replace('\\', '/').split('/') if part]
+        folder_parts = parts(folder)
+        below = len(parts(base)) if base else 0
+        for name in names:
+            name_parts = parts(name)
+            if not name_parts:
+                continue
+            if os.path.isabs(name):
+                common = min(len(name_parts), len(folder_parts))
+                if name_parts[:common] == folder_parts[:common]:
+                    return True
+                continue
+            for start in range(below, len(folder_parts)):
+                tail = folder_parts[start:]
+                common = min(len(tail), len(name_parts))
+                if tail[:common] == name_parts[:common]:
+                    return True
+        return False
+
+    @staticmethod
+    def _paths_read(args, reads):
+        """The paths to check for links before a parser is called with `args`."""
+        if reads is not None:
+            return reads
+        if not args or not isinstance(args[0], str) or not os.path.isabs(args[0]):
+            return []
+        if len(args) == 1:
+            return [args[0]]
+        if not isinstance(args[1], str):
+            return []  # a list of files, each checked as it is read
+        # A database's sidecar files are checked when it is opened; see utils.open_sqlite_db.
+        return [os.path.join(args[0], args[1])]
+
     def run(self, label, count_key, func, *args, display_value=None,
-            artifact=None, **kwargs):
+            artifact=None, reads=None, **kwargs):
         """Show a spinner row, run the parser, then record what it produced.
 
         This is the single place an artifact result is written. The driver already
@@ -372,6 +495,11 @@ class ProcessingDisplay:
         ``--only`` / ``--skip`` select on. An excluded artifact is recorded as skipped
         and its parser is never called, so a filtered-out artifact never reads as an
         artifact that wasn't there.
+
+        ``reads`` lists the files and directories the parser reads, for one whose
+        arguments don't start with a directory and a name in it. When any of them holds a
+        link that leads out of the evidence, the parser is not called and the artifact is
+        recorded as failed, naming the link.
         """
         group_rows = self.output_groups.setdefault(self.current_group, [])
         display_label = display_value or label
@@ -389,11 +517,46 @@ class ProcessingDisplay:
         group_rows.append((display_label, _SPINNER, None))
         self._row_started(display_label)
 
+        detail = None
+        unreadable = []
+        try:
+            paths = self._paths_read(args, reads)
+            links = [link for path in paths for link in self.browser.outside_links(path)]
+            unreadable = [folder for path in paths for folder in self.browser.unreadable_folders(path)]
+        except OSError as e:
+            # Whether the entry is a link is unknown, so nothing is read through it.
+            detail = f'could not be checked for links that lead outside the input folder, so it was not read ({e})'
+            log.warning(f' - {display_label}: {detail}')
+        else:
+            for link in links:
+                log.warning(f' - {display_label}: {utils.describe_outside_link(*link)}')
+            if links:
+                detail = utils.describe_outside_link(*links[0])
+            if len(links) > 1:
+                detail += f' (and {len(links) - 1} more such links)'
+        if detail:
+            result = self.browser.record_artifact(
+                count_key, label=display_label, status=ARTIFACT_STATUS_FAILED, detail=detail)
+            group_rows[-1] = (display_label, 'Failed', self._unparsed_note(result))
+            self._row_finished(display_label, 'Failed', result)
+            return
+
+        # Many parsers pass over a folder they can't list, which would read as an empty one.
+        folder_detail = None
+        for folder, error in unreadable:
+            log.warning(f' - {display_label}: {utils.short_path(folder)} could not be read ({error})')
+        if unreadable:
+            folder_detail = f'{utils.short_path(unreadable[0][0])} could not be read ({unreadable[0][1]})'
+            if len(unreadable) > 1:
+                folder_detail += f' (and {len(unreadable) - 1} more such folders)'
+
         sizes_before = self.browser.collection_sizes()
         self.browser.last_open_failure = None
         parser_error = None
+        reported = []
         try:
-            returned = func(*args, **kwargs)
+            with ParseFailures.collect() as reported:
+                returned = func(*args, **kwargs)
         except Exception as e:
             # A parser that raises must not cost the analyst the report for every other
             # artifact, as a damaged LevelDB log did in issue #374. The traceback goes to
@@ -404,6 +567,17 @@ class ProcessingDisplay:
             returned = None
         sizes_after = self.browser.collection_sizes()
         open_failure = self.browser.last_open_failure
+
+        # Each folder that couldn't be listed is an unparsed source, unless the parser
+        # already counted it.
+        names = [name for name, _ in reported]
+        unseen = [folder for folder, _ in unreadable
+                  if not self._reported(folder, names, getattr(self.browser, 'profile_path', None))]
+        if unseen and parser_error is None and returned is not None:
+            if not isinstance(returned, ParseResult):
+                returned = ParseResult(returned, 0, 0)
+            returned = ParseResult(returned.count, returned.unparsed_sources + len(unseen),
+                                   returned.unparsed_records)
 
         delivered = sum(max(0, sizes_after.get(name, 0) - sizes_before.get(name, 0))
                         for name in sizes_after)
@@ -426,7 +600,7 @@ class ProcessingDisplay:
             # The parser could not read its artifact. Recorded as a status, never as a
             # count of 0, so "could not read this" stays distinguishable from "read it
             # and found nothing".
-            detail = f'{open_failure[0]}: {open_failure[1]}' if open_failure else None
+            detail = folder_detail or (f'{open_failure[0]}: {open_failure[1]}' if open_failure else None)
             result = self.browser.record_artifact(
                 count_key, label=display_label, status=ARTIFACT_STATUS_FAILED,
                 detail=detail)
@@ -438,7 +612,8 @@ class ProcessingDisplay:
                 count_key, label=display_label, count=returned.count,
                 unparsed_sources=returned.unparsed_sources,
                 unparsed_records=returned.unparsed_records,
-                status=ARTIFACT_STATUS_PARTIAL if returned.is_partial else None)
+                status=ARTIFACT_STATUS_PARTIAL if returned.is_partial else None,
+                detail=folder_detail)
             cell = returned.count
         else:
             result = self.browser.record_artifact(
@@ -584,7 +759,7 @@ class ProcessingDisplay:
         content = rich.table.Table(show_header=False, box=None, expand=False)
         content.add_column(min_width=self.table_width, overflow="fold")
         content.add_row(f"Path: {self.browser.display_profile_path}")
-        content.add_row(f"Detected Browser: {self.browser.browser_name} v{self.browser.display_version}")
+        content.add_row(f"Detected Browser: {self.browser.browser_and_version()}")
         return rich.align.Align.center(
             rich.panel.Panel(content, title="Profile", border_style="green", padding=(0, 2)))
 
@@ -630,7 +805,7 @@ class PlainProcessingDisplay(ProcessingDisplay):
 
     def __enter__(self):
         write_plain_line(f'Profile: {self.browser.display_profile_path} '
-                         f'({self.browser.browser_name} v{self.browser.display_version})')
+                         f'({self.browser.browser_and_version()})')
         return self
 
     def __exit__(self, *exc_info):
@@ -771,6 +946,11 @@ class _DisplayPathFilter(logging.Filter):
 
 
 class WebBrowser(object):
+    # Whether `version` holds browser versions (Chrome 120) rather than a database schema
+    # version (Safari's History.db, or a Firefox profile too old to place). Schema numbers
+    # can't be written as "v120" or merged into a range with browser versions.
+    version_is_browser_version = True
+
     def __init__(
             self, profile_path, browser_name, cache_path=None, version=None, display_version=None,
             timezone=None, structure=None, no_copy=None, temp_dir=None, artifact_filter=None):
@@ -791,6 +971,13 @@ class WebBrowser(object):
         self.profile_path = utils.long_path(profile_path)
         self.browser_name = browser_name
         self.cache_path = utils.long_path(cache_path)
+        # The folders files may be read from. A link that leads out of all of them names a
+        # file on this computer, not evidence (see utils.outside_link). AnalysisSession
+        # widens it to the whole input folder.
+        self.evidence_roots = [path for path in (self.profile_path, self.cache_path) if path]
+        # {path: what utils.outside_links found}, as several artifacts can share a directory.
+        self._outside_links = {}
+        self._unreadable_folders = {}
         # (read through, shown as) for any other directory a parser finds outside both,
         # such as a Firefox cache that Windows keeps beside the profile.
         self.display_path_aliases = []
@@ -801,7 +988,8 @@ class WebBrowser(object):
         self.display_version = display_version
         self.timezone = timezone
         self.structure = structure
-        # {database: the schema version in its meta table}, read by build_structure.
+        # {database: its schema version}, from its meta table (Chrome, read by
+        # build_structure) or PRAGMA user_version (Firefox, read by determine_version).
         self.schema_versions = {}
         self.parsed_artifacts = []
         self.parsed_storage = []
@@ -824,6 +1012,19 @@ class WebBrowser(object):
 
         if self.version is None:
             self.version = []
+
+    def browser_and_version(self):
+        """The browser's name and version as the progress display shows them.
+
+        'Chrome v120' for a browser version. Anything else is already labelled
+        ('History.db schema v15'), so it follows the name as it is:
+        'Safari, History.db schema v15'.
+        """
+        if self.display_version in (None, ''):
+            return f'{self.browser_name}, version unknown'
+        if self.version_is_browser_version:
+            return f'{self.browser_name} v{self.display_version}'
+        return f'{self.browser_name}, {self.display_version}'
 
     def process(self, *args, **kwargs):
         """Parse the profile, then delete the database copies made while parsing it.
@@ -960,6 +1161,19 @@ class WebBrowser(object):
         if self.last_open_failure:
             return self.last_open_failure[1]
         return default
+
+    def outside_links(self, path):
+        """Links at, above or inside `path` that lead out of the evidence."""
+        if path not in self._outside_links:
+            unreadable = []
+            self._outside_links[path] = utils.outside_links(path, self.evidence_roots, unreadable)
+            self._unreadable_folders[path] = unreadable
+        return self._outside_links[path]
+
+    def unreadable_folders(self, path):
+        """(folder, error) for each folder at or inside `path` that can't be listed."""
+        self.outside_links(path)
+        return self._unreadable_folders[path]
 
     def collection_sizes(self):
         """{collection name: current size} for everything a parser can deliver into.
@@ -1211,7 +1425,8 @@ class WebBrowser(object):
                 log.warning(f'{other} missing tzinfo; using tzinfo from {self} during sort')
                 other.timestamp = other.timestamp.replace(tzinfo=self.timestamp.tzinfo)
 
-            return self.timestamp < other.timestamp
+            # By instant: one zone's clock readings repeat when clocks go back.
+            return utc_instant(self.timestamp) < utc_instant(other.timestamp)
 
         def __iter__(self):
             return iter(self.__dict__)
@@ -2014,9 +2229,9 @@ class WebBrowser(object):
             deserialized object is the only copy held. Keeping
             the string alongside it costs roughly twice the memory of the object alone
             (measured on a 4,164-record profile: 21 MB of strings, 28 MB of objects,
-            49 MB for both). Nothing reads this more than once per run -- each output
-            writer touches a row once, and no plugin reads .value on an IndexedDB row --
-            so not caching the rendering costs nothing.
+            49 MB for both). Each output writer reads a row once. Anything that reads
+            every row besides should use value_obj or value_contains, since rendering
+            them all takes longer than parsing them did on some profiles.
             """
             if self._value_str is not None:
                 return self._value_str
@@ -2034,6 +2249,13 @@ class WebBrowser(object):
         @value.setter
         def value(self, new_value):
             self._value_str = new_value
+
+        def value_contains(self, word):
+            """Whether `value` contains a word, without rendering it
+            (see utils.indexeddb_value_contains)."""
+            if self._value_str is not None:
+                return word in self._value_str
+            return self.has_value_obj and utils.indexeddb_value_contains(self._value_obj, word)
 
         @property
         def has_value_obj(self):

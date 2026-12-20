@@ -8,10 +8,11 @@ names a user selects with ``--only`` / ``--skip`` and the filter that
 ``ProcessingDisplay.run()`` consults before calling each parser.
 
 The names are deliberately browser-neutral. ``history`` selects Chrome's
-``History`` URL records and Firefox's ``places.sqlite`` URL records, so the
-same command works against either profile type without the user needing to
-know which file holds what. Group names (``user-activity``, ``caches``, ...)
-are accepted anywhere an artifact name is, and expand to their members.
+``History`` URL records, Firefox's ``places.sqlite`` URL records and Safari's
+``History.db`` visits, so the same command works against any profile type without the
+user needing to know which file holds what. Group names (``user-activity``,
+``caches``, ...) are accepted anywhere an artifact name is, and expand to
+their members.
 
 Anything the filter excludes is recorded rather than silently dropped: a
 report that omits the cache must be distinguishable from a profile that had
@@ -50,7 +51,7 @@ GROUP_ORDER = [USER_ACTIVITY, WEBSITE_STORAGE, BROWSER_EXTENSIONS, CONFIGURATION
 CATALOG = [
     # -- User Activity --
     ArtifactSpec('history', USER_ACTIVITY,
-                 'Visited URLs (Chrome History, Firefox places.sqlite)',
+                 'Visited URLs (Chrome History, Firefox places.sqlite, Safari History.db)',
                  ('urls', 'url', 'visits', 'visit')),
     ArtifactSpec('downloads', USER_ACTIVITY,
                  'Downloaded files, including Chrome shared_proto_db downloads',

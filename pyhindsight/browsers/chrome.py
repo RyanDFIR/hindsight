@@ -22,7 +22,7 @@ from pyhindsight.lib.ccl_vendored import CCL_CHROMIUM_READER_COMMIT
 
 from pyhindsight.browsers import chromium_schema_versions
 from pyhindsight.browsers.webbrowser import (
-    ParseFailures, ParseResult, WebBrowser, timeline_sort_key)
+    ParseFailures, ParseResult, WebBrowser, timeline_sort_key, utc_instant, versions_for_schema)
 from pyhindsight import chrome_enums, utils
 from pyhindsight import content_encoding as body_decoder
 
@@ -77,48 +77,19 @@ INDEXEDDB_MAX_RECORDS_PER_STORE = 500_000
 def chrome_versions_for_schema(database, schema_version, schema_versions=None):
     """The Chrome versions that leave 'database' with 'schema_version' in its meta table.
 
-    Chrome migrates a database to its own schema version when it opens it and records that
-    version in the database's meta table, so a match is the newest Chrome that opened the
-    file. A version between two releases' versions was written by a pre-release (canary,
-    dev or beta) build of the later release, and maps to that release.
+    See versions_for_schema, which says what it does with a version it can't match.
 
     The data starts at Chrome 3, where Chromium's release tags do, so a version the oldest
     release writes also maps to Chrome 1 and 2, which may have written it too.
-
-    Returns None when the data can't place the version: a database it doesn't cover, or a
-    version older than it goes back. A version newer than any in the data maps to the
-    newest Chrome version the data has, with a warning that the data is out of date.
     """
     if schema_versions is None:
         schema_versions = chromium_schema_versions.SCHEMA_VERSIONS
-    if schema_version is None:
-        return None
-
-    releases = [(chrome_version, schema_versions[chrome_version][database])
-                for chrome_version in sorted(schema_versions) if database in schema_versions[chrome_version]]
-    if not releases:
-        return None
-
-    matches = []
-    previous = None
-    for chrome_version, release_schema_version in releases:
-        if schema_version == release_schema_version or \
-                (previous is not None and previous < schema_version < release_schema_version):
-            matches.append(chrome_version)
-        previous = release_schema_version
-    if matches:
+    matches = versions_for_schema(database, schema_version, schema_versions, 'Chrome')
+    if matches and schema_versions:
         oldest = min(schema_versions)
-        if matches[0] == releases[0][0] == oldest:
+        if matches[0] == oldest:
             matches = list(range(1, oldest)) + matches
-        return matches
-
-    newest_version, newest_schema_version = releases[-1]
-    if schema_version > newest_schema_version:
-        log.warning(f'{database} has schema version {schema_version}, newer than any Chrome release this '
-                    f'version of Hindsight knows (Chrome {newest_version}, schema version {newest_schema_version}). '
-                    f'Reporting it as Chrome {newest_version}; a newer Hindsight may place it exactly.')
-        return [newest_version]
-    return None
+    return matches
 
 
 def iterate_cache_entries(profile, decompress=True):
@@ -137,19 +108,27 @@ def iterate_cache_entries(profile, decompress=True):
     pyhindsight/lib only changes when tools/vendor_ccl.py is run, and
     tests/test_cache_entry_isolation.py checks the helpers are still there with the
     arguments used here.
+
+    The cache is closed when the walk ends, however it ends. A blockfile cache keeps its
+    data_N files open once it has read them, and the bundled ccl's
+    ChromiumProfileFolder.close() does not close the cache, so without this the files
+    stay open (and on Windows cannot be deleted) until the folder is garbage collected.
     """
     profile._lazy_load_cache()
     cache = getattr(profile, '_cache', None)
     if cache is None:
         return
-    for key in cache.cache_keys():
-        try:
-            entries = list(profile._yield_cache_record(key, decompress, False))
-        except Exception as e:
-            yield key, None, e
-            continue
-        for entry in entries:
-            yield key, entry, None
+    try:
+        for key in cache.cache_keys():
+            try:
+                entries = list(profile._yield_cache_record(key, decompress, False))
+            except Exception as e:
+                yield key, None, e
+                continue
+            for entry in entries:
+                yield key, entry, None
+    finally:
+        cache.close()
 
 
 def log_unknown_download_codes(unknown_codes):
@@ -1430,15 +1409,11 @@ class Chrome(WebBrowser):
                         document_type = self.shortcut_document_type(row.get('document_type'))
                         transition = utils.decode_page_transition(row.get('transition'))
                         # An unreadable time stays empty rather than becoming the 1970 epoch.
+                        # quiet because the warning below says which row it was.
                         raw_time = row.get('last_access_time')
-                        # to_datetime turns a value too large to convert into datetime.max
-                        # (year 9999) rather than failing, which would read as a real time.
-                        try:
-                            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
-                        except (TypeError, ValueError, OverflowError):
-                            too_large = False
-                        last_access = None if too_large else utils.to_datetime(
-                            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
+                        last_access = utils.to_datetime(
+                            raw_time, self.timezone, quiet=True, none_if_unset=True,
+                            none_on_failure=True)
                         if last_access is None and raw_time not in (None, 0, 0xffffffffffffffff):
                             log.warning(f' - Shortcut row {position} (id {row.get("id")}): '
                                         f'could not read last_access_time {raw_time!r}')
@@ -1854,7 +1829,8 @@ class Chrome(WebBrowser):
         if isinstance(redirects, str) and redirects.split() == [row.get('url')]:
             redirects = None
         # An unreadable time stays empty rather than becoming the 1970 epoch, and the
-        # stored value is kept so it is not lost.
+        # stored value is kept so it is not lost. quiet because the warning below says
+        # which row it was.
         raw_time = row.get('last_updated')
         last_updated, unreadable_time = self._time_or_unreadable(raw_time)
         if unreadable_time is not None:
@@ -2162,7 +2138,10 @@ class Chrome(WebBrowser):
                             tab['window_id'] = window_id
                             # A tab placed in a window is open, whatever was said of it before.
                             tab.pop('closed', None)
-                            session_windows.setdefault(window_id, {})
+                            # So is the window it was placed in.
+                            win = session_windows.setdefault(window_id, {})
+                            win.pop('closed', None)
+                            win.pop('closed_at', None)
 
                         elif cmd_id == 2 and len(p) >= 8:    # SetTabIndexInWindow: tab_id, index
                             tab_id = struct.unpack('<I', p[0:4])[0]
@@ -2220,6 +2199,18 @@ class Chrome(WebBrowser):
                             if tab_id in session_tabs:
                                 session_tabs[tab_id]['closed'] = True
 
+                        elif cmd_id == 17 and len(p) >= 16:   # WindowClosed: window_id, close_time
+                            # Written after a TabClosed for each of the window's tabs. Chrome
+                            # holds it back for its last window, so that the session can be
+                            # restored: a window with only closed tabs may not have one.
+                            window_id = struct.unpack('<I', p[0:4])[0]
+                            close_time = struct.unpack('<q', p[8:16])[0]
+                            if window_id in session_windows:
+                                session_windows[window_id]['closed'] = True
+                                session_windows[window_id]['closed_at'] = utils.to_datetime(
+                                    close_time, self.timezone, none_on_failure=True,
+                                    unit='webkit_us') if close_time else None
+
                         elif cmd_id == 20 and len(p) >= 4:    # SetActiveWindow: window_id
                             session_active_window = struct.unpack('<I', p[0:4])[0]
 
@@ -2259,8 +2250,18 @@ class Chrome(WebBrowser):
             except Exception as e:
                 unparsed.source(filename, f'structural commands unreadable ({e})')
 
+        # Older Chromes start their IDs again at 1 in each run, so a window closed in one
+        # file can share its ID with another file's window, whose tabs are still open. Both
+        # are one window here, and it isn't closed while it has open tabs.
+        windows_with_open_tabs = {t.get('window_id') for t in session_tabs.values() if not t.get('closed')}
+        for window_id, win in session_windows.items():
+            if window_id in windows_with_open_tabs:
+                win.pop('closed', None)
+                win.pop('closed_at', None)
+
         closed_tabs = sum(1 for t in session_tabs.values() if t.get('closed'))
-        log.info(f' - Session structure: {len(session_windows)} windows, '
+        closed_windows = sum(1 for w in session_windows.values() if w.get('closed'))
+        log.info(f' - Session structure: {len(session_windows)} windows ({closed_windows} closed), '
                  f'{len(session_tabs) - closed_tabs} open tabs ({closed_tabs} closed), '
                  f'{len(session_tab_groups)} tab groups')
 
@@ -2487,7 +2488,8 @@ class Chrome(WebBrowser):
                                     continue
                                 item = Chrome.SessionItem(
                                     self.profile_path, url='', title='',
-                                    timestamp=utils.to_datetime(close_time, self.timezone), source_path=file_path)
+                                    timestamp=utils.to_datetime(close_time, self.timezone, unit='webkit_us'),
+                                    source_path=file_path)
                                 item.row_type = 'session (window closed)'
                                 # For window events, session_id holds the window_id
                                 item.session_id = window_id
@@ -2603,7 +2605,7 @@ class Chrome(WebBrowser):
                 stack = tab_nav_stacks.setdefault(item.session_id, {})
                 # Keep the latest entry for each nav_index (by timestamp)
                 existing = stack.get(item.nav_index)
-                if existing is None or item.timestamp > existing[2]:
+                if existing is None or utc_instant(item.timestamp) > utc_instant(existing[2]):
                     stack[item.nav_index] = (item.url, item.title or '', item.timestamp)
 
         # Derive current URL per tab from selected_nav_index
@@ -3127,8 +3129,11 @@ class Chrome(WebBrowser):
             # Prefer first_install_time; fall back to legacy install_time.
             raw_install = v.get('first_install_time') or v.get('install_time')
             raw_update = v.get('last_update_time')
-            install_dt = utils.to_datetime(raw_install, self.timezone, quiet=True) if raw_install else None
-            update_dt = utils.to_datetime(raw_update, self.timezone, quiet=True) if raw_update else None
+            # An unreadable time is left off (and logged) rather than shown as 1970 or 9999.
+            install_dt = utils.to_datetime(
+                raw_install, self.timezone, none_on_failure=True) if raw_install else None
+            update_dt = utils.to_datetime(
+                raw_update, self.timezone, none_on_failure=True) if raw_update else None
 
             name = manifest.get('name')
 
@@ -3813,8 +3818,10 @@ class Chrome(WebBrowser):
             if isinstance(raw_value, (list, dict)):
                 return
 
-            parsed_timestamp = utils.to_datetime(raw_value, timezone=self.timezone, quiet=True)
-            if parsed_timestamp < timestamp_floor:
+            # Most preferences are not times, so one that doesn't convert is just skipped.
+            parsed_timestamp = utils.to_datetime(
+                raw_value, timezone=self.timezone, quiet=True, none_on_failure=True)
+            if parsed_timestamp is None or parsed_timestamp < timestamp_floor:
                 return
 
             pref_item = Chrome.PreferenceItem(
@@ -4721,6 +4728,15 @@ class Chrome(WebBrowser):
             if not results:
                 return None
             unparsed.source(source_item, f'cache stopped being readable part way through ({utils.describe_exception(e)})')
+        finally:
+            # Ends the walk now if it stopped early, which closes the cache's files.
+            cache_items.close()
+
+        # A simple cache file ccl could not open (truncated or zeroed) is left out of its
+        # index, so its entry never reaches the walk above. ccl lists those files instead
+        # of failing the whole cache; report each so the artifact shows as partial.
+        for file_name, reason in getattr(getattr(profile, '_cache', None), 'skipped_files', ()):
+            unparsed.record(file_name, f'cache file could not be opened ({reason})')
 
         if phantom_locations:
             log.info(f' - {phantom_locations} cache locations named a file not present in '
@@ -4786,7 +4802,10 @@ class Chrome(WebBrowser):
 
         if ldb_records:
             for record in utils.iterate_leveldb_records(ldb_records, unparsed):
-                user_key = record.user_key.decode()
+                # Keys and values are UTF-8 JSON when intact. Bytes that aren't (a
+                # damaged file, where ccl reads on past a bad block) are kept as \xNN
+                # escapes so the row stays and shows what is on disk.
+                user_key = record.user_key.decode('utf-8', 'backslashreplace')
                 ext_id = None
                 ext_name = ""
                 m = re.fullmatch(r'([a-p]{32})\.(.*)$', user_key)
@@ -4798,7 +4817,7 @@ class Chrome(WebBrowser):
                     ext_name = self.get_extension_name_from_id(ext_id)
 
                 parsed = Chrome.ExtensionStorageItem(
-                    profile=self.profile_path, extension_id=ext_id, extension_name=ext_name, key=user_key, value=record.value.decode(),
+                    profile=self.profile_path, extension_id=ext_id, extension_name=ext_name, key=user_key, value=record.value.decode('utf-8', 'backslashreplace'),
                     seq=record.seq, state=record.state.name, source_path=str(record.origin_file), offset=record.offset,
                     was_compressed=record.was_compressed)
                 parsed.row_type = dir_name.lower()
@@ -5094,9 +5113,9 @@ class Chrome(WebBrowser):
 
             if ldb_records:
                 for record in utils.iterate_leveldb_records(ldb_records, unparsed):
-                    user_key = record.user_key.decode()
+                    user_key = record.user_key.decode('utf-8', 'backslashreplace')
                     parsed = Chrome.ExtensionStorageItem(
-                        profile=self.profile_path, extension_id=ext_id, extension_name=self.get_extension_name_from_id(ext_id), key=user_key, value=record.value.decode(),
+                        profile=self.profile_path, extension_id=ext_id, extension_name=self.get_extension_name_from_id(ext_id), key=user_key, value=record.value.decode('utf-8', 'backslashreplace'),
                         seq=record.seq, state=record.state.name, source_path=str(record.origin_file),
                         offset=record.offset, was_compressed=record.was_compressed)
                     parsed.row_type = dir_name.lower()
@@ -5862,6 +5881,10 @@ class Chrome(WebBrowser):
                 interpretation='', source_path=source_path, state='Live'))
 
         if file_name in ('Bookmarks', 'AccountBookmarks'):
+            outside = utils.outside_link(os.path.join(path, file_name), self.evidence_roots)
+            if outside:
+                utils.note_open_failure(self, path, file_name, utils.describe_outside_link(*outside))
+                return None
             try:
                 with open(source_path, encoding='utf-8', errors='replace') as f:
                     encoded = json.load(f).get('sync_metadata')
@@ -5973,12 +5996,14 @@ class Chrome(WebBrowser):
         none of them could be read, so that still shows as a failure rather than a count.
         """
         unreadable = ParseFailures('Sync metadata')
+        unread = []  # (name, reason) for files that were opened but held nothing readable
         count = sources = records = 0
         read_any = False
         for file_name in file_names:
             self.last_open_failure = None
             try:
-                returned = self.get_sync_metadata(path, file_name)
+                with ParseFailures.collect() as reported:
+                    returned = self.get_sync_metadata(path, file_name)
             except Exception as e:
                 log.exception(f' - Sync metadata from {file_name}: the parser raised an error')
                 unreadable.source(os.path.join(path, file_name), f'parser error ({utils.describe_exception(e)})')
@@ -5995,10 +6020,18 @@ class Chrome(WebBrowser):
                 # and then errored) is a file that couldn't be read, not one with no metadata.
                 if returned.count or not returned.unparsed_sources:
                     read_any = True
+                else:
+                    unread.extend(reported)
             else:
                 count += returned
                 read_any = True
         if not read_any:
+            if unreadable.sources or unread:
+                # The reason for every file, not only the last one tried.
+                (first, reason), *others = unreadable.sources + unread
+                self.last_open_failure = (
+                    utils.short_path(first),
+                    '; '.join([reason] + [f'{utils.short_path(name)}: {why}' for name, why in others]))
             return None
         return ParseResult(count, sources + len(unreadable.sources), records)
 
@@ -6033,6 +6066,46 @@ class Chrome(WebBrowser):
                 self.hsts_hashes[hashed_domain] = '.'.join(domain_parts)
                 domain_parts = domain_parts[1:]
 
+    def _list_network(self, network_path):
+        """(names in Network, those of Cookies and TransportSecurity that can't be read).
+
+        When Network itself can't be read (a link out of the evidence or to a folder that
+        wasn't copied with it, or one that can't be listed), both are named as if they were
+        there, so that each is reported. self.network_unlisted says whether it couldn't be
+        listed.
+        """
+        files = {'Cookies': utils.SQLITE_SIDECAR_SUFFIXES, 'TransportSecurity': ('',)}
+        self.network_unlisted = False
+        if not os.path.isdir(network_path) or utils.outside_link(network_path, self.evidence_roots):
+            return list(files), set(files)
+        try:
+            listing = os.listdir(network_path)
+        except OSError as e:
+            log.warning(f' - {network_path} could not be listed ({e})')
+            self.network_unlisted = True
+            return list(files), set(files)
+
+        return listing, {name for name, suffixes in files.items()
+                         if name in listing and not self._readable(os.path.join(network_path, name), suffixes)}
+
+    def _readable(self, path, suffixes):
+        """Whether the file at `path`, and each of its sidecars there is, can be read."""
+        for suffix in suffixes:
+            file_path = path + suffix
+            if utils.outside_link(file_path, self.evidence_roots):
+                return False
+            if suffix and not os.path.lexists(file_path):
+                continue
+            # Only a regular file is opened: opening a named pipe would wait for a writer.
+            if not os.path.isfile(file_path):
+                return False
+            try:
+                with open(file_path, 'rb'):
+                    pass
+            except OSError:
+                return False
+        return True
+
     def get_transport_security(self, path, dir_name):
         result_list = []
 
@@ -6054,16 +6127,35 @@ class Chrome(WebBrowser):
 
         source_item = utils.relpath(ts_file_path, self.profile_path)
 
+        # Opening a named pipe would wait for a writer, and a device could be read forever.
+        if os.path.exists(ts_file_path) and not os.path.isfile(ts_file_path):
+            log.warning(f' - {ts_file_path} is not a regular file, so it was not read')
+            utils.note_open_failure(self, path, dir_name, 'not a regular file, so it was not read')
+            return None
+
         with open(ts_file_path, encoding='utf-8', errors='replace') as f:
             ts_json = json.loads(f.read())
 
-            # As of now (2021), there are two versions of the TransportSecurity JSON file.
-            # Version 2 has a top-level "version" key (with a value of 2), and version 1
-            # has the HSTS domain hashes as top-level keys.
-
-            # Version 2
-            if ts_json.get('version'):
-                assert ts_json['version'] == 2, '"2" is only supported value for "version"'
+            # There are two versions of the TransportSecurity JSON file. Version 1 has no
+            # "version" key and has the HSTS domain hashes as top-level keys. Version 2
+            # (Chrome 85, 2020) has "version": 2 and the entries in an "sts" list; it is
+            # still current. Chrome stopped reading version 1 in 2021, and its
+            # TransportSecurityPersister::Deserialize loads nothing unless "version" is
+            # exactly 2.
+            version = ts_json.get('version')
+            if version not in (None, 2):
+                # A version this reader does not know: the entry format is unknown, so
+                # read none of them instead of half-reading a future format, as Chrome
+                # does. Returning None (not 0) keeps "could not read this file" apart
+                # from "read it and it held nothing", the same as the
+                # undetermined-version branch below. Recording the reason puts it on the
+                # artifact's summary line, not only in this warning. Validating profile
+                # bytes with assert also made -O change the behaviour.
+                log.warning(f'Transport Security file has unsupported version {version!r}; '
+                            'HSTS entries were not read')
+                utils.note_open_failure(self, path, dir_name, f'unsupported version {version!r}')
+                return None
+            elif version == 2:
                 hsts = ts_json['sts']
 
                 for item in hsts:
@@ -6156,9 +6248,11 @@ class Chrome(WebBrowser):
                 hashes[hashed] = domain
         return hashes
 
-    @staticmethod
-    def read_browsing_topics_state(path):
+    def read_browsing_topics_state(self, path):
         """Return BrowsingTopicsState as a dict, or raise OSError / ValueError."""
+        outside = utils.outside_link(os.path.join(path, 'BrowsingTopicsState'), self.evidence_roots)
+        if outside:
+            raise OSError(utils.describe_outside_link(*outside))
         with open(os.path.join(path, 'BrowsingTopicsState'), encoding='utf-8') as f:
             state = json.load(f)
         if not isinstance(state, dict):
@@ -6474,12 +6568,15 @@ class Chrome(WebBrowser):
 
         # Probe Network/ first: build_structure keeps the first copy of a database it sees,
         # and the parsers prefer Network/Cookies over a top-level Cookies when both exist.
-        network_listing = None
+        network_listing = []
+        # Files in Network that can't be read. Each is reported, and the copy beside Network
+        # is still parsed.
+        network_refused = set()
         if 'Network' in input_listing:
             network_path = os.path.join(self.profile_path, 'Network')
-            network_listing = os.listdir(network_path)
+            network_listing, network_refused = self._list_network(network_path)
             for input_file in network_listing:
-                if input_file in version_probe_databases:
+                if input_file in version_probe_databases and input_file not in network_refused:
                     # Process structure from Chrome database files
                     self.build_structure(network_path, input_file)
 
@@ -6622,14 +6719,25 @@ class Chrome(WebBrowser):
 
             # Website Storage
             driver.group("Website Storage")
-            if network_listing and 'Cookies' in network_listing:
+
+            def network_reads(name):
+                # A file can be opened in a folder that can't be listed. The folder is checked
+                # too, so that the artifact says it may be incomplete.
+                network = os.path.join(self.profile_path, 'Network')
+                if getattr(self, 'network_unlisted', False):
+                    return [network, os.path.join(network, name)]
+                return None
+            if 'Cookies' in network_listing:
+                both = 'Cookies' in network_refused and 'Cookies' in input_listing
                 driver.run(
-                    'Network Cookies', 'Cookies', self.get_cookies,
+                    'Network Cookies', 'Network Cookies' if both else 'Cookies', self.get_cookies,
                     os.path.join(self.profile_path, 'Network'), 'Cookies', self.version,
-                    display_value='Cookie records',
+                    display_value='Cookie records (Network)' if both else 'Cookie records',
+                    reads=network_reads('Cookies'),
                     artifact='cookies')
 
-            elif 'Cookies' in input_listing:
+            if 'Cookies' in input_listing and (
+                    'Cookies' not in network_listing or 'Cookies' in network_refused):
                 driver.run(
                     'Cookies', 'Cookies', self.get_cookies,
                     self.profile_path, 'Cookies', self.version,
@@ -6799,14 +6907,17 @@ class Chrome(WebBrowser):
                     display_value='Sync metadata records',
                     artifact='sync-data')
 
-            if network_listing and 'TransportSecurity' in network_listing:
+            if 'TransportSecurity' in network_listing:
+                both = 'TransportSecurity' in network_refused and 'TransportSecurity' in input_listing
                 driver.run(
-                    'Network HSTS', 'HSTS', self.get_transport_security,
+                    'Network HSTS', 'Network HSTS' if both else 'HSTS', self.get_transport_security,
                     os.path.join(self.profile_path, 'Network'), 'TransportSecurity',
-                    display_value='HSTS records',
+                    display_value='HSTS records (Network)' if both else 'HSTS records',
+                    reads=network_reads('TransportSecurity'),
                     artifact='hsts')
 
-            elif 'TransportSecurity' in input_listing:
+            if 'TransportSecurity' in input_listing and (
+                    'TransportSecurity' not in network_listing or 'TransportSecurity' in network_refused):
                 driver.run(
                     'HSTS', 'HSTS', self.get_transport_security,
                     self.profile_path, 'TransportSecurity',
