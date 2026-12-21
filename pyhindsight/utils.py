@@ -491,7 +491,15 @@ def stage_file(browser, file_path):
     safe_stem = stem_bytes.decode('utf-8', 'ignore').rstrip(' .')
     dst_name = f'{prefix}{safe_stem}{ext}' if safe_stem else f'{digest}{ext}'
     dst = os.path.join(browser.copy_dir(), dst_name)
-    shutil.copyfile(file_path, dst)
+    try:
+        shutil.copyfile(file_path, dst)
+    except Exception:
+        if os.path.exists(dst):
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+        raise
     return dst
 
 
