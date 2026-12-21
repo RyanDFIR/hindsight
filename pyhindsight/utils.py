@@ -468,6 +468,24 @@ def open_sqlite_db(chrome, database_path, database_name):
     return db_conn
 
 
+def stage_file(browser, file_path):
+    """Return a path to read *file_path* from, copying it to temp_dir unless no_copy is set.
+
+    Unlike SQLite databases (which must always be copied to avoid WAL/journal side effects),
+    plain JSON/binary/lz4 files can be read directly when ``--no_copy`` is requested.
+    A short path hash prefix prevents collisions when distinct files share the same basename.
+    """
+    if getattr(browser, 'no_copy', False):
+        return file_path
+
+    digest = hashlib.sha256(
+        os.path.abspath(file_path).encode('utf-8', 'surrogateescape')
+    ).hexdigest()[:12]
+    dst = os.path.join(browser.copy_dir(), f'{digest}_{os.path.basename(file_path)}')
+    shutil.copyfile(file_path, dst)
+    return dst
+
+
 def format_plugin_output(name, version, items):
     width = 80
     left_side = width * 0.55

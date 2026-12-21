@@ -1,0 +1,119 @@
+import json
+import os
+import struct
+import tempfile
+import unittest
+
+from pyhindsight import utils
+from pyhindsight.browsers.firefox import Firefox
+
+
+def _make_cache2_entry(url_key, body=b'ok'):
+    # Minimal valid cache2 entry (v2 header + key + trailer offset)
+    meta_offset = len(body)
+    key_bytes = url_key.encode('ascii')
+    n_chunks = (meta_offset + 256 * 1024 - 1) // (256 * 1024) if meta_offset else 0
+    chunk_hashes = b'\x00\x00' * n_chunks
+    meta_header = struct.pack(
+        '>IIIIIIII',
+        0,           # crc
+        2,           # version
+        1,           # fetch_count
+        1700000000,  # last_fetched
+        1700000000,  # last_modified
+        1,           # frecency
+        0,           # expiration
+        len(key_bytes),
+    )
+    meta_flags = struct.pack('>I', 0)
+    meta = meta_header + meta_flags + key_bytes + b'\x00'
+    return body + chunk_hashes + meta + struct.pack('>I', meta_offset)
+
+
+class FirefoxTempCopyTests(unittest.TestCase):
+    def _populate_profile(self, profile_dir):
+        with open(os.path.join(profile_dir, 'prefs.js'), 'w', encoding='utf-8') as f:
+            f.write('user_pref("browser.startup.homepage", "https://example.org/");\n')
+        with open(os.path.join(profile_dir, 'logins.json'), 'w', encoding='utf-8') as f:
+            json.dump({'logins': [{
+                'hostname': 'https://login.example.org',
+                'timeCreated': 1700000000000,
+                'timeLastUsed': 1700001000000,
+                'timePasswordChanged': 1700002000000,
+            }]}, f)
+        with open(os.path.join(profile_dir, 'extensions.json'), 'w', encoding='utf-8') as f:
+            json.dump({'addons': [{'id': 'ext@example.org', 'version': '1.0', 'type': 'extension'}]}, f)
+        with open(os.path.join(profile_dir, 'SiteSecurityServiceState.bin'), 'wb') as f:
+            f.write(b'')
+        backups = os.path.join(profile_dir, 'bookmarkbackups')
+        os.makedirs(backups, exist_ok=True)
+        with open(os.path.join(backups, 'bookmarks.json'), 'w', encoding='utf-8') as f:
+            json.dump({'children': [{
+                'typeCode': 1,
+                'title': 'Example',
+                'uri': 'https://example.org/',
+                'dateAdded': 1700000000000000,
+            }]}, f)
+        cache_dir = os.path.join(profile_dir, 'cache2', 'entries')
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(os.path.join(cache_dir, 'ENTRY1'), 'wb') as f:
+            f.write(_make_cache2_entry('https://cache.example.org/'))
+        return cache_dir
+
+    def test_stage_file_copies_when_no_copy_false(self):
+        with tempfile.TemporaryDirectory() as profile_dir, tempfile.TemporaryDirectory() as tmp_dir:
+            cache_dir = self._populate_profile(profile_dir)
+            ff = Firefox(profile_dir, temp_dir=tmp_dir, no_copy=False)
+            self.assertGreater(ff.get_preferences(profile_dir), 0)
+            self.assertEqual(ff.get_logins(profile_dir), 3)
+            self.assertEqual(ff.get_extensions(profile_dir), 1)
+            self.assertEqual(ff.get_hsts(profile_dir), 0)
+            self.assertEqual(ff.get_bookmark_backups(profile_dir).count, 1)
+            self.assertEqual(ff.get_cache(cache_dir), 1)
+
+            copied = os.listdir(ff.copy_dir())
+            basenames = {name.split('_', 1)[1] for name in copied if '_' in name}
+            self.assertTrue({
+                'prefs.js',
+                'logins.json',
+                'extensions.json',
+                'SiteSecurityServiceState.bin',
+                'bookmarks.json',
+                'ENTRY1',
+            }.issubset(basenames), copied)
+
+    def test_stage_file_reads_in_place_when_no_copy_true(self):
+        with tempfile.TemporaryDirectory() as profile_dir, tempfile.TemporaryDirectory() as tmp_dir:
+            cache_dir = self._populate_profile(profile_dir)
+            ff = Firefox(profile_dir, temp_dir=tmp_dir, no_copy=True)
+            self.assertGreater(ff.get_preferences(profile_dir), 0)
+            self.assertEqual(ff.get_logins(profile_dir), 3)
+            self.assertEqual(ff.get_extensions(profile_dir), 1)
+            self.assertEqual(ff.get_hsts(profile_dir), 0)
+            self.assertEqual(ff.get_bookmark_backups(profile_dir).count, 1)
+            self.assertEqual(ff.get_cache(cache_dir), 1)
+
+            staged = utils.stage_file(ff, os.path.join(profile_dir, 'prefs.js'))
+            self.assertEqual(staged, os.path.join(profile_dir, 'prefs.js'))
+            self.assertEqual(os.listdir(tmp_dir), [])
+
+    def test_stage_file_avoids_same_basename_collisions(self):
+        with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2, tempfile.TemporaryDirectory() as tmp_dir:
+            p1 = os.path.join(d1, 'same.json')
+            p2 = os.path.join(d2, 'same.json')
+            with open(p1, 'w', encoding='utf-8') as f:
+                f.write('{"v":1}')
+            with open(p2, 'w', encoding='utf-8') as f:
+                f.write('{"v":2}')
+            ff = Firefox(d1, temp_dir=tmp_dir, no_copy=False)
+            s1 = utils.stage_file(ff, p1)
+            s2 = utils.stage_file(ff, p2)
+            self.assertNotEqual(s1, s2)
+            with open(s1, 'r', encoding='utf-8') as f:
+                self.assertEqual(f.read(), '{"v":1}')
+            with open(s2, 'r', encoding='utf-8') as f:
+                self.assertEqual(f.read(), '{"v":2}')
+
+
+if __name__ == '__main__':
+    unittest.main()

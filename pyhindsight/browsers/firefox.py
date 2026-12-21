@@ -195,6 +195,10 @@ class Firefox(WebBrowser):
         """
         return utils.open_sqlite_db(self, path, database) or None
 
+    def _stage_file(self, file_path):
+        """Copy a non-SQLite profile or cache file into temp_dir unless no_copy is set."""
+        return utils.stage_file(self, file_path)
+
     @staticmethod
     def _visit_type_friendly(visit_type):
         if visit_type is None:
@@ -789,7 +793,7 @@ class Firefox(WebBrowser):
             return 0
 
         try:
-            with open(full_path, 'rb') as fh:
+            with open(self._stage_file(full_path), 'rb') as fh:
                 blob = fh.read()
         except OSError as e:
             log.error(f' - Could not read {full_path}: {e}')
@@ -896,7 +900,7 @@ class Firefox(WebBrowser):
 
         all_prefs = {}
         try:
-            with open(full_path, 'r', encoding='utf-8', errors='replace') as fh:
+            with open(self._stage_file(full_path), 'r', encoding='utf-8', errors='replace') as fh:
                 for line in fh:
                     line = line.strip()
                     if not line or line.startswith('//'):
@@ -977,7 +981,7 @@ class Firefox(WebBrowser):
             return 0
 
         try:
-            with open(full_path, 'r', encoding='utf-8', errors='replace') as fh:
+            with open(self._stage_file(full_path), 'r', encoding='utf-8', errors='replace') as fh:
                 data = json.load(fh)
         except (OSError, json.JSONDecodeError) as e:
             log.error(f' - Could not read {full_path}: {e}')
@@ -1223,7 +1227,7 @@ class Firefox(WebBrowser):
             return 0
 
         try:
-            with open(full_path, 'r', encoding='utf-8', errors='replace') as fh:
+            with open(self._stage_file(full_path), 'r', encoding='utf-8', errors='replace') as fh:
                 data = json.load(fh)
         except (OSError, json.JSONDecodeError) as e:
             log.error(f' - Could not read {full_path}: {e}')
@@ -1675,11 +1679,11 @@ class Firefox(WebBrowser):
 
         for full_path, label in candidates:
             try:
-                raw = self._decompress_jsonlz4(full_path)
+                raw = self._decompress_jsonlz4(self._stage_file(full_path))
                 if raw is None:
                     continue
                 doc = json.loads(raw)
-            except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
                 unparsed.source(full_path, f'could not be parsed ({e})')
                 continue
             source_item = utils.relpath(full_path, self.profile_path)
@@ -1776,13 +1780,14 @@ class Firefox(WebBrowser):
             if not os.path.isfile(full):
                 continue
             try:
+                staged = self._stage_file(full)
                 if name.endswith('.jsonlz4'):
-                    raw = self._decompress_jsonlz4(full)
+                    raw = self._decompress_jsonlz4(staged)
                     if raw is None:
                         continue
                     doc = json.loads(raw)
                 else:
-                    with open(full, 'r', encoding='utf-8', errors='replace') as fh:
+                    with open(staged, 'r', encoding='utf-8', errors='replace') as fh:
                         doc = json.load(fh)
             except (json.JSONDecodeError, OSError) as e:
                 unparsed.source(full, f'could not be parsed ({e})')
@@ -2370,7 +2375,13 @@ class Firefox(WebBrowser):
             path = os.path.join(cache_entries_dir, name)
             if not os.path.isfile(path):
                 continue
-            parsed = self._parse_cache2_entry(path)
+            try:
+                staged = self._stage_file(path)
+            except OSError as e:
+                log.warning(f' - Could not copy cache entry {path}: {e}')
+                skipped += 1
+                continue
+            parsed = self._parse_cache2_entry(staged)
             if parsed is None:
                 skipped += 1
                 continue
