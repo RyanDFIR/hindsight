@@ -480,8 +480,17 @@ def stage_file(browser, file_path):
 
     digest = hashlib.sha256(
         os.path.abspath(file_path).encode('utf-8', 'surrogateescape')
-    ).hexdigest()[:12]
-    dst = os.path.join(browser.copy_dir(), f'{digest}_{os.path.basename(file_path)}')
+    ).hexdigest()[:16]
+    stem, ext = os.path.splitext(os.path.basename(file_path))
+    if len(ext.encode('utf-8', 'surrogateescape')) > 16:
+        ext = ''
+    # Keep the staged filename well below common 255-byte filesystem component limits.
+    prefix = f'{digest}_'
+    max_stem_bytes = 120 - len(prefix) - len(ext.encode('utf-8', 'surrogateescape'))
+    stem_bytes = stem.encode('utf-8', 'surrogateescape')[:max(0, max_stem_bytes)]
+    safe_stem = stem_bytes.decode('utf-8', 'ignore').rstrip(' .')
+    dst_name = f'{prefix}{safe_stem}{ext}' if safe_stem else f'{digest}{ext}'
+    dst = os.path.join(browser.copy_dir(), dst_name)
     shutil.copyfile(file_path, dst)
     return dst
 

@@ -1183,29 +1183,30 @@ class Firefox(WebBrowser):
         return bytes(out)
 
     @classmethod
-    def _decompress_jsonlz4(cls, path):
+    def _decompress_jsonlz4(cls, path, display_path=None):
+        label = display_path or path
         try:
             with open(path, 'rb') as fh:
                 magic = fh.read(8)
                 if magic != cls._MOZLZ4_MAGIC:
-                    log.warning(f' - {path}: not a mozLz40 file (magic={magic!r})')
+                    log.warning(f' - {label}: not a mozLz40 file (magic={magic!r})')
                     return None
                 size_bytes = fh.read(4)
                 if len(size_bytes) != 4:
                     return None
                 dest_size = struct.unpack('<I', size_bytes)[0]
                 if dest_size > cls._MOZLZ4_MAX_SIZE:
-                    log.warning(f' - {path}: not decompressed, it declares a decoded size of '
+                    log.warning(f' - {label}: not decompressed, it declares a decoded size of '
                                 f'{dest_size} bytes and the most accepted is {cls._MOZLZ4_MAX_SIZE}')
                     return None
                 payload = fh.read()
         except OSError as e:
-            log.warning(f' - Could not read {path}: {e}')
+            log.warning(f' - Could not read {label}: {e}')
             return None
         try:
             return cls._lz4_block_decompress(payload, dest_size)
         except Exception as e:
-            log.warning(f' - LZ4 decompress failed for {path}: {e}')
+            log.warning(f' - LZ4 decompress failed for {label}: {e}')
             return None
 
     # signedState integers from mozapps/extensions/AddonManager.sys.mjs.
@@ -1679,7 +1680,7 @@ class Firefox(WebBrowser):
 
         for full_path, label in candidates:
             try:
-                raw = self._decompress_jsonlz4(self._stage_file(full_path))
+                raw = self._decompress_jsonlz4(self._stage_file(full_path), display_path=full_path)
                 if raw is None:
                     continue
                 doc = json.loads(raw)
@@ -1782,7 +1783,7 @@ class Firefox(WebBrowser):
             try:
                 staged = self._stage_file(full)
                 if name.endswith('.jsonlz4'):
-                    raw = self._decompress_jsonlz4(staged)
+                    raw = self._decompress_jsonlz4(staged, display_path=full)
                     if raw is None:
                         continue
                     doc = json.loads(raw)

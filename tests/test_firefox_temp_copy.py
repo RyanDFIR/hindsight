@@ -114,6 +114,28 @@ class FirefoxTempCopyTests(unittest.TestCase):
             with open(s2, 'r', encoding='utf-8') as f:
                 self.assertEqual(f.read(), '{"v":2}')
 
+    def test_stage_file_bounds_long_filename(self):
+        with tempfile.TemporaryDirectory() as profile_dir, tempfile.TemporaryDirectory() as tmp_dir:
+            long_name = ('a' * 245) + '.json'
+            src = os.path.join(profile_dir, long_name)
+            with open(src, 'w', encoding='utf-8') as f:
+                f.write('{"ok":true}')
+            ff = Firefox(profile_dir, temp_dir=tmp_dir, no_copy=False)
+            staged = utils.stage_file(ff, src)
+            self.assertLessEqual(len(os.path.basename(staged).encode('utf-8')), 120)
+            self.assertTrue(staged.endswith('.json'))
+            with open(staged, 'r', encoding='utf-8') as f:
+                self.assertEqual(f.read(), '{"ok":true}')
+
+    def test_decompress_jsonlz4_reports_display_path(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            staged = os.path.join(tmp_dir, 'staged_copy.jsonlz4')
+            with open(staged, 'wb') as f:
+                f.write(b'notlz400')
+            with self.assertLogs('pyhindsight.browsers.firefox', level='WARNING') as cm:
+                self.assertIsNone(Firefox._decompress_jsonlz4(staged, display_path='/evidence/orig.jsonlz4'))
+            self.assertTrue(any('/evidence/orig.jsonlz4' in line for line in cm.output), cm.output)
+
 
 if __name__ == '__main__':
     unittest.main()
