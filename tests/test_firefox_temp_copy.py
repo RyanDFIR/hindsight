@@ -1,3 +1,4 @@
+import pytest
 import json
 import os
 import struct
@@ -143,3 +144,26 @@ class FirefoxTempCopyTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_stage_file_removes_partial_on_error(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+    from pyhindsight import utils
+
+    src = tmp_path / "entry.bin"
+    src.write_bytes(b"hello")
+    copy_dir = tmp_path / "staged"
+    copy_dir.mkdir()
+    browser = MagicMock()
+    browser.no_copy = False
+    browser.copy_dir.return_value = str(copy_dir)
+
+    def failing_copy(_src, dst):
+        with open(dst, "wb") as fh:
+            fh.write(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(utils.shutil, "copyfile", failing_copy)
+    with pytest.raises(OSError, match="disk full"):
+        utils.stage_file(browser, str(src))
+    assert list(copy_dir.iterdir()) == []
