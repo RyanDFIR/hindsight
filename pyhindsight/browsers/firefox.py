@@ -2382,7 +2382,16 @@ class Firefox(WebBrowser):
                 log.warning(f' - Could not copy cache entry {path}: {e}')
                 skipped += 1
                 continue
-            parsed = self._parse_cache2_entry(staged)
+            try:
+                parsed = self._parse_cache2_entry(staged)
+            finally:
+                # Remove each staged cache entry immediately so large cache2 directories
+                # do not duplicate gigabytes on disk until profile parsing finishes.
+                if staged != path:
+                    try:
+                        os.remove(staged)
+                    except OSError:
+                        pass
             if parsed is None:
                 skipped += 1
                 continue

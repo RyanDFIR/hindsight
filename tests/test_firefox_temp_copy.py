@@ -79,8 +79,9 @@ class FirefoxTempCopyTests(unittest.TestCase):
                 'extensions.json',
                 'SiteSecurityServiceState.bin',
                 'bookmarks.json',
-                'ENTRY1',
             }.issubset(basenames), copied)
+            # Staged cache2 entries are removed immediately after parsing to bound disk usage.
+            self.assertNotIn('ENTRY1', basenames)
 
     def test_stage_file_reads_in_place_when_no_copy_true(self):
         with tempfile.TemporaryDirectory() as profile_dir, tempfile.TemporaryDirectory() as tmp_dir:
@@ -118,8 +119,11 @@ class FirefoxTempCopyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as profile_dir, tempfile.TemporaryDirectory() as tmp_dir:
             long_name = ('a' * 245) + '.json'
             src = os.path.join(profile_dir, long_name)
-            with open(src, 'w', encoding='utf-8') as f:
-                f.write('{"ok":true}')
+            try:
+                with open(src, 'w', encoding='utf-8') as f:
+                    f.write('{"ok":true}')
+            except OSError as e:
+                self.skipTest(f'filesystem rejected 250-byte fixture path: {e}')
             ff = Firefox(profile_dir, temp_dir=tmp_dir, no_copy=False)
             staged = utils.stage_file(ff, src)
             self.assertLessEqual(len(os.path.basename(staged).encode('utf-8')), 120)
