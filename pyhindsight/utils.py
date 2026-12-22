@@ -657,59 +657,6 @@ def _jsonable(value, active):
     return str(value)
 
 
-def indexeddb_value_contains(value, word):
-    """Whether render_indexeddb_value(value) would contain word, without rendering it.
-
-    Rendering is the slow part of searching an IndexedDB value, and few values hold any
-    one word. `word` must be letters only, so that JSON never escapes it, and more than
-    hex digits, so that bytes never spell it.
-    """
-    seen = set()
-    stack = [value]
-    while stack:
-        value = stack.pop()
-        # Nearly every value is one of these exact types, and this is the check's inner loop.
-        kind = type(value)
-        if kind is str:
-            if word in value:
-                return True
-        elif kind is int or kind is float or kind is bool or value is None:
-            continue
-        elif kind is dict or kind is list:
-            if value and id(value) not in seen:
-                seen.add(id(value))
-                stack.extend(value)
-                if kind is dict:
-                    stack.extend(value.values())
-        # The rest, in the order _jsonable checks them.
-        elif isinstance(value, enum.Enum):
-            stack.append(value.name if value.name is not None else value.value)
-        elif isinstance(value, str):
-            if word in value:
-                return True
-        elif isinstance(value, (int, float, bytes, bytearray, memoryview, datetime.date, datetime.time)):
-            continue
-        elif isinstance(value, ObjectMapKey):
-            stack.append(value.value)
-        elif isinstance(value, (dict, list, tuple, set, frozenset)) or (
-                dataclasses.is_dataclass(value) and not isinstance(value, type)):
-            if id(value) in seen:
-                continue
-            seen.add(id(value))
-            if isinstance(value, dict):
-                stack.extend(value.keys())
-                stack.extend(value.values())
-            elif dataclasses.is_dataclass(value):
-                for field in dataclasses.fields(value):
-                    stack.append(field.name)
-                    stack.append(getattr(value, field.name))
-            else:
-                stack.extend(value)
-        else:
-            stack.append(str(value.pattern) if isinstance(value, re.Pattern) else str(value))
-    return False
-
-
 class MyEncoder(json.JSONEncoder):
     def default(self, obj):
         if isinstance(obj, datetime.datetime):
