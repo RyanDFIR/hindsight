@@ -107,6 +107,18 @@ def _time_digits(value):
     return digits + fraction
 
 
+def _trim_fraction(friendly, digits):
+    """A formatted time without the zeros friendly_date added past the precision of the digits.
+    Only for digits with a fraction: 1619905544.5 is .5 of a second, not .500."""
+    whole, _, fraction = digits.partition('.')
+    if not fraction:
+        return friendly
+    # 10 digits are seconds, 13 are milliseconds and 16 or 17 are microseconds.
+    decimals = {10: 0, 13: 3}.get(len(whole), 6) + len(fraction)
+    start, dot, shown = friendly.partition('.')
+    return start + dot + shown[:decimals]
+
+
 def _parse_json(text):
     """The dict or list a string holds as JSON, or None."""
     if _JSON_START_RE.match(text):
@@ -121,8 +133,9 @@ def find_time_field(value):
     """The digits of the field in a dict or list that best says when something happened.
 
     A field counts when its own name is one a time would have and its value is a plausible one.
-    Looks at any depth, and in strings that hold JSON. Of the best named fields, the first
-    in the value is used. None if there are none.
+    Looks at any depth, and in strings that hold JSON. Of the best named fields, the first one
+    found is used, and an object's own fields are looked at before those of objects inside it.
+    None if there are none.
     """
     best = best_rank = None
     seen = set()
@@ -148,9 +161,11 @@ def find_time_field(value):
             if kind is tuple and value and type(value[0]) in (int, float):
                 # A typed array: only numbers, and sometimes a million of them.
                 continue
-            # A set has no order of its own, and the same evidence should always read the same.
-            children = sorted(value, key=str) if kind in (set, frozenset) else value
-            if kind is dict:
+            children = value
+            if kind in (set, frozenset):
+                # A set has no order of its own, and the same evidence should always read the same.
+                children = sorted(c for c in value if type(c) is str) + [c for c in value if type(c) in _CONTAINERS]
+            elif kind is dict:
                 children = value.values()
                 for name, item in value.items():
                     if type(name) is not str:
@@ -213,7 +228,7 @@ def plugin(analysis_session=None):
         guess = _plausible_time(digits)
         if guess is None:
             return 0
-        item.interpretation = friendly_date(guess) + ' [potential timestamp]'
+        item.interpretation = _trim_fraction(friendly_date(guess), digits) + ' [potential timestamp]'
         return 1
 
     for item in analysis_session.parsed_artifacts:

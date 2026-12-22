@@ -78,7 +78,8 @@ class TestFindTimeField(unittest.TestCase):
     def test_names_that_say_time(self):
         for name in ('timestamp', 'timeStamp', 'lastAccessedTimestamp', 'Start timestamp', 'TIMESTAMP', 'time',
                      'requestTimeMs', 'lastUseMs', 'created', 'createdAt', 'created_at', 'last-update-date',
-                     'lastModified', 'lastVisit', 'firstVisit', 'last-update', 'lastFetched', 'HTTPDate', 'sessionTS', 'ts', 'ctime', 'expires', 'expireTimestampMs'):
+                     'lastModified', 'lastVisit', 'firstVisit', 'last-update', 'lastFetched', 'HTTPDate',
+                     'sessionTS', 'ts', 'ctime', 'expires', 'expireTimestampMs'):
             with self.subTest(name=name):
                 self.assertEqual(str(MILLISECONDS), find_time_field({name: MILLISECONDS}))
 
@@ -112,8 +113,8 @@ class TestFindTimeField(unittest.TestCase):
                 self.assertIsNone(find_time_field({'time': value}))
 
     def test_a_fraction_is_kept(self):
-        for value, expected in ((1619905544905.25, '2021-05-01 21:45:44.905250'),
-                                (1619905544.5, '2021-05-01 21:45:44.500')):
+        for value, expected in ((1619905544905.25, '2021-05-01 21:45:44.90525'),
+                                (1619905544.5, '2021-05-01 21:45:44.5')):
             with self.subTest(value=value):
                 self.assertEqual([f'{expected} [potential timestamp]'] * 3, interpret(
                     item(value_obj=value), item(value_obj={'time': value}), local_storage(json.dumps({'time': value}))))
@@ -137,6 +138,17 @@ class TestFindTimeField(unittest.TestCase):
                       frozenset((f'timestamp={MILLISECONDS}',)), {'a': {f'timestamp={MILLISECONDS}', 'b'}}):
             with self.subTest(value=value):
                 self.assertEqual(str(MILLISECONDS), find_time_field(value))
+
+    def test_a_number_too_long_for_text_in_a_set(self):
+        # Python won't turn an int of over 4,300 digits into a string.
+        huge = 10 ** 5000
+        for value in ({huge, f'timestamp={MILLISECONDS}'}, {(huge, 1), f'timestamp={MILLISECONDS}'},
+                      {('a', huge), f'timestamp={MILLISECONDS}'}):
+            self.assertEqual(str(MILLISECONDS), find_time_field(value))
+
+    def test_an_objects_own_field_comes_before_a_nested_one(self):
+        self.assertEqual(str(MILLISECONDS), find_time_field(
+            {'meta': {'timestamp': OTHER}, 'timestamp': MILLISECONDS}))
 
     def test_many_values_held_as_json_text(self):
         # Each is freed once it's read, so a later one can be given the same id.
