@@ -250,6 +250,20 @@ def profile_relative_path(source, profile):
     return source
 
 
+def media_message(item):
+    """Describe a media playback record. Every output uses this, so they can't differ."""
+    def field(name, default=None):
+        return getattr(item, name, None) or default
+
+    # watch_time carries its own leading space
+    message = f'Watched{field("watch_time", " for an unknown time")} on {field("source_title") or field("url")} '
+    # A playback with no matching session has none of these, so there is no ending to report
+    if field('source_title') or field('position') or field('media_duration'):
+        message += f'(ending at {field("position", "unknown")}/{field("media_duration", "unknown")}) '
+    return message + (f'[has_video: {getattr(item, "has_video", None)}; '
+                      f'has_audio: {getattr(item, "has_audio", None)}]')
+
+
 class HindsightEncoder(json.JSONEncoder):
     """This JSONEncoder translates several Hindsight HistoryItem classes into
     JSON objects for use in the JSONL output format. It also makes changes
@@ -462,14 +476,7 @@ class HindsightEncoder(json.JSONEncoder):
 
             item['timestamp_desc'] = 'Media Playback End'
             item['data_type'] = 'chrome:history:media_playback'
-
-            if item.get('source_title'):
-                item['message'] = f"Watched{item.get('watch_time')} on {item.get('source_title')} "\
-                                  f"(ending at {item.get('position')}/{item.get('media_duration')}) " \
-                                  f"[has_video: {item.get('has_video')}; has_audio: {item.get('has_audio')}]"
-            else:
-                item['message'] = f"Watched{item.get('watch_time')} on {item.get('url')} " \
-                                  f"[has_video: {item.get('has_video')}; has_audio: {item.get('has_audio')}]"
+            item['message'] = media_message(obj)
 
             return item
 
@@ -2249,14 +2256,7 @@ class AnalysisSession(object):
                     w.write(row_number, 1, friendly_date(item.timestamp), blue_date_format)  # date
                     w.write_string(row_number, 2, item.url, blue_url_format)  # URL
                     w.write_string(row_number, 3, item.title, blue_field_format)  # Title
-                    if item.source_title:
-                        media_message = f'Watched{item.watch_time} on {item.source_title} '\
-                                        f'(ending at {item.position}/{item.media_duration}) '\
-                                        f'[has_video: {item.has_video}; has_audio: {item.has_audio}]'
-                    else:
-                        media_message = f'Watched{item.watch_time} ' \
-                                        f'[has_video: {item.has_video}; has_audio: {item.has_audio}]'
-                    w.write(row_number, 4, media_message, blue_value_format)
+                    w.write(row_number, 4, media_message(item), blue_value_format)
                     w.write(row_number, 5, item.interpretation, blue_value_format)  # Interpretation
                     w.write(row_number, 6, item.profile, blue_type_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', blue_type_format)  # Source Item
@@ -3997,18 +3997,11 @@ class AnalysisSession(object):
                          item.value))
 
                 elif item.row_type.startswith('media'):
-                    if item.source_title:
-                        media_message = f'Watched{item.watch_time} on {item.source_title} '\
-                                        f'(ending at {item.position}/{item.media_duration}) '\
-                                        f'[has_video: {item.has_video}; has_audio: {item.has_audio}]'
-                    else:
-                        media_message = f'Watched{item.watch_time} '\
-                                        f'[has_video: {item.has_video}; has_audio: {item.has_audio}]'
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, value, interpretation, profile, source_item) '
                         'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                         (item.row_type, sql_time(item.timestamp), item.url, item.title,
-                         media_message, item.interpretation, item.profile, item.source_item))
+                         media_message(item), item.interpretation, item.profile, item.source_item))
 
                 elif item.row_type.startswith('autofill'):
                     c.execute(
