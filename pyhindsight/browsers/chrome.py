@@ -562,8 +562,10 @@ class Chrome(WebBrowser):
 
             for row in cursor:
                 duration = None
-                if row.get('visit_duration'):
-                    duration = datetime.timedelta(microseconds=row.get('visit_duration'))
+                # 0 is a stored value (also the column's default), so it is reported as
+                # 0:00:00. Only a NULL or a schema without the column has no duration.
+                if row.get('visit_duration') is not None:
+                    duration = str(datetime.timedelta(microseconds=row.get('visit_duration')))
 
                 new_row = Chrome.URLItem(
                     profile=self.profile_path,
@@ -579,7 +581,7 @@ class Chrome(WebBrowser):
                     hidden=row.get('hidden'),
                     favicon_id=row.get('favicon_id'),
                     indexed=row.get('is_indexed'),
-                    visit_duration=str(duration),
+                    visit_duration=duration,
                     visit_source=row.get('source'),
                     is_known_to_sync=row.get('is_known_to_sync'),
                     originator_cache_guid=row.get('originator_cache_guid'),

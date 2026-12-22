@@ -629,7 +629,7 @@
         "url": 695,
         "url_hidden": 695,
         "visit_count": 695,
-        "visit_duration": 525,
+        "visit_duration": 695,
         "visit_id": 695,
         "visit_source": 695,
         "window_id": 590
@@ -1876,7 +1876,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-16T02:41:25Z",
+    "generated_utc": "2026-12-22T16:40:38Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
