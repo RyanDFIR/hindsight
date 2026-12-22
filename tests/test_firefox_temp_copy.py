@@ -79,10 +79,10 @@ class FirefoxTempCopyTests(unittest.TestCase):
                 'logins.json',
                 'extensions.json',
                 'SiteSecurityServiceState.bin',
-                'bookmarks.json',
             }.issubset(basenames), copied)
-            # Staged cache2 entries are removed immediately after parsing to bound disk usage.
+            # Staged cache2 entries and bookmark backups are removed immediately after parsing to bound disk usage.
             self.assertNotIn('ENTRY1', basenames)
+            self.assertNotIn('bookmarks.json', basenames)
 
     def test_stage_file_reads_in_place_when_no_copy_true(self):
         with tempfile.TemporaryDirectory() as profile_dir, tempfile.TemporaryDirectory() as tmp_dir:

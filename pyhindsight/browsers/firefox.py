@@ -1679,14 +1679,22 @@ class Firefox(WebBrowser):
         seen_windows = {}
 
         for full_path, label in candidates:
+            staged = full_path
             try:
-                raw = self._decompress_jsonlz4(self._stage_file(full_path), display_path=full_path)
+                staged = self._stage_file(full_path)
+                raw = self._decompress_jsonlz4(staged, display_path=full_path)
                 if raw is None:
                     continue
                 doc = json.loads(raw)
             except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
                 unparsed.source(full_path, f'could not be parsed ({e})')
                 continue
+            finally:
+                if staged != full_path:
+                    try:
+                        os.remove(staged)
+                    except OSError:
+                        pass
             source_item = utils.relpath(full_path, self.profile_path)
             before = structure['entries_seen']
             windows_before = len(seen_windows)
@@ -1780,6 +1788,7 @@ class Firefox(WebBrowser):
                 continue
             if not os.path.isfile(full):
                 continue
+            staged = full
             try:
                 staged = self._stage_file(full)
                 if name.endswith('.jsonlz4'):
@@ -1793,6 +1802,12 @@ class Firefox(WebBrowser):
             except (json.JSONDecodeError, OSError) as e:
                 unparsed.source(full, f'could not be parsed ({e})')
                 continue
+            finally:
+                if staged != full:
+                    try:
+                        os.remove(staged)
+                    except OSError:
+                        pass
             source_item = utils.relpath(full, self.profile_path)
             before = len(results)
             for child in doc.get('children', []) or []:
