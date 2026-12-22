@@ -241,6 +241,23 @@ class TestProfileArtifactViews(unittest.TestCase):
         self.assertNotIn('Cookies', first['counts'])
         self.assertEqual({}, second['described'])
 
+    def test_a_profile_with_no_results_is_still_listed(self):
+        session = self._session(
+            'in',
+            (os.path.join('in', 'a'), 120, {}),
+            (os.path.join('in', 'b'), 131, {'History': dict(count=5, label='URL records')}))
+        first, second = session.profile_artifact_views()
+        self.assertEqual(('a', 'Chrome 120', {}), (first['name'], first['version'], first['counts']))
+        self.assertEqual(('b', {'History': 5}), (second['name'], second['counts']))
+
+    def test_names_are_relative_to_the_path_that_was_read(self):
+        # On POSIX, .. after a symlink goes up from the link's target, so the input as
+        # typed can name a different folder than the one run() resolved it to.
+        session = AnalysisSession(input_path=os.path.join('cases', 'link', '..', 'evidence'))
+        session.run_input_path = os.path.join('target', 'evidence')
+        self.assertEqual('Default', session.short_profile_name(
+            os.path.join('target', 'evidence', 'Default')))
+
     def test_a_profile_that_is_the_input_path_keeps_its_full_path(self):
         session = AnalysisSession(input_path='profile')
         self.assertEqual('profile', session.short_profile_name('profile'))

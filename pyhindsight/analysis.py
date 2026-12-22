@@ -1357,7 +1357,9 @@ class AnalysisSession(object):
         as artifact_status_descriptions() does for the whole run.
         """
         views = []
-        for profile_path, results in self.artifact_results.items():
+        # artifact_results has no entry for a profile that produced nothing.
+        for profile_path in dict.fromkeys([*self.profile_detected_versions, *self.artifact_results]):
+            results = self.artifact_results.get(profile_path, {})
             version = self.profile_detected_versions.get(profile_path)
             views.append({
                 'name': self.short_profile_name(profile_path),
@@ -1372,7 +1374,9 @@ class AnalysisSession(object):
     def short_profile_name(self, profile_path):
         """`profile_path` relative to the input path, or unchanged if it isn't under it."""
         try:
-            relative = os.path.relpath(profile_path, self.input_path)
+            # Profile paths come from the input path as run() resolved it.
+            relative = os.path.relpath(
+                profile_path, getattr(self, 'run_input_path', None) or self.input_path)
         except (TypeError, ValueError):
             # No input path, or the two are on different drives.
             return profile_path
