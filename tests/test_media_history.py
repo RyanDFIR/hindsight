@@ -42,8 +42,8 @@ class TestMediaHistoryDurations(unittest.TestCase):
         self.assertEqual(got, {
             'https://v.example/0': ('0:01:05.000', '0:00:30.000'),
             'https://v.example/1': ('0:01:05.123', '0:00:01.500'),
-            # Over the 2,600,000 ms sanity cap, so no duration; a 0 position is unset.
-            'https://v.example/2': (None, None),
+            # An hour is a normal length, and a stored 0 is reported as 0.
+            'https://v.example/2': ('1:00:00.007', '0:00:00.000'),
         })
 
 

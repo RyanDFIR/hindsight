@@ -638,7 +638,14 @@ class Chrome(WebBrowser):
         def format_ms(ms):
             # H:MM:SS.mmm. Not str(timedelta)[:-3]: str() leaves the fraction off a whole
             # number of seconds, and cutting three characters then took the seconds.
-            delta = datetime.timedelta(milliseconds=ms)
+            if ms is None:
+                return None
+            try:
+                delta = datetime.timedelta(milliseconds=ms)
+            except OverflowError:
+                # Chrome stores the largest int64 for media with no end, such as a live
+                # stream. That is more than a timedelta holds, so show the stored number.
+                return f'{ms} ms'
             whole = delta - datetime.timedelta(microseconds=delta.microseconds)
             return f'{whole}.{delta.microseconds // 1000:03d}'
 
@@ -648,15 +655,8 @@ class Chrome(WebBrowser):
                 return None
 
             for row in cursor:
-                duration = None
-                if row.get('duration_ms'):
-                    # Check is duration value is reasonable; some have been equivalent of 300 million years
-                    if row.get('duration_ms') < 2600000:
-                        duration = format_ms(row.get('duration_ms'))
-
-                position = None
-                if row.get('position_ms'):
-                    position = format_ms(row.get('position_ms'))
+                duration = format_ms(row.get('duration_ms'))
+                position = format_ms(row.get('position_ms'))
 
                 watch_time = ' 0:00:00'
                 if row.get('watch_time_s'):

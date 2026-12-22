@@ -467,7 +467,7 @@ class HindsightEncoder(json.JSONEncoder):
 
             if item.get('source_title'):
                 item['message'] = f"Watched{item.get('watch_time')} on {item.get('source_title')} "\
-                                  f"(ending at {item.get('position')}/{item.get('media_duration')}) " \
+                                  f"(ending at {item.get('position') or 'unknown'}/{item.get('media_duration') or 'unknown'}) " \
                                   f"[has_video: {item.get('has_video')}; has_audio: {item.get('has_audio')}]"
             else:
                 item['message'] = f"Watched{item.get('watch_time')} on {item.get('url')} " \
@@ -2253,7 +2253,7 @@ class AnalysisSession(object):
                     w.write_string(row_number, 3, item.title, blue_field_format)  # Title
                     if item.source_title:
                         media_message = f'Watched{item.watch_time} on {item.source_title} '\
-                                        f'(ending at {item.position}/{item.media_duration}) '\
+                                        f'(ending at {item.position or "unknown"}/{item.media_duration or "unknown"}) '\
                                         f'[has_video: {item.has_video}; has_audio: {item.has_audio}]'
                     else:
                         media_message = f'Watched{item.watch_time} ' \
@@ -4001,7 +4001,7 @@ class AnalysisSession(object):
                 elif item.row_type.startswith('media'):
                     if item.source_title:
                         media_message = f'Watched{item.watch_time} on {item.source_title} '\
-                                        f'(ending at {item.position}/{item.media_duration}) '\
+                                        f'(ending at {item.position or "unknown"}/{item.media_duration or "unknown"}) '\
                                         f'[has_video: {item.has_video}; has_audio: {item.has_audio}]'
                     else:
                         media_message = f'Watched{item.watch_time} '\
