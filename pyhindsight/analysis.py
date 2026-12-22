@@ -1062,6 +1062,8 @@ class AnalysisSession(object):
         # (browser name, its versions, its display version, whether those are browser
         # versions) for each parsed profile; generate_display_version() groups them.
         self.detected_versions = []
+        # {profile_path: its entry in detected_versions}
+        self.profile_detected_versions = {}
 
         if self.available_input_types is None:
             self.available_input_types = ['Chrome', 'Firefox', 'Safari']
@@ -1347,6 +1349,37 @@ class AnalysisSession(object):
                 parts.append(status)
         return '; '.join(parts)
 
+    def profile_artifact_views(self):
+        """What each profile produced on its own, for output that shows one at a time.
+
+        The combined view sums counts across profiles; this keeps them apart. `described`
+        holds {artifact key: one-line status} for artifacts that aren't a clean count,
+        as artifact_status_descriptions() does for the whole run.
+        """
+        views = []
+        for profile_path, results in self.artifact_results.items():
+            version = self.profile_detected_versions.get(profile_path)
+            views.append({
+                'name': self.short_profile_name(profile_path),
+                'version': self.describe_versions([version] if version else []),
+                'display': {k: r.label for k, r in results.items() if r.label is not None},
+                'counts': {k: r.count for k, r in results.items() if r.count is not None},
+                'described': {k: r.describe_unparsed() or r.status
+                              for k, r in results.items() if r.status is not None},
+            })
+        return views
+
+    def short_profile_name(self, profile_path):
+        """`profile_path` relative to the input path, or unchanged if it isn't under it."""
+        try:
+            relative = os.path.relpath(profile_path, self.input_path)
+        except (TypeError, ValueError):
+            # No input path, or the two are on different drives.
+            return profile_path
+        if relative == os.curdir or relative.split(os.sep)[0] == os.pardir:
+            return profile_path
+        return relative
+
     def promote_object_to_analysis_session(self, item_name, item_value):
         if self.__dict__.get(item_name):
             self.__dict__[item_name]['data'].extend(item_value['data'])
@@ -1611,8 +1644,13 @@ class AnalysisSession(object):
         range.
         """
         self.version = sorted(self.version)
+        self.display_version = self.describe_versions(self.detected_versions)
+
+    @staticmethod
+    def describe_versions(detected_versions):
+        """The display string for some of the entries in `detected_versions`."""
         groups = {}
-        for name, versions, display, is_browser_version in self.detected_versions:
+        for name, versions, display, is_browser_version in detected_versions:
             group = groups.setdefault(name or 'Unknown browser', {'numbers': [], 'labels': []})
             if is_browser_version:
                 group['numbers'].extend(versions)
@@ -1627,7 +1665,7 @@ class AnalysisSession(object):
                 texts.append(f'{low}-{high}' if low != high else f'{low}')
             texts.extend(str(label) for label in group['labels'])
             parts.append(f'{name} {", ".join(texts)}' if texts else f'{name} version unknown')
-        self.display_version = '; '.join(parts) if parts else 'None'
+        return '; '.join(parts) if parts else 'None'
 
     # Lists folded from each browser analysis into the session, by attribute name.
     # parsed_extension_data and parsed_sync_data are Chrome-only for now; a browser
@@ -1662,9 +1700,11 @@ class AnalysisSession(object):
         is_browser_version = getattr(browser_analysis, 'version_is_browser_version', True)
         if is_browser_version:
             self.version.extend(versions)
-        self.detected_versions.append((
+        detected_version = (
             getattr(browser_analysis, 'browser_name', None), versions,
-            getattr(browser_analysis, 'display_version', None), is_browser_version))
+            getattr(browser_analysis, 'display_version', None), is_browser_version)
+        self.detected_versions.append(detected_version)
+        self.profile_detected_versions[profile_path] = detected_version
         self.kg_ids_sent += getattr(browser_analysis, 'kg_ids_sent', 0)
         self.kg_ids_resolved += getattr(browser_analysis, 'kg_ids_resolved', 0)
 

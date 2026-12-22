@@ -1,8 +1,10 @@
+import os
 import unittest
 
 from pyhindsight.analysis import AnalysisSession
 from pyhindsight.browsers.webbrowser import (
     ARTIFACT_STATUS_FAILED,
+    ARTIFACT_STATUS_PARTIAL,
     ARTIFACT_STATUS_SKIPPED,
     ArtifactResult,
     WebBrowser,
@@ -195,6 +197,55 @@ class TestSessionAggregation(unittest.TestCase):
             ('/p2', {'Cookies': dict(count=2, label='Cookie records')}))
         self.assertEqual({'History': 'URL records', 'Cookies': 'Cookie records'},
                          session.artifacts_display)
+
+
+class TestProfileArtifactViews(unittest.TestCase):
+    """The web UI can show one profile's artifacts instead of the run's totals."""
+
+    def _session(self, input_path, *profiles):
+        session = AnalysisSession(input_path=input_path)
+        session.profile_paths = [name for name, _, _ in profiles]
+        for name, version, records in profiles:
+            browser = WebBrowser(name, 'Chrome', version=[version])
+            browser.browser_name = 'Chrome'
+            for key, kwargs in records.items():
+                browser.record_artifact(key, **kwargs)
+            session.absorb_browser_analysis(name, browser)
+        session.generate_display_version()
+        return session
+
+    def test_each_profile_keeps_its_own_counts_and_version(self):
+        root = os.path.join('evidence', 'User Data')
+        session = self._session(
+            root,
+            (os.path.join(root, 'Default'), 120, {'History': dict(count=3, label='URL records')}),
+            (os.path.join(root, 'Profile 1'), 131, {'History': dict(count=5, label='URL records')}))
+        first, second = session.profile_artifact_views()
+        self.assertEqual(('Default', 'Chrome 120', {'History': 3}),
+                         (first['name'], first['version'], first['counts']))
+        self.assertEqual(('Profile 1', 'Chrome 131', {'History': 5}),
+                         (second['name'], second['version'], second['counts']))
+        self.assertEqual({'History': 8}, session.artifacts_counts)
+        self.assertEqual('Chrome 120-131', session.display_version)
+
+    def test_a_status_stays_with_its_profile(self):
+        session = self._session(
+            'in',
+            (os.path.join('in', 'a'), 120, {
+                'Cookies': dict(status=ARTIFACT_STATUS_FAILED, label='Cookie records'),
+                'Cache': dict(status=ARTIFACT_STATUS_PARTIAL, count=7, unparsed_records=2,
+                              label='Cache records')}),
+            (os.path.join('in', 'b'), 120, {'Cookies': dict(count=4, label='Cookie records')}))
+        first, second = session.profile_artifact_views()
+        self.assertEqual({'Cookies': 'failed', 'Cache': '2 records unparsed'}, first['described'])
+        self.assertNotIn('Cookies', first['counts'])
+        self.assertEqual({}, second['described'])
+
+    def test_a_profile_that_is_the_input_path_keeps_its_full_path(self):
+        session = AnalysisSession(input_path='profile')
+        self.assertEqual('profile', session.short_profile_name('profile'))
+        outside = os.path.join('elsewhere', 'Default')
+        self.assertEqual(outside, session.short_profile_name(outside))
 
 
 class TestParsersDoNotNameArtifacts(unittest.TestCase):

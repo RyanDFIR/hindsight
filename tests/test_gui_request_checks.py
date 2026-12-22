@@ -8,6 +8,7 @@ read the results back.
 
 import io
 import os
+import re
 import unittest
 import urllib.parse
 import wsgiref.util
@@ -17,6 +18,8 @@ import bottle
 import hindsight_gui
 import pyhindsight
 from hindsight_gui import CSRF_TOKEN, request_rejection
+from pyhindsight.analysis import AnalysisSession
+from pyhindsight.browsers.webbrowser import WebBrowser
 
 GOOD_HOST = 'localhost:8080'
 
@@ -111,6 +114,38 @@ class AppTests(unittest.TestCase):
         status, _ = call('POST', '/run', origin='http://attacker.example',
                          form={'profile_path': 'x', 'csrf_token': CSRF_TOKEN})
         self.assertEqual(status, 403)
+
+    def results_page(self, *profiles):
+        session = AnalysisSession(input_path='in')
+        session.plugin_descriptions, session.selected_plugins = [], []
+        session.profile_paths = [os.path.join('in', name) for name, _ in profiles]
+        for path, (_, count) in zip(session.profile_paths, profiles):
+            browser = WebBrowser(path, 'Chrome')
+            browser.record_artifact('History', label='URL records', count=count)
+            session.absorb_browser_analysis(path, browser)
+        session.generate_display_version()
+        previous = getattr(hindsight_gui, 'analysis_session', None)
+        self.addCleanup(setattr, hindsight_gui, 'analysis_session', previous)
+        hindsight_gui.analysis_session = session
+        status, body = call('GET', '/results')
+        self.assertEqual(status, 200)
+        return body
+
+    def test_results_can_show_each_profile(self):
+        body = self.results_page(('Default', 3), ('Profile <1>', 5))
+        tables = re.findall(r'<table[^>]*class="artifact-view"([^>]*)>(.*?)</table>', body, re.S)
+        # Only the combined view shows until a profile is picked.
+        self.assertEqual(['', ' hidden', ' hidden'], [attrs for attrs, _ in tables])
+        counts = [re.search(r'URL records:</td>\s*<td[^>]*>(\d+)', table).group(1)
+                  for _, table in tables]
+        self.assertEqual(['8', '3', '5'], counts)
+        options = re.findall(r'<option[^>]*>(.*?)</option>', body)
+        self.assertEqual(['All profiles', 'Default', 'Profile &lt;1&gt;'], options)
+
+    def test_one_profile_has_nothing_to_pick(self):
+        body = self.results_page(('Default', 3))
+        self.assertNotIn('artifact-view-select', body)
+        self.assertEqual(1, body.count('class="artifact-view"'))
 
 
 if __name__ == '__main__':
