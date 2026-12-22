@@ -11,6 +11,7 @@ from pyhindsight.analysis import AnalysisSession, HindsightEncoder
 from pyhindsight.browsers.chrome import Chrome
 
 INT64_MAX = 2 ** 63 - 1
+INT64_MIN = -2 ** 63
 
 # (duration_ms, position_ms) as stored, and how the message reports them
 CASES = (
@@ -18,8 +19,11 @@ CASES = (
     ((3600000, 1800000), '0:30:00.000/1:00:00.000'),
     ((0, 0), '0:00:00.000/0:00:00.000'),
     ((None, None), 'unknown/unknown'),
-    ((INT64_MAX, 5000), f'0:00:05.000/{INT64_MAX} ms'),
-    ((5000, INT64_MAX), f'{INT64_MAX} ms/0:00:05.000'),
+    ((INT64_MAX, 5000), '0:00:05.000/infinite'),
+    ((5000, INT64_MAX), 'infinite/0:00:05.000'),
+    ((INT64_MIN, 5000), '0:00:05.000/-infinite'),
+    # More than a timedelta holds, but not one of Chromium's infinities
+    ((INT64_MAX - 1, 5000), f'0:00:05.000/{INT64_MAX - 1} ms'),
 )
 
 

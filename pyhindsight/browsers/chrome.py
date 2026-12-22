@@ -640,11 +640,16 @@ class Chrome(WebBrowser):
             # number of seconds, and cutting three characters then took the seconds.
             if ms is None:
                 return None
+            # base::TimeDelta::InMilliseconds() returns the int64 limits for an infinite
+            # TimeDelta, and only for that. Media with no known end has an infinite duration.
+            if ms == 2 ** 63 - 1:
+                return 'infinite'
+            if ms == -2 ** 63:
+                return '-infinite'
             try:
                 delta = datetime.timedelta(milliseconds=ms)
             except OverflowError:
-                # Chrome stores the largest int64 for media with no end, such as a live
-                # stream. That is more than a timedelta holds, so show the stored number.
+                # Larger than any finite TimeDelta, so Chrome didn't write it. Show it as stored.
                 return f'{ms} ms'
             whole = delta - datetime.timedelta(microseconds=delta.microseconds)
             return f'{whole}.{delta.microseconds // 1000:03d}'
