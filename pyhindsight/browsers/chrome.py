@@ -651,6 +651,9 @@ class Chrome(WebBrowser):
             except OverflowError:
                 # Larger than any finite TimeDelta, so Chrome didn't write it. Show it as stored.
                 return f'{ms} ms'
+            except TypeError:
+                # SQLite lets an INTEGER column hold text or a blob. Show what it holds.
+                return repr(ms)
             whole = delta - datetime.timedelta(microseconds=delta.microseconds)
             return f'{whole}.{delta.microseconds // 1000:03d}'
 
@@ -663,9 +666,14 @@ class Chrome(WebBrowser):
                 duration = format_ms(row.get('duration_ms'))
                 position = format_ms(row.get('position_ms'))
 
-                watch_time = ' 0:00:00'
-                if row.get('watch_time_s'):
-                    watch_time = ' ' + str(datetime.timedelta(seconds=row.get('watch_time_s')))
+                watch_time = None
+                if row.get('watch_time_s') is not None:
+                    try:
+                        watch_time = f" {datetime.timedelta(seconds=row.get('watch_time_s'))}"
+                    except OverflowError:
+                        watch_time = f" {row.get('watch_time_s')} s"
+                    except TypeError:
+                        watch_time = f" {row.get('watch_time_s')!r}"
 
                 row_title = ''
                 if row.get('title'):

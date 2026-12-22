@@ -24,6 +24,18 @@ CASES = (
     ((INT64_MIN, 5000), '0:00:05.000/-infinite'),
     # More than a timedelta holds, but not one of Chromium's infinities
     ((INT64_MAX - 1, 5000), f'0:00:05.000/{INT64_MAX - 1} ms'),
+    # An INTEGER column can still hold text or a blob
+    (('', b'\x01'), "b'\\x01'/''"),
+)
+
+# (watch_time_s, source_title) as stored, and the start of the message
+WATCHED = (
+    ((0, 'v.example'), 'Watched 0:00:00 on v.example (ending at 0:00:01.000/0:00:02.000)'),
+    ((None, 'v.example'), 'Watched for an unknown time on v.example (ending at 0:00:01.000/0:00:02.000)'),
+    ((10, None), 'Watched 0:00:10 on https://w.example/2'),
+    ((None, None), 'Watched for an unknown time on https://w.example/3'),
+    (('', None), "Watched '' on https://w.example/4"),
+    ((INT64_MAX, None), f'Watched {INT64_MAX} s on https://w.example/5'),
 )
 
 
@@ -49,6 +61,12 @@ class TestMediaHistoryOutputs(unittest.TestCase):
                 con.execute('INSERT INTO playback VALUES (?, ?, 10, 1, 1)', (f'https://v.example/{i}', updated))
                 con.execute('INSERT INTO playbackSession VALUES (?, ?, ?, ?, ?)',
                             (updated, f'Video {i}', 'v.example', duration_ms, position_ms))
+            for i, ((watch_time_s, source_title), _) in enumerate(WATCHED):
+                updated = 13300001000 + i
+                con.execute('INSERT INTO playback VALUES (?, ?, ?, 1, 1)',
+                            (f'https://w.example/{i}', updated, watch_time_s))
+                con.execute('INSERT INTO playbackSession VALUES (?, ?, ?, 2000, 1000)',
+                            (updated, f'Watched {i}', source_title))
             con.commit()
             con.close()
 
@@ -70,6 +88,9 @@ class TestMediaHistoryOutputs(unittest.TestCase):
             f'https://v.example/{i}': f'Watched 0:00:10 on v.example (ending at {ending}) '
                                       f'[has_video: 1; has_audio: 1]'
             for i, (_, ending) in enumerate(CASES)}
+        cls.expected.update({
+            f'https://w.example/{i}': f'{start} [has_video: 1; has_audio: 1]'
+            for i, (_, start) in enumerate(WATCHED)})
 
     def test_jsonl_output(self):
         records = [json.loads(json.dumps(item, cls=HindsightEncoder))
