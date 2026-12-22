@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import struct
 import sys
 import zoneinfo
@@ -256,6 +257,134 @@ def relpath_inside(path, start):
     return rel
 
 
+def is_link(path):
+    """Whether `path` is a symbolic link or a Windows junction.
+
+    os.path.islink() is False for a junction, which leads to another directory all the
+    same. A folder that a volume is mounted on is stored like one but isn't a link: it is
+    how an image is mounted below an evidence folder.
+    """
+    if os.path.islink(path):
+        return True
+    if os.name != 'nt':
+        return False
+    try:
+        tag = os.lstat(path).st_reparse_tag
+    except OSError:
+        return False
+    return tag == stat.IO_REPARSE_TAG_MOUNT_POINT and not os.path.ismount(path)
+
+
+def _leads_outside(link, roots):
+    """Where `link` leads, when that is outside every one of `roots`; otherwise None.
+
+    '' when that can't be worked out, so that such a link isn't read through either.
+    """
+    try:
+        target = os.path.realpath(link)
+    except (OSError, RecursionError):  # up to Python 3.12, a very long chain of links recurses
+        return ''
+    # The root as given counts too: for a link it can't resolve, such as one to itself,
+    # Windows leaves a short name (RUNNER~1) that realpath() spells out in the root.
+    if any(relpath_inside(target, base) is not None
+           for root in roots for base in (os.path.realpath(root), long_path(root))):
+        return None
+    return target
+
+
+def outside_link(path, roots):
+    """(link, target) for the first link on the way to `path` that leaves `roots`, or None.
+
+    A link in an extracted image keeps the target it had on its own computer, such as
+    /home/user/.cache, and here that names a file on the examiner's computer. Only what
+    is below a root is checked: a root is what the examiner chose to parse, so it may
+    itself be a link, or be reached through one. A path in no root is checked below the
+    folder it shares with them, and one that shares none is held to its own folder: a
+    link above that is this computer's, as /var is on macOS.
+    """
+    path = long_path(path)
+    containing = []
+    shared = []
+    for root in roots:
+        root = long_path(root)
+        try:
+            common = os.path.commonpath([path, root])
+        except ValueError:
+            continue  # another drive on Windows
+        if len(common) >= len(root.rstrip(os.sep)):
+            containing.append(common)
+        elif common != os.path.dirname(common):  # more than the top of the disk
+            shared.append(common)
+    # A folder above a root isn't itself allowed: --cache can name one below a link, whose
+    # other files stay off limits. So a root that holds the path decides, and failing that
+    # the highest shared folder, which leaves the most to check.
+    if containing:
+        current = max(containing, key=len)
+    elif shared:
+        current = min(shared, key=len)
+    else:
+        current = os.path.dirname(path)
+    for name in path[len(current):].split(os.sep):
+        if not name:
+            continue
+        current = os.path.join(current, name)
+        if is_link(current):
+            target = _leads_outside(current, roots)
+            if target is not None:
+                return current, target
+    return None
+
+
+def outside_links(path, roots, unreadable=None):
+    """[(link, target)] for links leaving `roots`, on the way to `path` or anywhere in it.
+
+    Links that stay inside `roots` are followed, as reading the directory would. A directory
+    that can't be listed is added to the list `unreadable`, as (directory, error).
+    """
+    found = outside_link(path, roots)
+    if found:
+        return [found]
+    links = []
+    seen = set()
+    pending = [path]
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                entries = list(entries)
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # missing, or a file
+        except OSError as e:
+            if unreadable is not None:
+                unreadable.append((directory, e))
+            continue
+        for entry in entries:
+            # The listing already says which entries are links of some kind, so a cache of
+            # many thousand files isn't opened one file at a time to find out.
+            linked = entry.is_symlink() or (
+                os.name == 'nt' and entry.stat(follow_symlinks=False).st_reparse_tag and is_link(entry.path))
+            if linked:
+                target = _leads_outside(entry.path, roots)
+                if target is not None:
+                    links.append((entry.path, target))
+                    continue
+                inside = os.path.realpath(entry.path)
+                if inside in seen:
+                    continue
+                seen.add(inside)
+            # Not entry.is_dir(), which raises for a link that leads back to itself.
+            if os.path.isdir(entry.path) if linked else entry.is_dir(follow_symlinks=False):
+                pending.append(entry.path)
+    return links
+
+
+def describe_outside_link(link, target):
+    if not target:
+        return f'{short_path(link)} is a link that could not be followed to its end, so it was not read'
+    return (f'{short_path(link)} is a link to {short_path(target)}, outside the input '
+            f'folder, so it was not read')
+
+
 def note_open_failure(browser, database_path, database_name, reason):
     """Remember why a database could not be opened, for the caller to report.
 
@@ -279,6 +408,16 @@ SQLITE_SIDECAR_SUFFIXES = ('', '-wal', '-shm', '-journal')
 
 def open_sqlite_db(chrome, database_path, database_name):
     log.info(f' - Reading from {database_name} in {database_path}')
+
+    roots = getattr(chrome, 'evidence_roots', None) or [database_path]
+    for suffix in SQLITE_SIDECAR_SUFFIXES:
+        # A sidecar counts too: without it the database reads as older or damaged.
+        found = outside_link(os.path.join(database_path, database_name + suffix), roots)
+        if found:
+            reason = describe_outside_link(*found)
+            log.error(f' - Not opening {database_name}: {reason}')
+            note_open_failure(chrome, database_path, database_name, reason)
+            return None
 
     if not os.path.exists(os.path.join(database_path, database_name)):
         log.info(f'   - Failed; {database_name} does not exist in {database_path}')

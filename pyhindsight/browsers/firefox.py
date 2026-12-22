@@ -215,6 +215,10 @@ class Firefox(WebBrowser):
         LastVersion=85.0.1_20210204182252/20210204182252.
         """
         try:
+            found = utils.outside_link(os.path.join(path, 'compatibility.ini'), self.evidence_roots)
+            if found:
+                log.warning(f' - {utils.describe_outside_link(*found)}')
+                return None
             with open(os.path.join(path, 'compatibility.ini'), encoding='utf-8', errors='replace') as f:
                 # At most four digits: int() raises on thousands of them, and a damaged file
                 # shouldn't stop the run.
@@ -2491,6 +2495,16 @@ class Firefox(WebBrowser):
                         f'undecodable bytes are shown as \\x escapes')
             return data.decode(encoding, errors='backslashreplace')
 
+    def _storage_folders(self, storage_path, name):
+        """Each site's `name` folder in storage/default, so that a link in one kind of
+        storage doesn't stop the others from being read."""
+        if utils.outside_link(storage_path, self.evidence_roots):
+            return [storage_path]
+        try:
+            return [os.path.join(storage_path, origin, name) for origin in os.listdir(storage_path)]
+        except OSError:
+            return [storage_path]
+
     def get_local_storage(self, path):
         storage_root = os.path.join(path, 'storage', 'default')
         log.info(f'localStorage from {storage_root}:')
@@ -3312,6 +3326,8 @@ class Firefox(WebBrowser):
                 driver.run(
                     'Session (tab) records', 'Sessions', self.get_sessionstore,
                     self.profile_path,
+                    reads=[os.path.join(self.profile_path, 'sessionstore.jsonlz4'),
+                           os.path.join(self.profile_path, 'sessionstore-backups')],
                     display_value='Session (tab) records',
                     artifact='sessions')
 
@@ -3319,6 +3335,7 @@ class Firefox(WebBrowser):
                 driver.run(
                     'Bookmark backup records', 'Bookmark Backups', self.get_bookmark_backups,
                     self.profile_path,
+                    reads=[os.path.join(self.profile_path, 'bookmarkbackups')],
                     display_value='Bookmark backup records',
                     artifact='bookmark-backups')
 
@@ -3338,27 +3355,32 @@ class Firefox(WebBrowser):
                     display_value='Cookie records',
                     artifact='cookies')
 
-            if 'storage' in input_listing and os.path.isdir(
-                    os.path.join(self.profile_path, 'storage', 'default')):
+            # A link that leads out of the evidence may lead nowhere on this computer, so it
+            # is looked for as well as the directory, for the artifacts to be reported.
+            storage_path = os.path.join(self.profile_path, 'storage', 'default')
+            if os.path.isdir(storage_path) or utils.outside_link(storage_path, self.evidence_roots):
                 driver.run(
                     'Local Storage records', 'Local Storage', self.get_local_storage,
-                    self.profile_path,
+                    self.profile_path, reads=self._storage_folders(storage_path, 'ls'),
                     display_value='Local Storage records',
                     artifact='local-storage')
 
                 driver.run(
                     'IndexedDB records', 'IndexedDB', self.get_indexeddb,
-                    self.profile_path,
+                    self.profile_path, reads=self._storage_folders(storage_path, 'idb'),
                     display_value='IndexedDB records',
                     artifact='indexeddb')
 
                 driver.run(
                     'Cache API records', 'Cache API', self.get_cache_storage,
-                    self.profile_path,
+                    self.profile_path, reads=self._storage_folders(storage_path, 'cache'),
                     display_value='Cache API records',
                     artifact='cache-api')
 
             cache_dir = self._resolve_cache_dir()
+            own_cache = os.path.join(self.profile_path, 'cache2', 'entries')
+            if not cache_dir and utils.outside_link(own_cache, self.evidence_roots):
+                cache_dir = own_cache
             if cache_dir:
                 driver.run(
                     'Cache records', 'Cache', self.get_cache,

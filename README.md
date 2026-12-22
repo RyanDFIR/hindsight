@@ -68,6 +68,15 @@ When the input contains profiles from several browsers, omit `--browser_type` to
 let Hindsight detect each profile separately. Use the override only when you intend
 to treat every discovered profile as the specified browser.
 
+### Links in the input
+
+Symbolic links and Windows junctions are followed only when they lead to somewhere inside the
+input folder (or the `--cache` folder). In a copied or mounted image, any other link would lead to
+a file on your own computer. Those are not read: the artifact is reported as failed, and the log
+names the link and where it leads. If one file in an artifact's folder is such a link, none of that
+artifact is parsed. To include the linked file, use an input folder that contains both.
+The input folder itself can be a link.
+
 ## Selecting Which Artifacts to Parse
 
 By default, Hindsight parses every artifact it finds. `--only` and `--skip` narrow that
