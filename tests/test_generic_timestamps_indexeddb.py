@@ -46,7 +46,7 @@ class TestStorageTimestamps(unittest.TestCase):
 
     def test_other_doubles_are_left_alone(self):
         self.assertEqual([None] * 5, interpret(*(item(value_obj=n) for n in (
-            MILLISECONDS + 0.5, 5.0, 1e300, float('nan'), float('inf')))))
+            5.0, 2147483648.0, 1e300, float('nan'), float('inf')))))
 
     def test_a_value_the_parser_gave_as_text(self):
         self.assertEqual([FRIENDLY, FRIENDLY, None], interpret(
@@ -78,13 +78,14 @@ class TestFindTimeField(unittest.TestCase):
     def test_names_that_say_time(self):
         for name in ('timestamp', 'timeStamp', 'lastAccessedTimestamp', 'Start timestamp', 'TIMESTAMP', 'time',
                      'requestTimeMs', 'lastUseMs', 'created', 'createdAt', 'created_at', 'last-update-date',
-                     'lastModified', 'HTTPDate', 'sessionTS', 'ts', 'ctime', 'expires', 'expireTimestampMs'):
+                     'lastModified', 'lastVisit', 'firstVisit', 'last-update', 'lastFetched', 'HTTPDate', 'sessionTS', 'ts', 'ctime', 'expires', 'expireTimestampMs'):
             with self.subTest(name=name):
                 self.assertEqual(str(MILLISECONDS), find_time_field({name: MILLISECONDS}))
 
     def test_names_that_do_not(self):
         for name in ('id', 'v', 'T', 'nrt-e', 'value', 'count', 'update', 'candidate', 'sometimes', 'format',
-                     'items', ''):
+                     'visit',
+                     'lastMessageId', 'items', ''):
             with self.subTest(name=name):
                 self.assertIsNone(find_time_field({name: MILLISECONDS}))
 
@@ -114,8 +115,17 @@ class TestFindTimeField(unittest.TestCase):
         for value, expected in ((1619905544905.25, '2021-05-01 21:45:44.905250'),
                                 (1619905544.5, '2021-05-01 21:45:44.500')):
             with self.subTest(value=value):
-                self.assertEqual([f'{expected} [potential timestamp]'] * 2, interpret(
-                    item(value_obj={'time': value}), local_storage(json.dumps({'time': value}))))
+                self.assertEqual([f'{expected} [potential timestamp]'] * 3, interpret(
+                    item(value_obj=value), item(value_obj={'time': value}), local_storage(json.dumps({'time': value}))))
+
+    def test_a_duration_is_not_a_time(self):
+        two_weeks = 14 * 24 * 60 * 60 * 1000  # 2008-05-01, if it were seconds
+        for name in ('maxAgeMs', 'expiry_ms', 'TTL_MS', 'timeToLiveMillis', 'cacheExpiryDuration', 'updateTimeInterval'):
+            with self.subTest(name=name):
+                self.assertIsNone(find_time_field({name: two_weeks}))
+                self.assertIsNone(find_time_field({name: float(two_weeks) + 0.5}))
+        self.assertEqual(str(MILLISECONDS), find_time_field({'maxAgeMs': two_weeks, 'lastUseMs': MILLISECONDS}))
+        self.assertEqual(str(two_weeks), find_time_field({'created': two_weeks}))
 
     def test_json_after_white_space(self):
         self.assertEqual([None, FRIENDLY], interpret(

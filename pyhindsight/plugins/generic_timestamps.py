@@ -33,15 +33,19 @@ _EARLIEST = datetime.datetime(2008, 1, 1, tzinfo=datetime.UTC)
 _LATEST = datetime.datetime(2040, 1, 1, tzinfo=datetime.UTC)
 
 # The words of a field name that say its value is a time, and the ones that say it's when
-# something will expire. "Ms" is here for names like lastUseMs; a duration is nearly always
-# too short to match.
+# something will expire. "Ms" is here for names like lastUseMs.
 _TIME_WORDS = frozenset((
     'timestamp', 'ts', 'time', 'date', 'datetime', 'created', 'creation', 'updated', 'modified', 'accessed',
     'visited', 'ctime', 'mtime', 'ms'))
 _EXPIRY_WORDS = frozenset(('expires', 'expiry', 'expiration', 'expire'))
+# These say it only after "last" or "first": lastVisit, but not visit.
+_LAST_WORDS = frozenset(('visit', 'update', 'fetched', 'persisted', 'interaction', 'seen', 'used', 'sync', 'login'))
+# A name with one of these can hold a length of time, and 14 to 25 days in milliseconds is as
+# long as a time in seconds. A time in milliseconds is longer, so those still count.
+_DURATION_WORDS = frozenset(('ms', 'millis', 'milliseconds', 'duration', 'interval', 'timeout', 'ttl'))
 # Whole names that don't say time, but whose values that are as long as one nearly always are.
 _SHORT_NAMES = frozenset(('t', 'e'))
-# lastVisit -> last, Visit; HTTPDate -> HTTP, Date; created_at -> created, at.
+# lastAccessed -> last, Accessed; HTTPDate -> HTTP, Date; created_at -> created, at.
 _WORD_RE = re.compile(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+')
 # A time's length in seconds, milliseconds, microseconds and WebKit microseconds.
 _TIME_RE = re.compile(r'[12](?:\d{9}|\d{12}|\d{15})|1\d{16}')
@@ -55,15 +59,20 @@ _CONTAINERS = frozenset((dict, list, tuple, set, frozenset))
 _NAMED_TIMESTAMP, _NAMED_TIME, _NAMED_EXPIRY, _SHORT_NAME, _LABEL_IN_TEXT = range(5)
 
 
+def _words(name):
+    return {word.lower() for word in _WORD_RE.findall(name)}
+
+
 @functools.lru_cache(maxsize=100_000)
 def _rank_name(name):
     """One of the ranks above, or None if the name isn't one a time would have."""
-    words = {word.lower() for word in _WORD_RE.findall(name)}
+    words = _words(name)
     if words & _EXPIRY_WORDS:
         return _NAMED_EXPIRY
     if 'timestamp' in name.lower():
         return _NAMED_TIMESTAMP
-    if words & _TIME_WORDS or name.endswith(('At', '_at')):
+    if words & _TIME_WORDS or name.endswith(('At', '_at')) or (
+            words & _LAST_WORDS and words & {'last', 'first'}):
         return _NAMED_TIME
     if name in _SHORT_NAMES:
         return _SHORT_NAME
@@ -150,6 +159,8 @@ def find_time_field(value):
                     if rank is None or (best is not None and rank >= best_rank):
                         continue
                     digits = _time_digits(item)
+                    if digits and len(digits.partition('.')[0]) == 10 and _words(name) & _DURATION_WORDS:
+                        continue
                     if digits:
                         if rank == _NAMED_TIMESTAMP:
                             return digits
@@ -223,10 +234,12 @@ def plugin(analysis_session=None):
         # An IndexedDB value is searched as the object it is, since writing it out as JSON
         # is slow for a large one.
         stored = item.value_obj if getattr(item, 'has_value_obj', False) else item.value
-        if isinstance(stored, float) and stored.is_integer():
+        if isinstance(stored, float):
             # JavaScript has one number type, and a whole number too long for 32 bits
             # is stored as a double: 1619905544905 renders as 1619905544905.0.
-            stored = int(stored)
+            digits = _time_digits(stored)
+            parsedItems += interpret(item, digits if digits and digits.startswith('1') else None)
+            continue
         if isinstance(stored, int):
             stored = str(stored) if abs(stored) < 10 ** 17 else ''
         if isinstance(stored, str):
