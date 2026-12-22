@@ -39,8 +39,11 @@ def plugin(analysis_session=None):
             if item.interpretation is None and isinstance(item.value, str):  # there isn't already an interpretation,
                 m = re.search(timestamp_re, item.value)        # do something.
                 if m:
+                    # This is a guess, so digits that don't convert are not called a timestamp.
+                    found = to_datetime(m.group(0), analysis_session.timezone, quiet=True, none_on_failure=True)
+                    if found is None:
+                        continue
                                                                # Set the interpretation for items with a match
-                    found = to_datetime(m.group(0), analysis_session.timezone)
                     item.interpretation = friendly_date(found) + " [potential timestamp]"
                     parsedItems += 1                           # and increment the count of parsed items
 

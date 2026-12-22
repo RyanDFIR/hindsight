@@ -72,10 +72,12 @@ Hindsight looks for custom plugins in two places, in this order:
 
 A file is skipped if its name starts with `_` or is the same as a built-in plugin's. If both
 folders have a file with the same name, the first one is used. A plugin can import a helper
-module kept beside it; start the helper's name with `_` so it isn't run as a plugin too.
+module kept beside it. Start the helper's name with `_` so it isn't run as a plugin too, and
+don't give two plugins' helpers the same name, or both plugins may get the first one.
 
-The log names the full path of each custom plugin it loads. Custom plugins are ordinary
-Python and run with your permissions, so read one before you use it.
+Custom plugins are ordinary Python and run with your permissions, so read one before you put
+it in either folder. The web interface loads every plugin there when its first page opens,
+before you choose which to run. When a custom plugin runs, the log names its full path.
 
 ## What Hindsight expects in the file
 
@@ -120,7 +122,11 @@ Set `item.interpretation` to text. It goes in the Interpretation column of the X
 the `interpretation` field of the SQLite and JSONL output. End it with the name of the
 decoder in brackets, as in `[Meta Pixel Cookie]`, so a reader can tell where it came from.
 
-Built-in plugins run first, then custom ones in alphabetical order. Skipping records that
+The XLSX report does not show interpretations for autofill, bookmark and service worker records.
+They are in the SQLite and JSONL output.
+
+Built-in plugins run first, then custom ones: those in the folder beside the program, then
+those in `pyhindsight/plugins`, in alphabetical order within each. Skipping records that
 already have an interpretation keeps one plugin from erasing another's work, but it also
 means a built-in plugin may get there first. The Query String Parser, for one, fills in every
 URL that has a query string and nothing better. To add to what is there:
@@ -133,7 +139,9 @@ item.interpretation = f'{item.interpretation} | {note}' if item.interpretation e
 For times, use `to_datetime` and `friendly_date` from `pyhindsight.utils`. Pass
 `analysis_session.timezone` so your times match the Timestamp column; without it they are in
 UTC. Pass `unit` (`webkit_us`, `unix_us`, `unix_ms` or `unix_s`) if you know it, or the unit is
-guessed from the size of the number.
+guessed from the size of the number. If you aren't sure the value is a time, also pass
+`quiet=True` and `none_on_failure=True` and skip a result of `None`; otherwise a number that
+can't be converted comes back as 1970 or the year 9999.
 
 ## Adding a sheet to the XLSX report
 
@@ -154,8 +162,13 @@ def plugin(analysis_session=None):
 
     counts = collections.Counter()
     for item in analysis_session.parsed_artifacts:
-        if item.row_type == 'url' and isinstance(item.url, str):
-            counts[urllib.parse.urlsplit(item.url).netloc] += 1
+        if item.row_type not in ('url', 'url (archived)') or not isinstance(item.url, str):
+            continue
+        try:
+            site = urllib.parse.urlsplit(item.url).netloc
+        except ValueError:
+            continue  # not a valid URL
+        counts[site] += 1
 
     analysis_session.visits_by_site = {
         'presentation': {

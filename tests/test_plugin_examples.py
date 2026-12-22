@@ -48,8 +48,10 @@ class TestPluginExamples(unittest.TestCase):
         self.assertIsNone(plugin.plugin())  # how the web interface checks a plugin
         cookie = record('cookie (created)', value='1705320000')
         no_value = record('cookie (created)')
-        self.assertEqual('1 timestamps parsed', plugin.plugin(session(cookie, no_value)))
+        not_a_time = record('cookie (created)', value='1234567890123')
+        self.assertEqual('1 timestamps parsed', plugin.plugin(session(cookie, no_value, not_a_time)))
         self.assertEqual('2024-01-15 14:00:00 [potential timestamp]', cookie.interpretation)
+        self.assertIsNone(not_a_time.interpretation)
 
     def test_cookie_example(self):
         plugin = guide_plugin('Meta Pixel Cookie Parser')
@@ -62,7 +64,10 @@ class TestPluginExamples(unittest.TestCase):
     def test_sheet_example(self):
         plugin = guide_plugin('Visits by Site')
         self.assertIsNone(plugin.plugin())
-        run = session(record('url', url='https://a.test/1'), record('url', url='https://a.test/2'),
+        run = session(record('url', url='https://a.test/1'),
+                      record('url (archived)', url='https://a.test/2'),
+                      record('url (from favicons)', url='https://a.test/3'),
+                      record('url', url='http://['),
                       record('url', url='https://b.test/'), record('url'))
         self.assertEqual('2 sites counted', plugin.plugin(run))
         self.assertEqual([{'site': 'a.test', 'visits': 2}, {'site': 'b.test', 'visits': 1}],
