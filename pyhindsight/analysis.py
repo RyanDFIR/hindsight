@@ -442,8 +442,6 @@ class HindsightEncoder(json.JSONEncoder):
             item['data_type'] = 'chrome:history:page_visited'
             if obj.browser_family != 'Safari':  # Safari doesn't record whether a URL is hidden
                 item['url_hidden'] = 'true' if item.get('hidden') else 'false'
-            if item.get('visit_duration') == 'None':
-                item.pop('visit_duration', None)
 
             # .get() throughout: base_encoder drops keys whose value is None, so a page
             # the browser recorded without a title would raise KeyError here -- and that

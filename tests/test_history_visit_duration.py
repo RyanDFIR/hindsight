@@ -1,4 +1,5 @@
 import datetime
+import json
 import os
 import sqlite3
 import tempfile
@@ -6,18 +7,18 @@ import unittest
 
 import openpyxl
 
-from pyhindsight.analysis import AnalysisSession
+from pyhindsight.analysis import AnalysisSession, HindsightEncoder
 from pyhindsight.browsers.chrome import Chrome
 
 UTC = datetime.timezone.utc
 
 
 class TestHistoryVisitDuration(unittest.TestCase):
-    """A visit with no recorded duration has no Visit Duration, not the text "None".
+    """Every output reports the visit duration Chrome stored, including 0.
 
-    Chrome writes 0 for a visit whose time on the page was never measured, which is
-    most of the visits in a profile. The duration was turned into text before the
-    emptiness check, so the SQLite and XLSX outputs carried the string "None" for them.
+    0 is the column's default, so it can mean no duration was recorded. It is still the stored
+    value, so it is reported as 0:00:00. A visit with no value at all is left empty,
+    not filled with the text "None".
     """
 
     @classmethod
@@ -32,7 +33,7 @@ class TestHistoryVisitDuration(unittest.TestCase):
                     is_known_to_sync BOOLEAN, originator_cache_guid TEXT, opener_visit INTEGER);
                 CREATE TABLE visit_source(id INTEGER PRIMARY KEY, source INTEGER);
             ''')
-            for visit_id, duration in ((1, 0), (2, 1500000)):
+            for visit_id, duration in ((1, 0), (2, 1500000), (3, None)):
                 conn.execute('INSERT INTO urls VALUES (?, ?, ?, 1, 0, ?, 0)',
                              (visit_id, f'https://example.com/{visit_id}', 'Example', 13300000000000000))
                 conn.execute('INSERT INTO visits VALUES (?, ?, ?, 0, 805306368, ?, 0, \'\', 0)',
@@ -56,9 +57,10 @@ class TestHistoryVisitDuration(unittest.TestCase):
         session.artifact_filter = None
         cls.session = session
 
-    def test_item_without_duration_has_none(self):
-        self.assertIsNone(self.items[1].visit_duration)
+    def test_item(self):
+        self.assertEqual('0:00:00', self.items[1].visit_duration)
         self.assertEqual('0:00:01.500000', self.items[2].visit_duration)
+        self.assertIsNone(self.items[3].visit_duration)
 
     def test_sqlite_output(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -67,7 +69,7 @@ class TestHistoryVisitDuration(unittest.TestCase):
             con = sqlite3.connect(path)
             rows = dict(con.execute('SELECT visit_id, visit_duration FROM timeline'))
             con.close()
-        self.assertEqual({1: None, 2: '0:00:01.500000'}, rows)
+        self.assertEqual({1: '0:00:00', 2: '0:00:01.500000', 3: None}, rows)
 
     def test_xlsx_output(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -75,7 +77,14 @@ class TestHistoryVisitDuration(unittest.TestCase):
             self.session.generate_excel(path)
             sheet = openpyxl.load_workbook(path)['Timeline']
             values = [row[12].value for row in sheet.iter_rows(min_row=2)]
-        self.assertNotIn('None', values)
+        self.assertEqual(['Visit Duration', '0:00:00', '0:00:01.500000', None], values)
+
+    def test_jsonl_output(self):
+        records = {visit_id: json.loads(json.dumps(item, cls=HindsightEncoder))
+                   for visit_id, item in self.items.items()}
+        self.assertEqual('0:00:00', records[1]['visit_duration'])
+        self.assertEqual('0:00:01.500000', records[2]['visit_duration'])
+        self.assertNotIn('visit_duration', records[3])
 
 
 if __name__ == '__main__':
