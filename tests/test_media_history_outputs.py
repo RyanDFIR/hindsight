@@ -32,10 +32,10 @@ CASES = (
 WATCHED = (
     ((0, 'v.example'), 'Watched 0:00:00 on v.example (ending at 0:00:01.000/0:00:02.000)'),
     ((None, 'v.example'), 'Watched for an unknown time on v.example (ending at 0:00:01.000/0:00:02.000)'),
-    ((10, None), 'Watched 0:00:10 on https://w.example/2'),
-    ((None, None), 'Watched for an unknown time on https://w.example/3'),
-    (('', None), "Watched '' on https://w.example/4"),
-    ((INT64_MAX, None), f'Watched {INT64_MAX} s on https://w.example/5'),
+    ((10, None), 'Watched 0:00:10 on https://w.example/2 (ending at 0:00:01.000/0:00:02.000)'),
+    ((None, None), 'Watched for an unknown time on https://w.example/3 (ending at 0:00:01.000/0:00:02.000)'),
+    (('', None), "Watched '' on https://w.example/4 (ending at 0:00:01.000/0:00:02.000)"),
+    ((INT64_MAX, None), f'Watched {INT64_MAX} s on https://w.example/5 (ending at 0:00:01.000/0:00:02.000)'),
 )
 
 
@@ -67,6 +67,8 @@ class TestMediaHistoryOutputs(unittest.TestCase):
                             (f'https://w.example/{i}', updated, watch_time_s))
                 con.execute('INSERT INTO playbackSession VALUES (?, ?, ?, 2000, 1000)',
                             (updated, f'Watched {i}', source_title))
+            # A playback with no matching session
+            con.execute("INSERT INTO playback VALUES ('https://n.example/', 13300002000, 10, 1, 1)")
             con.commit()
             con.close()
 
@@ -91,6 +93,8 @@ class TestMediaHistoryOutputs(unittest.TestCase):
         cls.expected.update({
             f'https://w.example/{i}': f'{start} [has_video: 1; has_audio: 1]'
             for i, (_, start) in enumerate(WATCHED)})
+        cls.expected['https://n.example/'] = (
+            'Watched 0:00:10 on https://n.example/ [has_video: 1; has_audio: 1]')
 
     def test_jsonl_output(self):
         records = [json.loads(json.dumps(item, cls=HindsightEncoder))

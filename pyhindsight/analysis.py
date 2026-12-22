@@ -257,7 +257,8 @@ def media_message(item):
 
     # watch_time carries its own leading space
     message = f'Watched{field("watch_time", " for an unknown time")} on {field("source_title") or field("url")} '
-    if field('source_title'):
+    # A playback with no matching session has none of these, so there is no ending to report
+    if field('source_title') or field('position') or field('media_duration'):
         message += f'(ending at {field("position", "unknown")}/{field("media_duration", "unknown")}) '
     return message + (f'[has_video: {getattr(item, "has_video", None)}; '
                       f'has_audio: {getattr(item, "has_audio", None)}]')
