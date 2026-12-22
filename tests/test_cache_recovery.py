@@ -36,7 +36,7 @@ class BlockfileCache:
         self.end = max(self.end, at + count)
         return address(at, count)
 
-    def entry(self, url, body=b'body', next_entry=0, body_at=None, live=True, body_address=None):
+    def entry(self, url, body=b'body', next_entry=0, live=True, body_address=None):
         """Adds an entry and returns its address. One that isn't live is left out of the index."""
         headers = b'HTTP/1.1 200\0content-type: text/plain\0\0'
         host = b'192.0.2.1'
@@ -46,7 +46,7 @@ class BlockfileCache:
         metadata = struct.pack('<I', len(metadata)) + metadata
         metadata_address = self.put(metadata)
         if body_address is None:
-            body_address = self.put(body, body_at)
+            body_address = self.put(body)
         key = url.encode()
         record = struct.pack(
             '<IIIiiiQiI4i4II4i', slow_super_fast_hash(key), next_entry, 0, 0, 0, 0, CHROME_TIME, len(key), 0,
@@ -78,7 +78,7 @@ class TestCacheRecovery(unittest.TestCase):
     def rows(self, row_type='cache'):
         self.cache.write()
         chrome = Chrome(self.profile, timezone=datetime.timezone.utc, no_copy=True)
-        self.status = chrome.get_cache(self.profile, 'Cache', row_type=row_type)
+        chrome.get_cache(self.profile, 'Cache', row_type=row_type)
         return chrome.parsed_artifacts
 
     def test_an_entry_the_index_does_not_lead_to(self):
