@@ -19,6 +19,9 @@ import rich.console
 # The AnalysisSession of the latest run, which the results pages show and export. Each run
 # makes its own (see do_run), so one run's records never end up in another's report.
 analysis_session = None
+# Identifies that run in the results pages' links. A page left open from an earlier run has
+# another, so its Save buttons are refused rather than exporting this one. See check_request.
+run_id = None
 STATIC_PATH = 'static'
 
 HOST = 'localhost'
@@ -68,9 +71,13 @@ def check_request():
         request.method, request.get_header('Host'), request.get_header('Origin'), token)
     if reason:
         bottle.abort(403, f'Request refused: {reason}.')
-    if analysis_session is None and request.path in RESULT_PATHS:
-        # Nothing has been run yet, for example after a restart with an old tab open.
-        bottle.redirect('/')
+    if request.path in RESULT_PATHS:
+        if analysis_session is None:
+            # Nothing has been run yet, for example after a restart with an old tab open.
+            bottle.redirect('/')
+        if request.query.get('run', run_id) != run_id:
+            bottle.abort(409, 'That page is from an earlier run, and Hindsight only keeps the results of '
+                              'the latest one. Run the earlier input again to see or save its results.')
 
 
 def get_plugins_info():
@@ -159,8 +166,9 @@ def main_screen():
 def do_run():
     # A new session here, not in main_screen: the browser's Back button shows the form again
     # without asking for it, so a second run could otherwise add to the first one's records.
-    global analysis_session
+    global analysis_session, run_id
     analysis_session = AnalysisSession()
+    run_id = secrets.token_urlsafe(8)
 
     # Get user selections from the UI
     ui_selected_decrypts = bottle.request.forms.getall('selected_decrypts')
@@ -221,8 +229,8 @@ def do_run():
         analysis_session.run_plugins()
     else:
         print("error :(")
-        return bottle.redirect('/error')
-    return bottle.redirect('/results')
+        return bottle.redirect(f'/error?run={run_id}')
+    return bottle.redirect(f'/results?run={run_id}')
 
 
 @bottle.route('/error')
@@ -233,6 +241,7 @@ def display_error():
 @bottle.route('/results')
 def display_results():
     return bottle.template('templates/results.tpl', {
+        'run_id': run_id,
         'js_installed': os.path.exists(
             os.path.join(STATIC_PATH, 'web_modules/sqlite-view.js')),
         # These are derived from artifact_results rather than stored, so they are
@@ -321,7 +330,7 @@ def generate_jsonl():
 @bottle.route('/sqlite-view')
 def sqlite_view():
     return bottle.template(
-        'templates/sqlite_view.tpl', analysis_session.__dict__)
+        'templates/sqlite_view.tpl', analysis_session.__dict__, run_id=run_id)
 
 
 def main():

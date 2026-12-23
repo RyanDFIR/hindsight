@@ -6,7 +6,7 @@
   import SqliteView from '/static/web_modules/sqlite-view.js';
 
   const viewer = new SqliteView('sqlite-viewer');
-  viewer.load('/sqlite');
+  viewer.load('/sqlite?run={{run_id}}');
 </script>
 
 <style>

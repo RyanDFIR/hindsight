@@ -24,9 +24,11 @@ GOOD_HOST = 'localhost:8080'
 def call(method, path, host=GOOD_HOST, origin=None, form=None):
     """Send one request to the app; returns (status code, body text)."""
     body = urllib.parse.urlencode(form or {}).encode()
+    path, _, query = path.partition('?')
     environ = {
         'REQUEST_METHOD': method,
         'PATH_INFO': path,
+        'QUERY_STRING': query,
         'CONTENT_TYPE': 'application/x-www-form-urlencoded',
         'CONTENT_LENGTH': str(len(body)),
         'wsgi.input': io.BytesIO(body),

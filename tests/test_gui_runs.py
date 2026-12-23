@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -81,6 +82,25 @@ class TestRuns(unittest.TestCase):
                 text = f.read()
                 self.assertIn(name, text)
                 self.assertNotIn(other, text)
+
+    def test_a_page_from_an_earlier_run_cannot_export_the_latest(self):
+        def links():
+            _, page = call('GET', '/results')
+            return re.findall(r"location\.href='(/[a-z-]+\?run=[^']+)'", page)
+
+        self.run_case('case-a')
+        first = links()
+        self.assertEqual(['/xlsx', '/jsonl', '/sqlite', '/sqlite-view'], [link.split('?')[0] for link in first])
+        self.run_case('case-b')
+        for link in first + [first[0].replace('/xlsx', '/results')]:
+            with self.subTest(link=link):
+                status, body = call('GET', link)
+                self.assertEqual(409, status)
+                self.assertIn('earlier run', body)
+                self.assertNotIn('case-b', body)
+        for link in links():
+            with self.subTest(link=link):
+                self.assertEqual(200, call('GET', link)[0])
 
     def test_opening_the_form_keeps_the_results(self):
         # Any web page can make the browser request the form, with an image tag for one.
