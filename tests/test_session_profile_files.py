@@ -97,6 +97,16 @@ class ProfileSessionFiles(unittest.TestCase):
         self.assertEqual({WHEN}, {r.timestamp for r in rows})
         self.assertEqual((4, 0, 0), tuple(self.result))
 
+    def test_entries_from_before_later_fields_were_added(self):
+        # Chrome 31 stopped after the HTTP status: no referrer policy or extended map.
+        whole = navigation(4, 0, 'https://a.example/')[4:]
+        for missing, status in ((4, 200), (8, 200), (12, None)):
+            with self.subTest(missing=missing):
+                row, = self.parse(Last_Tabs=snss((1, pickle(whole[:-missing]))))
+                self.assertEqual(('https://a.example/', WHEN, 4, status),
+                                 (row.url, row.timestamp, row.session_id, row.http_status))
+                self.assertEqual(0, self.result.unparsed_sources)
+
     def test_the_same_ids_in_two_files_are_not_the_same_tab(self):
         # Chrome gave out IDs from 1 in every run.
         self.parse(Current_Session=session('https://a.example/'), Last_Session=session('https://b.example/'))
