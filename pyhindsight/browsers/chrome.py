@@ -6176,6 +6176,26 @@ class Chrome(WebBrowser):
         except (TypeError, ValueError):
             return None
 
+    def topics_time(self, value):
+        """A time the Topics API stored, or None if it's 0 (none was recorded) or unreadable."""
+        try:
+            return utils.to_datetime(
+                int(value), self.timezone, unit='webkit_us', none_if_unset=True, none_on_failure=True)
+        except (TypeError, ValueError, OverflowError):  # OverflowError is int() of infinity
+            return None
+
+    @staticmethod
+    def query_topics_context_domains(conn):
+        """BrowsingTopicsSiteData's hash-to-domain table, or None if it can't be read. Chrome
+        added it later without changing the database's version, so an older one has none."""
+        try:
+            return {row['hashed_context_domain']: row['context_domain'] for row in conn.execute(
+                'SELECT hashed_context_domain, context_domain '
+                'FROM browsing_topics_api_hashed_to_unhashed_domain')}
+        except sqlite3.Error as e:
+            log.warning(f' - Could not read Topics context domains: {e}')
+            return None
+
     def read_topics_context_domains(self, path):
         """Return BrowsingTopicsSiteData's hash-to-domain table, or None if it can't be read."""
         if not os.path.exists(os.path.join(path, 'BrowsingTopicsSiteData')):
@@ -6184,12 +6204,7 @@ class Chrome(WebBrowser):
         if not conn:
             return None
         try:
-            return {row['hashed_context_domain']: row['context_domain'] for row in conn.execute(
-                'SELECT hashed_context_domain, context_domain '
-                'FROM browsing_topics_api_hashed_to_unhashed_domain')}
-        except sqlite3.Error as e:
-            log.warning(f' - Could not read Topics context domains: {e}')
-            return None
+            return self.query_topics_context_domains(conn)
         finally:
             conn.close()
 
@@ -6212,9 +6227,7 @@ class Chrome(WebBrowser):
             usages = conn.execute(
                 'SELECT hashed_context_domain, hashed_main_frame_host, last_usage_time '
                 'FROM browsing_topics_api_usages').fetchall()
-            context_domains = {row['hashed_context_domain']: row['context_domain'] for row in conn.execute(
-                'SELECT hashed_context_domain, context_domain '
-                'FROM browsing_topics_api_hashed_to_unhashed_domain')}
+            context_domains = self.query_topics_context_domains(conn) or {}
         except sqlite3.Error as e:
             log.error(f' - Could not read {database}: {e}')
             utils.note_open_failure(self, path, database, f'could not be queried ({e})')
@@ -6241,6 +6254,10 @@ class Chrome(WebBrowser):
             context_domain = context_domains.get(hashed_domain) or fallback_domains.get(hashed_domain)
 
             url = host_hashes.get(hashed_host, f'Hashed main frame host: {hashed_host}')
+            interpretation = ''
+            if (hashed_host not in host_hashes or not context_domain) and self.artifact_filter.skipped_artifacts:
+                interpretation = 'Hashed names are identified from the other artifacts that were parsed. ' \
+                                 'This run parsed only some, so parsing them all may identify more.'
             if context_domain:
                 value = f'Called by {context_domain}; main frame host hash {hashed_host}'
             else:
@@ -6249,8 +6266,8 @@ class Chrome(WebBrowser):
 
             usage = Chrome.SiteSetting(
                 self.profile_path, url=url,
-                timestamp=utils.to_datetime(row['last_usage_time'], self.timezone),
-                key='Topics API call', value=value, interpretation='')
+                timestamp=self.topics_time(row['last_usage_time']),
+                key='Topics API call', value=value, interpretation=interpretation)
             usage.row_type += ' (browsing topics)'
             usage.source_item = source_item
             result_list.append(usage)
@@ -6303,10 +6320,8 @@ class Chrome(WebBrowser):
                 unparsed.record(f'epochs[{epoch_index}]', 'not an object')
                 continue
 
-            try:
-                calculation_time = utils.to_datetime(int(epoch.get('calculation_time')), self.timezone)
-            except (TypeError, ValueError):
-                calculation_time = utils.to_datetime(0, self.timezone)
+            # Chrome writes 0 for a calculation that failed.
+            calculation_time = self.topics_time(epoch.get('calculation_time'))
 
             versions = f'taxonomy v{epoch.get("taxonomy_version")}, model v{epoch.get("model_version")}'
             topics = epoch.get('top_topics_and_observing_domains') or []

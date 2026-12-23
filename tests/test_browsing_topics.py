@@ -5,6 +5,8 @@ import sqlite3
 import tempfile
 import unittest
 
+from pyhindsight.analysis import HindsightEncoder
+from pyhindsight.artifact_filter import ArtifactFilter
 from pyhindsight.browsers.chrome import Chrome
 from pyhindsight.browsers.browsing_topics_taxonomy import TOPIC_NAMES
 
@@ -127,6 +129,80 @@ class TestBrowsingTopicsParsers(unittest.TestCase):
         self.assertTrue(by_key[f'Topic 391: {TOPIC_NAMES[391]}'].value.startswith('Random padding'))
         # The key itself never reaches the output.
         self.assertFalse(any(HMAC_KEY.hex() in (r.value or '') for r in rows))
+
+    def test_a_database_without_the_lookup_table(self):
+        # Chrome added the table later. The HMAC key names a caller whose domain is in the profile.
+        con = sqlite3.connect(os.path.join(self.tmp, 'BrowsingTopicsSiteData'))
+        con.execute('DROP TABLE browsing_topics_api_hashed_to_unhashed_domain')
+        con.commit()
+        con.close()
+        self.assertEqual(3, self.chrome.get_browsing_topics(self.tmp, 'BrowsingTopicsSiteData'))
+        values = [r.value.split(';')[0] for r in self._rows('site setting (browsing topics)')]
+        self.assertCountEqual(
+            ['Called by ads.example'] + [f'Called by unresolved context domain (hash {self.caller_hash})'] * 2, values)
+
+    def _set_first_calculation_time(self, value):
+        path = os.path.join(self.tmp, 'BrowsingTopicsState')
+        with open(path, encoding='utf-8') as f:
+            state = json.load(f)
+        state['epochs'][0]['calculation_time'] = value
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(state, f)
+
+    def test_no_calculation_time(self):
+        for value in ('0', None, 'x', 10 ** 30, float('inf')):
+            with self.subTest(value=value):
+                self.chrome.parsed_artifacts.clear()
+                self._set_first_calculation_time(value)
+                self.chrome.get_browsing_topics_epochs(self.tmp, 'BrowsingTopicsState')
+                empty, = (r for r in self.chrome.parsed_artifacts if r.key == 'No topics calculated')
+                self.assertIsNone(empty.timestamp)
+                self.assertEqual('Not a time', self._encode(empty)['timestamp_desc'])
+
+    def _encode(self, row):
+        return json.loads(json.dumps(row, cls=HindsightEncoder))
+
+    def test_jsonl(self):
+        self.chrome.get_browsing_topics(self.tmp, 'BrowsingTopicsSiteData')
+        self.chrome.get_browsing_topics_epochs(self.tmp, 'BrowsingTopicsState')
+        usage = self._encode(self._rows('site setting (browsing topics)')[0])
+        self.assertEqual(('chrome:browsing_topics:usage', 'Chrome Browsing Topics', 'Last Used Time'),
+                         (usage['data_type'], usage['source_long'], usage['timestamp_desc']))
+        topics = [self._encode(r) for r in self._rows('site setting (browsing topics epoch)')]
+        self.assertEqual({('chrome:browsing_topics:topic', 'Calculation Time')},
+                         {(t['data_type'], t['timestamp_desc']) for t in topics})
+        self.assertIn('Topic 243: News: Calculated from browsing; observed by: none recorded; taxonomy v2, model v5',
+                      [t['message'] for t in topics])
+        self.assertTrue(any(self._encode(r)['message'].startswith(
+            'Topics API call on www.shop.example: Called by social.example;')
+            for r in self._rows('site setting (browsing topics)')))
+
+    def test_other_site_settings_keep_their_type(self):
+        item = self._encode(Chrome.SiteSetting(self.tmp, 'a.example', None, 'images', 'blocked', ''))
+        self.assertEqual(('chrome:site_setting:entry', 'Updated site setting: images: blocked'),
+                         (item['data_type'], item['message']))
+
+    def test_an_infinite_usage_time(self):
+        con = sqlite3.connect(os.path.join(self.tmp, 'BrowsingTopicsSiteData'))
+        con.execute('UPDATE browsing_topics_api_usages SET last_usage_time = 1e999')
+        con.commit()
+        con.close()
+        self.assertEqual(3, self.chrome.get_browsing_topics(self.tmp, 'BrowsingTopicsSiteData'))
+        self.assertEqual({None}, {r.timestamp for r in self._rows('site setting (browsing topics)')})
+
+    def test_a_limited_run_says_why_a_host_has_no_name(self):
+        # "--only all" is a filter too, but leaves nothing out.
+        self.chrome.artifact_filter = ArtifactFilter.from_selectors(['all'])
+        self.assertTrue(self.chrome.artifact_filter.is_active)
+        self.chrome.get_browsing_topics(self.tmp, 'BrowsingTopicsSiteData')
+        self.assertEqual({''}, {r.interpretation for r in self._rows('site setting (browsing topics)')})
+        self.chrome.parsed_artifacts = [
+            r for r in self.chrome.parsed_artifacts if not r.row_type.startswith('site setting')]
+        self.chrome.artifact_filter = ArtifactFilter(only=['browsing-topics'])
+        self.chrome.artifact_filter.note_skipped('history')
+        self.chrome.get_browsing_topics(self.tmp, 'BrowsingTopicsSiteData')
+        for row in self._rows('site setting (browsing topics)'):
+            self.assertEqual(row.url.startswith('Hashed'), 'may identify more' in row.interpretation)
 
     def test_unreadable_state_is_a_failed_artifact(self):
         with open(os.path.join(self.tmp, 'BrowsingTopicsState'), 'w', encoding='utf-8') as f:
