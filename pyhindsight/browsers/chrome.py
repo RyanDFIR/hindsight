@@ -4512,7 +4512,7 @@ class Chrome(WebBrowser):
             """
             nonlocal phantom_locations
             described = []
-            for label in ('metadata', 'data'):
+            for stream, label in enumerate(('metadata', 'data')):
                 location = getattr(entry, f'{label}_location', None)
                 file_name = getattr(location, 'file_name', None)
                 if not file_name:
@@ -4521,8 +4521,12 @@ class Chrome(WebBrowser):
                     phantom_locations += 1
                     continue
                 offset = getattr(location, 'offset', None)
-                # ccl doesn't read a recovered entry's blocks if a live entry uses them now.
-                reused = getattr(location, 'was_recovered', False) and getattr(entry, label, None) is None
+                # ccl doesn't read a recovered entry's blocks if a live entry uses them now. Ask it,
+                # as a stream can also be missing because it was empty.
+                reused = False
+                if getattr(location, 'was_recovered', False):
+                    cache = profile._cache
+                    reused = cache._is_used_by_live_entry(cache[entry.key].data_addrs[stream])
                 described.append(
                     f'{label}: {file_name}' + (f' @ {offset}' if offset else '')
                     + (' (since reused)' if reused else ''))

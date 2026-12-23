@@ -36,7 +36,8 @@ class BlockfileCache:
         self.end = max(self.end, at + count)
         return address(at, count)
 
-    def entry(self, url, body=b'body', next_entry=0, live=True, body_address=None):
+    def entry(self, url, body=b'body', next_entry=0, live=True, body_address=None,
+              empty_metadata=False):
         """Adds an entry and returns its address. One that isn't live is left out of the index."""
         headers = b'HTTP/1.1 200\0content-type: text/plain\0\0'
         host = b'192.0.2.1'
@@ -45,6 +46,8 @@ class BlockfileCache:
         metadata += b'\0' * (-len(metadata) % 4) + struct.pack('<I', 443)
         metadata = struct.pack('<I', len(metadata)) + metadata
         metadata_address = self.put(metadata)
+        if empty_metadata:
+            metadata = b''
         if body_address is None:
             body_address = self.put(body)
         key = url.encode()
@@ -120,6 +123,20 @@ class TestCacheRecovery(unittest.TestCase):
         self.assertIsNone(gone.data)
         self.assertIsNone(gone.body_sha256)
         self.assertIn('data: data_1 @ 8192 (since reused)', gone.locations)
+
+    def test_headers_that_a_live_entry_reused(self):
+        self.cache.entry('https://example.test/gone', live=False)
+        self.cache.entry('https://example.test/live', body_address=address(0))
+        live, gone = self.rows()
+        self.assertIsNone(gone.metadata)
+        self.assertIn('metadata: data_1 @ 8192 (since reused)', gone.locations)
+
+    def test_empty_headers_are_not_called_reused(self):
+        self.cache.entry('https://example.test/gone', live=False, empty_metadata=True)
+        gone, = self.rows()
+        self.assertIsNone(gone.metadata)
+        self.assertIn('metadata: data_1 @ 8192', gone.locations)
+        self.assertNotIn('reused', gone.locations)
 
     def test_the_same_url_live_and_recovered(self):
         self.cache.entry('https://example.test/', body=b'new')
