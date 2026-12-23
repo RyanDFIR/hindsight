@@ -72,12 +72,14 @@ Hindsight looks for custom plugins in two places, in this order:
 
 A file is skipped if its name starts with `_` or is the same as a built-in plugin's. If both
 folders have a file with the same name, the first one is used. A plugin can import a helper
-module kept beside it. Start the helper's name with `_` so it isn't run as a plugin too, and
+module kept beside it. Import it at the top of the plugin, not inside `plugin()`, where it can
+no longer be found. Start the helper's name with `_` so it isn't run as a plugin too, and
 don't give two plugins' helpers the same name, or both plugins may get the first one.
 
 Custom plugins are ordinary Python and run with your permissions, so read one before you put
 it in either folder. The web interface loads every plugin there when its first page opens,
-before you choose which to run. When a custom plugin runs, the log names its full path.
+before you choose which to run. When a custom plugin runs, the log names its full path, unless
+`--log-level` is `warning` or `error`.
 
 ## What Hindsight expects in the file
 
