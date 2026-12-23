@@ -150,7 +150,7 @@ class TestBrowsingTopicsParsers(unittest.TestCase):
             json.dump(state, f)
 
     def test_no_calculation_time(self):
-        for value in ('0', None, 'x', 10 ** 30):
+        for value in ('0', None, 'x', 10 ** 30, float('inf')):
             with self.subTest(value=value):
                 self.chrome.parsed_artifacts.clear()
                 self._set_first_calculation_time(value)
@@ -182,12 +182,24 @@ class TestBrowsingTopicsParsers(unittest.TestCase):
         self.assertEqual(('chrome:site_setting:entry', 'Updated site setting: images: blocked'),
                          (item['data_type'], item['message']))
 
+    def test_an_infinite_usage_time(self):
+        con = sqlite3.connect(os.path.join(self.tmp, 'BrowsingTopicsSiteData'))
+        con.execute('UPDATE browsing_topics_api_usages SET last_usage_time = 1e999')
+        con.commit()
+        con.close()
+        self.assertEqual(3, self.chrome.get_browsing_topics(self.tmp, 'BrowsingTopicsSiteData'))
+        self.assertEqual({None}, {r.timestamp for r in self._rows('site setting (browsing topics)')})
+
     def test_a_limited_run_says_why_a_host_has_no_name(self):
+        # "--only all" is a filter too, but leaves nothing out.
+        self.chrome.artifact_filter = ArtifactFilter.from_selectors(['all'])
+        self.assertTrue(self.chrome.artifact_filter.is_active)
         self.chrome.get_browsing_topics(self.tmp, 'BrowsingTopicsSiteData')
         self.assertEqual({''}, {r.interpretation for r in self._rows('site setting (browsing topics)')})
         self.chrome.parsed_artifacts = [
             r for r in self.chrome.parsed_artifacts if not r.row_type.startswith('site setting')]
         self.chrome.artifact_filter = ArtifactFilter(only=['browsing-topics'])
+        self.chrome.artifact_filter.note_skipped('history')
         self.chrome.get_browsing_topics(self.tmp, 'BrowsingTopicsSiteData')
         for row in self._rows('site setting (browsing topics)'):
             self.assertEqual(row.url.startswith('Hashed'), 'may identify more' in row.interpretation)

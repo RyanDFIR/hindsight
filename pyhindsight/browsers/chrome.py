@@ -6181,7 +6181,7 @@ class Chrome(WebBrowser):
         try:
             return utils.to_datetime(
                 int(value), self.timezone, unit='webkit_us', none_if_unset=True, none_on_failure=True)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # OverflowError is int() of infinity
             return None
 
     @staticmethod
@@ -6255,7 +6255,7 @@ class Chrome(WebBrowser):
 
             url = host_hashes.get(hashed_host, f'Hashed main frame host: {hashed_host}')
             interpretation = ''
-            if (hashed_host not in host_hashes or not context_domain) and self.artifact_filter.is_active:
+            if (hashed_host not in host_hashes or not context_domain) and self.artifact_filter.skipped_artifacts:
                 interpretation = 'Hashed names are identified from the other artifacts that were parsed. ' \
                                  'This run parsed only some, so parsing them all may identify more.'
             if context_domain:
