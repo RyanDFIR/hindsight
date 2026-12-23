@@ -5,6 +5,7 @@
     "chrome:cookie:entry": 1967,
     "chrome:extension:installed": 48,
     "chrome:extension_storage:entry": 2,
+    "chrome:favicon:page": 641,
     "chrome:file_system:entry": 2,
     "chrome:history:file_downloaded": 61,
     "chrome:history:page_visited": 1099,
@@ -378,6 +379,51 @@
       },
       "rows": 2
     },
+    "chrome:favicon:page": {
+      "keys": {
+        "data_type": 641,
+        "datetime": 641,
+        "icon_types": 641,
+        "icon_urls": 641,
+        "last_requested": 4,
+        "last_updated": 599,
+        "message": 641,
+        "parser": 641,
+        "profile": 641,
+        "source_item": 641,
+        "source_long": 641,
+        "source_short": 641,
+        "timestamp_desc": 641,
+        "url": 641
+      },
+      "max_len": {
+        "data_type": 19,
+        "datetime": 32,
+        "last_requested": 32,
+        "last_updated": 32,
+        "message": 1960,
+        "profile": 68,
+        "source_item": 8,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 22,
+        "url": 1802
+      },
+      "median_len": {
+        "data_type": 19,
+        "datetime": 32,
+        "last_requested": 32,
+        "last_updated": 32,
+        "message": 264,
+        "profile": 67,
+        "source_item": 8,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "url": 124
+      },
+      "rows": 641
+    },
     "chrome:file_system:entry": {
       "keys": {
         "data_type": 2,
@@ -580,6 +626,7 @@
         "source_item": 1099,
         "source_long": 1099,
         "source_short": 1099,
+        "sync_state": 27,
         "tab_id": 835,
         "timestamp_desc": 1099,
         "title": 1099,
@@ -588,6 +635,7 @@
         "typed_count": 1099,
         "url": 1099,
         "url_hidden": 1099,
+        "url_id": 1099,
         "visit_count": 1099,
         "visit_duration": 272,
         "visit_id": 1099,
@@ -604,6 +652,7 @@
         "source_item": 7,
         "source_long": 14,
         "source_short": 7,
+        "sync_state": 6,
         "timestamp_desc": 17,
         "title": 1579,
         "transition_friendly": 92,
@@ -622,6 +671,7 @@
         "source_item": 7,
         "source_long": 14,
         "source_short": 7,
+        "sync_state": 6,
         "timestamp_desc": 17,
         "title": 29,
         "transition_friendly": 52,
@@ -757,6 +807,7 @@
         "data_type": 12,
         "datetime": 12,
         "interpretation": 12,
+        "login_id": 12,
         "message": 12,
         "name": 12,
         "parser": 12,
@@ -764,6 +815,7 @@
         "source_item": 12,
         "source_long": 12,
         "source_short": 12,
+        "sync_state": 6,
         "timestamp_desc": 12,
         "url": 12,
         "usage_count": 12,
@@ -779,6 +831,7 @@
         "source_item": 10,
         "source_long": 13,
         "source_short": 7,
+        "sync_state": 7,
         "timestamp_desc": 9,
         "url": 62,
         "value": 28
@@ -793,6 +846,7 @@
         "source_item": 10,
         "source_long": 13,
         "source_short": 7,
+        "sync_state": 7,
         "timestamp_desc": 9,
         "url": 31,
         "value": 19
@@ -1771,6 +1825,7 @@
         "offset": 1732,
         "parser": 1760,
         "profile": 1760,
+        "refers_to": 10,
         "seq": 1732,
         "source_item": 1760,
         "source_long": 1760,
@@ -1778,6 +1833,7 @@
         "source_short": 1760,
         "state": 1760,
         "state_friendly": 1760,
+        "sync_state": 20,
         "timestamp_desc": 1760,
         "value": 1760
       },
@@ -1788,11 +1844,13 @@
         "key": 69,
         "message": 15349,
         "profile": 73,
+        "refers_to": 118,
         "source_item": 28,
         "source_long": 16,
         "source_path": 102,
         "source_short": 7,
         "state_friendly": 7,
+        "sync_state": 7,
         "timestamp_desc": 10,
         "value": 15288
       },
@@ -1803,11 +1861,13 @@
         "key": 48,
         "message": 517,
         "profile": 68,
+        "refers_to": 49,
         "source_item": 28,
         "source_long": 16,
         "source_path": 97,
         "source_short": 7,
         "state_friendly": 4,
+        "sync_state": 6,
         "timestamp_desc": 10,
         "value": 457
       },
@@ -1815,7 +1875,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-16T02:42:31Z",
+    "generated_utc": "2026-12-23T23:43:41Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1865,6 +1925,12 @@
         },
         "Extensions": {
           "count": 2,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Favicons": {
+          "count": 296,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -2036,6 +2102,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Favicons": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "HSTS": {
           "count": 1,
           "status": null,
@@ -2169,6 +2241,12 @@
         },
         "Extensions": {
           "count": 2,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Favicons": {
+          "count": 316,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -2346,6 +2424,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Favicons": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "HSTS": {
           "count": 1,
           "status": null,
@@ -2461,6 +2545,12 @@
         },
         "Extension State": {
           "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Favicons": {
+          "count": 29,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -2602,5 +2692,5 @@
     }
   },
   "root": "magnet.ctf_2023",
-  "total_records": 39172
+  "total_records": 39813
 }

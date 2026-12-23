@@ -6,6 +6,7 @@
     "chrome:cookie:entry": 5725,
     "chrome:extension:installed": 16,
     "chrome:extension_storage:entry": 19522,
+    "chrome:favicon:page": 303,
     "chrome:file_system:entry": 3,
     "chrome:history:file_downloaded": 31,
     "chrome:history:page_visited": 545,
@@ -75,6 +76,7 @@
     },
     "chrome:bookmark:entry": {
       "keys": {
+        "bookmark_id": 2,
         "data_type": 2,
         "datetime": 2,
         "message": 2,
@@ -85,10 +87,12 @@
         "source_item": 2,
         "source_long": 2,
         "source_short": 2,
+        "sync_state": 2,
         "timestamp_desc": 2,
         "url": 2
       },
       "max_len": {
+        "bookmark_id": 1,
         "data_type": 21,
         "datetime": 32,
         "message": 143,
@@ -98,10 +102,12 @@
         "source_item": 9,
         "source_long": 16,
         "source_short": 7,
+        "sync_state": 6,
         "timestamp_desc": 13,
         "url": 66
       },
       "median_len": {
+        "bookmark_id": 1,
         "data_type": 21,
         "datetime": 32,
         "message": 126,
@@ -111,6 +117,7 @@
         "source_item": 9,
         "source_long": 16,
         "source_short": 7,
+        "sync_state": 6,
         "timestamp_desc": 13,
         "url": 55
       },
@@ -422,6 +429,51 @@
       },
       "rows": 19522
     },
+    "chrome:favicon:page": {
+      "keys": {
+        "data_type": 303,
+        "datetime": 303,
+        "icon_types": 303,
+        "icon_urls": 303,
+        "last_updated": 303,
+        "message": 303,
+        "page_url_type": 303,
+        "parser": 303,
+        "profile": 303,
+        "source_item": 303,
+        "source_long": 303,
+        "source_short": 303,
+        "timestamp_desc": 303,
+        "url": 303
+      },
+      "max_len": {
+        "data_type": 19,
+        "datetime": 32,
+        "last_updated": 32,
+        "message": 3611,
+        "page_url_type": 8,
+        "profile": 18,
+        "source_item": 8,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "url": 3458
+      },
+      "median_len": {
+        "data_type": 19,
+        "datetime": 32,
+        "last_updated": 32,
+        "message": 322,
+        "page_url_type": 7,
+        "profile": 16,
+        "source_item": 8,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "url": 149
+      },
+      "rows": 303
+    },
     "chrome:file_system:entry": {
       "keys": {
         "data_type": 3,
@@ -623,6 +675,7 @@
         "source_item": 545,
         "source_long": 545,
         "source_short": 545,
+        "sync_state": 1,
         "tab_id": 417,
         "timestamp_desc": 545,
         "title": 545,
@@ -631,6 +684,7 @@
         "typed_count": 545,
         "url": 545,
         "url_hidden": 545,
+        "url_id": 545,
         "visit_count": 545,
         "visit_duration": 397,
         "visit_id": 545,
@@ -649,6 +703,7 @@
         "source_item": 7,
         "source_long": 14,
         "source_short": 7,
+        "sync_state": 14,
         "timestamp_desc": 17,
         "title": 485,
         "transition_friendly": 92,
@@ -669,6 +724,7 @@
         "source_item": 7,
         "source_long": 14,
         "source_short": 7,
+        "sync_state": 14,
         "timestamp_desc": 17,
         "title": 32,
         "transition_friendly": 52,
@@ -804,6 +860,7 @@
         "data_type": 13,
         "datetime": 13,
         "interpretation": 13,
+        "login_id": 13,
         "message": 13,
         "name": 13,
         "parser": 13,
@@ -811,6 +868,7 @@
         "source_item": 13,
         "source_long": 13,
         "source_short": 13,
+        "sync_state": 13,
         "timestamp_desc": 13,
         "url": 13,
         "usage_count": 13,
@@ -826,6 +884,7 @@
         "source_item": 10,
         "source_long": 13,
         "source_short": 7,
+        "sync_state": 7,
         "timestamp_desc": 9,
         "url": 66,
         "value": 30
@@ -840,6 +899,7 @@
         "source_item": 10,
         "source_long": 13,
         "source_short": 7,
+        "sync_state": 7,
         "timestamp_desc": 9,
         "url": 31,
         "value": 11
@@ -1835,6 +1895,7 @@
         "offset": 8354,
         "parser": 8406,
         "profile": 8406,
+        "refers_to": 14,
         "seq": 8354,
         "source_item": 8406,
         "source_long": 8406,
@@ -1842,6 +1903,7 @@
         "source_short": 8406,
         "state": 8406,
         "state_friendly": 8406,
+        "sync_state": 33,
         "timestamp_desc": 8406,
         "value": 8406
       },
@@ -1852,11 +1914,13 @@
         "key": 89,
         "message": 12147,
         "profile": 18,
+        "refers_to": 454,
         "source_item": 28,
         "source_long": 16,
         "source_path": 47,
         "source_short": 7,
         "state_friendly": 7,
+        "sync_state": 14,
         "timestamp_desc": 10,
         "value": 12086
       },
@@ -1867,11 +1931,13 @@
         "key": 48,
         "message": 476,
         "profile": 16,
+        "refers_to": 65,
         "source_item": 28,
         "source_long": 16,
         "source_path": 45,
         "source_short": 7,
         "state_friendly": 4,
+        "sync_state": 6,
         "timestamp_desc": 10,
         "value": 433
       },
@@ -1879,7 +1945,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-16T02:41:59Z",
+    "generated_utc": "2026-12-23T23:43:14Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1971,6 +2037,12 @@
         },
         "Extensions": {
           "count": 2,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Favicons": {
+          "count": 272,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -2220,6 +2292,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Favicons": {
+          "count": 31,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "GPUCache": {
           "count": 2,
           "status": null,
@@ -2357,5 +2435,5 @@
     }
   },
   "root": "bf4sa_2026_bob-2",
-  "total_records": 80432
+  "total_records": 80735
 }

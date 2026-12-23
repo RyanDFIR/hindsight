@@ -1467,6 +1467,8 @@ class WebBrowser(object):
             self.tab_id = tab_id
             self.window_id = window_id
             self.url_id = url_id
+            # Set by Chrome.apply_sync_states from the sync metadata in the same file.
+            self.sync_state = None
 
     class FaviconPageItem(HistoryItem):
         """One page URL from Chrome's Favicons database, with the icons stored for it.
@@ -1751,6 +1753,8 @@ class WebBrowser(object):
             self.parent_folder = parent_folder
             self.sync_transaction_version = sync_transaction_version
             self.bookmark_id = bookmark_id
+            # Set by Chrome.apply_sync_states from the sync metadata in the same file.
+            self.sync_state = None
 
     class BookmarkFolderItem(HistoryItem):
         def __init__(self, profile, date_added, date_modified, name, parent_folder, sync_transaction_version=None,
@@ -1764,6 +1768,8 @@ class WebBrowser(object):
             self.parent_folder = parent_folder
             self.sync_transaction_version = sync_transaction_version
             self.bookmark_id = bookmark_id
+            # Set by Chrome.apply_sync_states from the sync metadata in the same file.
+            self.sync_state = None
 
     class TopSiteItem(HistoryItem):
         """One row of the Top Sites database: a site in Chrome's most-visited list.
@@ -1930,6 +1936,8 @@ class WebBrowser(object):
             self.count = count
             self.interpretation = interpretation
             self.login_id = login_id
+            # Set by Chrome.apply_sync_states from the sync metadata in the same file.
+            self.sync_state = None
 
     class OmniboxShortcutItem(HistoryItem):
         """One Shortcuts row: text typed in the omnibox, the suggestion chosen, and the URL it opened.
@@ -2100,7 +2108,7 @@ class WebBrowser(object):
 
         def __init__(
                 self, profile, key, value, row_type='sync data', interpretation=None, source_path=None,
-                offset=None, seq=None, state=None, file_type=None):
+                offset=None, seq=None, state=None, file_type=None, sync_state=None, refers_to=None):
             self.row_type = row_type
             self.profile = profile
             self.key = key
@@ -2111,6 +2119,10 @@ class WebBrowser(object):
             self.seq = seq
             self.state = state
             self.file_type = file_type
+            # For an entity's metadata: its state (see Chrome.sync_entity_state), and the
+            # record its storage key names in the same file, such as a login or a visit.
+            self.sync_state = sync_state
+            self.refers_to = refers_to
 
     class LocalStorageItem(StorageItem):
         def __init__(self, profile, origin, key, value, seq, state, source_path, last_modified=None):

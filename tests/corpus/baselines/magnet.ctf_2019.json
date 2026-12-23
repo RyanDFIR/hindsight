@@ -4,6 +4,7 @@
     "chrome:cookie:entry": 202,
     "chrome:extension:installed": 32,
     "chrome:extension_storage:entry": 2,
+    "chrome:favicon:page": 25,
     "chrome:history:file_downloaded": 5,
     "chrome:history:page_visited": 594,
     "chrome:indexeddb:entry": 76,
@@ -315,6 +316,48 @@
       },
       "rows": 2
     },
+    "chrome:favicon:page": {
+      "keys": {
+        "data_type": 25,
+        "datetime": 25,
+        "icon_types": 25,
+        "icon_urls": 25,
+        "last_updated": 25,
+        "message": 25,
+        "parser": 25,
+        "profile": 25,
+        "source_item": 25,
+        "source_long": 25,
+        "source_short": 25,
+        "timestamp_desc": 25,
+        "url": 25
+      },
+      "max_len": {
+        "data_type": 19,
+        "datetime": 32,
+        "last_updated": 32,
+        "message": 783,
+        "profile": 74,
+        "source_item": 8,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "url": 618
+      },
+      "median_len": {
+        "data_type": 19,
+        "datetime": 32,
+        "last_updated": 32,
+        "message": 225,
+        "profile": 73,
+        "source_item": 8,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "url": 107
+      },
+      "rows": 25
+    },
     "chrome:history:file_downloaded": {
       "keys": {
         "by_ext_id": 5,
@@ -455,6 +498,7 @@
         "typed_count": 594,
         "url": 594,
         "url_hidden": 594,
+        "url_id": 594,
         "visit_count": 594,
         "visit_duration": 12,
         "visit_id": 594,
@@ -1263,7 +1307,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-12T01:39:21Z",
+    "generated_utc": "2026-12-23T23:43:21Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1301,6 +1345,12 @@
         },
         "Extensions": {
           "count": 9,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Favicons": {
+          "count": 3,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -1460,6 +1510,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Favicons": {
+          "count": 22,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "GPUCache": {
           "count": 0,
           "status": null,
@@ -1585,5 +1641,5 @@
     }
   },
   "root": "magnet.ctf_2019",
-  "total_records": 9798
+  "total_records": 9823
 }

@@ -5,6 +5,7 @@
     "chrome:cookie:entry": 1024,
     "chrome:extension:installed": 17,
     "chrome:extension_storage:entry": 5140,
+    "chrome:favicon:page": 268,
     "chrome:file_system:entry": 326,
     "chrome:history:file_downloaded": 24,
     "chrome:history:page_visited": 516,
@@ -359,6 +360,48 @@
       },
       "rows": 5140
     },
+    "chrome:favicon:page": {
+      "keys": {
+        "data_type": 268,
+        "datetime": 268,
+        "icon_types": 268,
+        "icon_urls": 268,
+        "last_updated": 268,
+        "message": 268,
+        "parser": 268,
+        "profile": 268,
+        "source_item": 268,
+        "source_long": 268,
+        "source_short": 268,
+        "timestamp_desc": 268,
+        "url": 268
+      },
+      "max_len": {
+        "data_type": 19,
+        "datetime": 32,
+        "last_updated": 32,
+        "message": 1214,
+        "profile": 67,
+        "source_item": 8,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "url": 1093
+      },
+      "median_len": {
+        "data_type": 19,
+        "datetime": 32,
+        "last_updated": 32,
+        "message": 196,
+        "profile": 67,
+        "source_item": 8,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "url": 57
+      },
+      "rows": 268
+    },
     "chrome:file_system:entry": {
       "keys": {
         "data_type": 326,
@@ -564,6 +607,7 @@
         "typed_count": 516,
         "url": 516,
         "url_hidden": 516,
+        "url_id": 516,
         "visit_count": 516,
         "visit_duration": 85,
         "visit_id": 516,
@@ -728,6 +772,7 @@
         "data_type": 29,
         "datetime": 29,
         "interpretation": 29,
+        "login_id": 29,
         "message": 29,
         "name": 29,
         "parser": 29,
@@ -735,6 +780,7 @@
         "source_item": 29,
         "source_long": 29,
         "source_short": 29,
+        "sync_state": 29,
         "timestamp_desc": 29,
         "url": 29,
         "usage_count": 29,
@@ -750,6 +796,7 @@
         "source_item": 10,
         "source_long": 13,
         "source_short": 7,
+        "sync_state": 7,
         "timestamp_desc": 9,
         "url": 72,
         "value": 31
@@ -764,6 +811,7 @@
         "source_item": 10,
         "source_long": 13,
         "source_short": 7,
+        "sync_state": 7,
         "timestamp_desc": 9,
         "url": 28,
         "value": 31
@@ -1404,6 +1452,7 @@
         "offset": 2486,
         "parser": 2556,
         "profile": 2556,
+        "refers_to": 13,
         "seq": 2486,
         "source_item": 2556,
         "source_long": 2556,
@@ -1411,6 +1460,7 @@
         "source_short": 2556,
         "state": 2556,
         "state_friendly": 2556,
+        "sync_state": 63,
         "timestamp_desc": 2556,
         "value": 2556
       },
@@ -1421,11 +1471,13 @@
         "key": 85,
         "message": 9005,
         "profile": 67,
+        "refers_to": 126,
         "source_item": 28,
         "source_long": 16,
         "source_path": 96,
         "source_short": 7,
         "state_friendly": 7,
+        "sync_state": 7,
         "timestamp_desc": 10,
         "value": 8932
       },
@@ -1436,11 +1488,13 @@
         "key": 60,
         "message": 494,
         "profile": 67,
+        "refers_to": 79,
         "source_item": 28,
         "source_long": 16,
         "source_path": 96,
         "source_short": 7,
         "state_friendly": 4,
+        "sync_state": 6,
         "timestamp_desc": 10,
         "value": 421
       },
@@ -1448,7 +1502,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-12T01:39:24Z",
+    "generated_utc": "2026-12-23T23:43:23Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1492,6 +1546,12 @@
         },
         "Extensions": {
           "count": 10,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Favicons": {
+          "count": 268,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -1639,5 +1699,5 @@
     }
   },
   "root": "magnet.ctf_2020",
-  "total_records": 17428
+  "total_records": 17696
 }
