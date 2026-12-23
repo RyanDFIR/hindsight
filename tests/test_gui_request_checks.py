@@ -24,9 +24,11 @@ GOOD_HOST = 'localhost:8080'
 def call(method, path, host=GOOD_HOST, origin=None, form=None):
     """Send one request to the app; returns (status code, body text)."""
     body = urllib.parse.urlencode(form or {}).encode()
+    path, _, query = path.partition('?')
     environ = {
         'REQUEST_METHOD': method,
         'PATH_INFO': path,
+        'QUERY_STRING': query,
         'CONTENT_TYPE': 'application/x-www-form-urlencoded',
         'CONTENT_LENGTH': str(len(body)),
         'wsgi.input': io.BytesIO(body),
@@ -93,7 +95,6 @@ class AppTests(unittest.TestCase):
         hindsight_gui.analysis_session = None
         status, _ = call('GET', '/', host='attacker.example:8080')
         self.assertEqual(status, 403)
-        # '/' creates the session; it must not have been reached.
         self.assertIsNone(hindsight_gui.analysis_session)
 
     def test_downloads_are_refused_for_a_wrong_host(self):

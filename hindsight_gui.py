@@ -16,8 +16,12 @@ from pyhindsight.utils import default_work_dir, get_rich_banner, make_stdout_res
 import rich.align
 import rich.console
 
-# This will be the main pyhindsight.AnalysisSession object that all the work will be done on
+# The AnalysisSession of the latest run, which the results pages show and export. Each run
+# makes its own (see do_run), so one run's records never end up in another's report.
 analysis_session = None
+# Identifies that run in the results pages' links. A page left open from an earlier run has
+# another, so its Save buttons are refused rather than exporting this one. See check_request.
+run_id = None
 STATIC_PATH = 'static'
 
 HOST = 'localhost'
@@ -32,6 +36,10 @@ ALLOWED_ORIGINS = frozenset(f'http://{host}' for host in ALLOWED_HOSTS)
 # Sent in the run form and required back on /run. New for every launch, and a page on
 # another origin has no way to read it.
 CSRF_TOKEN = secrets.token_urlsafe(32)
+
+
+# The pages that need a run to have been made.
+RESULT_PATHS = frozenset(('/error', '/results', '/sqlite', '/xlsx', '/jsonl', '/sqlite-view'))
 
 
 def request_rejection(method, host, origin=None, token=None):
@@ -63,6 +71,13 @@ def check_request():
         request.method, request.get_header('Host'), request.get_header('Origin'), token)
     if reason:
         bottle.abort(403, f'Request refused: {reason}.')
+    if request.path in RESULT_PATHS:
+        if analysis_session is None:
+            # Nothing has been run yet, for example after a restart with an old tab open.
+            bottle.redirect('/')
+        if request.query.get('run', run_id) != run_id:
+            bottle.abort(409, 'That page is from an earlier run, and Hindsight only keeps the results of '
+                              'the latest one. Run the earlier input again to see or save its results.')
 
 
 def get_plugins_info():
@@ -139,25 +154,29 @@ def images(filename):
 @bottle.route('/')
 def main_screen():
 
-    global analysis_session
-    analysis_session = AnalysisSession()
-    bottle_args = analysis_session.__dict__
-    analysis_session.plugin_descriptions = get_plugins_info()
-    bottle_args['plugins_info'] = analysis_session.plugin_descriptions
-    return bottle.template(os.path.join('templates', 'run.tpl'), bottle_args, csrf_token=CSRF_TOKEN)
+    # Only for the form's choices. Any page can make the browser request this one, so it
+    # must not touch the latest run's results.
+    form_options = AnalysisSession().__dict__
+    return bottle.template(
+        os.path.join('templates', 'run.tpl'), form_options, plugins_info=get_plugins_info(),
+        csrf_token=CSRF_TOKEN)
 
 
 @bottle.route('/run', method='POST')
 def do_run():
+    # A new session here, not in main_screen: the browser's Back button shows the form again
+    # without asking for it, so a second run could otherwise add to the first one's records.
+    session = AnalysisSession()
+
     # Get user selections from the UI
     ui_selected_decrypts = bottle.request.forms.getall('selected_decrypts')
-    analysis_session.selected_plugins = bottle.request.forms.getall('selected_plugins')
-    analysis_session.input_path = bottle.request.forms.get('profile_path')  # TODO: refactor bottle name
-    analysis_session.cache_path = bottle.request.forms.get('cache_path')
+    session.selected_plugins = bottle.request.forms.getall('selected_plugins')
+    session.input_path = bottle.request.forms.get('profile_path')  # TODO: refactor bottle name
+    session.cache_path = bottle.request.forms.get('cache_path')
     # Empty value = "Auto-detect" (per-profile detection); anything else forces an override.
     browser_type = bottle.request.forms.get('browser_type')
-    analysis_session.browser_type = browser_type if browser_type else None
-    analysis_session.timezone = bottle.request.forms.get('timezone')
+    session.browser_type = browser_type if browser_type else None
+    session.timezone = bottle.request.forms.get('timezone')
     # A relative path in the form is taken from beside the exe when packaged, and from
     # the directory the server was started in otherwise. See default_work_dir().
     base_dir = default_work_dir()
@@ -165,20 +184,28 @@ def do_run():
     log_path = bottle.request.forms.get('log_path')
     if not os.path.isabs(log_path):
         log_path = os.path.join(base_dir, log_path)
-    analysis_session.log_path = log_path
+    session.log_path = log_path
 
     # SQLite databases are always copied before opening; see utils.open_sqlite_db.
-    analysis_session.no_copy = False
+    session.no_copy = False
 
     temp_dir = bottle.request.forms.get('temp_dir', 'hindsight-temp')
     if not os.path.isabs(temp_dir):
         temp_dir = os.path.join(base_dir, temp_dir)
-    analysis_session.temp_dir = temp_dir
+    session.temp_dir = temp_dir
 
     # Set up logging. Shared with the CLI so the two cannot drift; see
     # pyhindsight.logging_setup.
     log_level = bottle.request.forms.get('log_level', DEFAULT_LOG_LEVEL)
-    configure_logging(analysis_session.log_path, log_level, extra_loggers=(__name__,))
+    try:
+        configure_logging(session.log_path, log_level, extra_loggers=(__name__,))
+    except OSError as e:
+        bottle.abort(400, f'Could not open the log file: {e}. Nothing was run.')
+
+    # Only now, so that a run which can't start leaves the last one's results in place.
+    global analysis_session, run_id
+    analysis_session, run_id = session, secrets.token_urlsafe(8)
+
     log = logging.getLogger(__name__)
     # Suppress ResourceWarning spam from long-running GUI sessions.
     warnings.filterwarnings("ignore", category=ResourceWarning)
@@ -189,27 +216,27 @@ def do_run():
         .format(pyhindsight.__version__) + '#' * 80)
 
     if 'windows' in ui_selected_decrypts:
-        analysis_session.available_decrypts['windows'] = 1
+        session.available_decrypts['windows'] = 1
     else:
-        analysis_session.available_decrypts['windows'] = 0
+        session.available_decrypts['windows'] = 0
 
     if 'mac' in ui_selected_decrypts:
-        analysis_session.available_decrypts['mac'] = 1
+        session.available_decrypts['mac'] = 1
     else:
-        analysis_session.available_decrypts['mac'] = 0
+        session.available_decrypts['mac'] = 0
 
     if 'linux' in ui_selected_decrypts:
-        analysis_session.available_decrypts['linux'] = 1
+        session.available_decrypts['linux'] = 1
     else:
-        analysis_session.available_decrypts['linux'] = 0
+        session.available_decrypts['linux'] = 0
 
-    run_status = analysis_session.run()
+    run_status = session.run()
     if run_status:
-        analysis_session.run_plugins()
+        session.run_plugins()
     else:
         print("error :(")
-        return bottle.redirect('/error')
-    return bottle.redirect('/results')
+        return bottle.redirect(f'/error?run={run_id}')
+    return bottle.redirect(f'/results?run={run_id}')
 
 
 @bottle.route('/error')
@@ -220,6 +247,7 @@ def display_error():
 @bottle.route('/results')
 def display_results():
     return bottle.template('templates/results.tpl', {
+        'run_id': run_id,
         'js_installed': os.path.exists(
             os.path.join(STATIC_PATH, 'web_modules/sqlite-view.js')),
         # These are derived from artifact_results rather than stored, so they are
@@ -308,7 +336,7 @@ def generate_jsonl():
 @bottle.route('/sqlite-view')
 def sqlite_view():
     return bottle.template(
-        'templates/sqlite_view.tpl', analysis_session.__dict__)
+        'templates/sqlite_view.tpl', analysis_session.__dict__, run_id=run_id)
 
 
 def main():
