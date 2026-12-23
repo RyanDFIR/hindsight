@@ -571,8 +571,10 @@ class Chrome(WebBrowser):
 
             for row in cursor:
                 duration = None
-                if row.get('visit_duration'):
-                    duration = datetime.timedelta(microseconds=row.get('visit_duration'))
+                # 0 is a stored value (also the column's default), so it is reported as
+                # 0:00:00. Only a NULL or a schema without the column has no duration.
+                if row.get('visit_duration') is not None:
+                    duration = str(datetime.timedelta(microseconds=row.get('visit_duration')))
 
                 new_row = Chrome.URLItem(
                     profile=self.profile_path,
@@ -588,7 +590,7 @@ class Chrome(WebBrowser):
                     hidden=row.get('hidden'),
                     favicon_id=row.get('favicon_id'),
                     indexed=row.get('is_indexed'),
-                    visit_duration=str(duration),
+                    visit_duration=duration,
                     visit_source=row.get('source'),
                     is_known_to_sync=row.get('is_known_to_sync'),
                     originator_cache_guid=row.get('originator_cache_guid'),
@@ -647,7 +649,22 @@ class Chrome(WebBrowser):
         def format_ms(ms):
             # H:MM:SS.mmm. Not str(timedelta)[:-3]: str() leaves the fraction off a whole
             # number of seconds, and cutting three characters then took the seconds.
-            delta = datetime.timedelta(milliseconds=ms)
+            if ms is None:
+                return None
+            # base::TimeDelta::InMilliseconds() returns the int64 limits for an infinite
+            # TimeDelta, and only for that. Media with no known end has an infinite duration.
+            if ms == 2 ** 63 - 1:
+                return 'infinite'
+            if ms == -2 ** 63:
+                return '-infinite'
+            try:
+                delta = datetime.timedelta(milliseconds=ms)
+            except OverflowError:
+                # Larger than any finite TimeDelta, so Chrome didn't write it. Show it as stored.
+                return f'{ms} ms'
+            except TypeError:
+                # SQLite lets an INTEGER column hold text or a blob. Show what it holds.
+                return repr(ms)
             whole = delta - datetime.timedelta(microseconds=delta.microseconds)
             return f'{whole}.{delta.microseconds // 1000:03d}'
 
@@ -657,19 +674,17 @@ class Chrome(WebBrowser):
                 return None
 
             for row in cursor:
-                duration = None
-                if row.get('duration_ms'):
-                    # Check is duration value is reasonable; some have been equivalent of 300 million years
-                    if row.get('duration_ms') < 2600000:
-                        duration = format_ms(row.get('duration_ms'))
+                duration = format_ms(row.get('duration_ms'))
+                position = format_ms(row.get('position_ms'))
 
-                position = None
-                if row.get('position_ms'):
-                    position = format_ms(row.get('position_ms'))
-
-                watch_time = ' 0:00:00'
-                if row.get('watch_time_s'):
-                    watch_time = ' ' + str(datetime.timedelta(seconds=row.get('watch_time_s')))
+                watch_time = None
+                if row.get('watch_time_s') is not None:
+                    try:
+                        watch_time = f" {datetime.timedelta(seconds=row.get('watch_time_s'))}"
+                    except OverflowError:
+                        watch_time = f" {row.get('watch_time_s')} s"
+                    except TypeError:
+                        watch_time = f" {row.get('watch_time_s')!r}"
 
                 row_title = ''
                 if row.get('title'):

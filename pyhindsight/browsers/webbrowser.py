@@ -2176,8 +2176,8 @@ class WebBrowser(object):
             the string alongside it costs roughly twice the memory of the object alone
             (measured on a 4,164-record profile: 21 MB of strings, 28 MB of objects,
             49 MB for both). Each output writer reads a row once. Anything that reads
-            every row besides should use value_obj or value_contains, since rendering
-            them all takes longer than parsing them did on some profiles.
+            every row besides should use value_obj, since rendering them all takes
+            longer than parsing them did on some profiles.
             """
             if self._value_str is not None:
                 return self._value_str
@@ -2195,13 +2195,6 @@ class WebBrowser(object):
         @value.setter
         def value(self, new_value):
             self._value_str = new_value
-
-        def value_contains(self, word):
-            """Whether `value` contains a word, without rendering it
-            (see utils.indexeddb_value_contains)."""
-            if self._value_str is not None:
-                return word in self._value_str
-            return self.has_value_obj and utils.indexeddb_value_contains(self._value_obj, word)
 
         @property
         def has_value_obj(self):

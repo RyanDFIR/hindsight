@@ -565,7 +565,7 @@
         "url": 516,
         "url_hidden": 516,
         "visit_count": 516,
-        "visit_duration": 85,
+        "visit_duration": 516,
         "visit_id": 516,
         "visit_source": 516
       },
@@ -598,7 +598,7 @@
         "transition_friendly": 52,
         "url": 66,
         "url_hidden": 5,
-        "visit_duration": 14,
+        "visit_duration": 7,
         "visit_source": 5
       },
       "rows": 516
@@ -1448,7 +1448,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-12T01:39:24Z",
+    "generated_utc": "2026-12-22T16:40:34Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
