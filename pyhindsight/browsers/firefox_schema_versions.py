@@ -7,7 +7,7 @@ Firefox.determine_version in firefox.py maps a database's number back to the Fir
 versions listed here.
 """
 
-GENERATED = '2026-12-16'
+GENERATED = '2026-12-23'
 
 # {Firefox version: the tag its schema versions were read from}
 RELEASE_TAGS = {
@@ -160,8 +160,8 @@ RELEASE_TAGS = {
     159: 'FIREFOX_159_0_1_RELEASE',
     160: 'FIREFOX_160_0_1_RELEASE',
     161: 'FIREFOX_161_0_1_RELEASE',
-    162: 'FIREFOX_162_0_1_RELEASE',
-    163: 'FIREFOX_163_0b5_RELEASE',
+    162: 'FIREFOX_162_0_2_RELEASE',
+    163: 'FIREFOX_163_0b7_RELEASE',
 }
 
 # {Firefox version: {database: schema version}}
