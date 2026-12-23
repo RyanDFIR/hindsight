@@ -58,8 +58,9 @@ class TestHsts(FirefoxProfile):
         self.assertNotIn('1970', row.interpretation)
 
     def test_values_firefox_would_not_accept(self):
-        bad = ('1743501578879,3,1', '1743501578879,1,1junk', '1743501578879,1', '1743501578879,1,2', 'x')
-        rows = self.rows(*(slot(f'{n}.example', value) for n, value in enumerate(bad)),
+        # The last two are the same host and value, but still two records.
+        bad = ('1743501578879,3,1', '1743501578879,1,1junk', '1743501578879,1', '1743501578879,1,2', 'x', 'x')
+        rows = self.rows(*(slot(f'b.example^userContextId={n}', value) for n, value in enumerate(bad)),
                          slot('a.example', '1743501578879,1,1,2'))
         self.assertEqual(['a.example'], [row.url for row in rows])
         self.assertEqual((1, len(bad)), (self.result.count, self.result.unparsed_records))

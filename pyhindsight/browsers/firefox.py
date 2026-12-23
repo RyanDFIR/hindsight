@@ -826,7 +826,7 @@ class Firefox(WebBrowser):
             value_bytes = rec[self._HSTS_VALUE_OFFSET:].rstrip(b'\x00')
             m = self._HSTS_VALUE_RE.fullmatch(value_bytes)
             if not m:
-                unparsed.record(hostname, f'value {value_bytes!r} is not one Firefox would accept')
+                unparsed.record(f'{filename} record {i} ({hostname})', f'value {value_bytes!r} is not one Firefox would accept')
                 continue
             expiry_ms = int(m.group(1))
             state = int(m.group(2))
