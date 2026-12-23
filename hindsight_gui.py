@@ -16,7 +16,8 @@ from pyhindsight.utils import default_work_dir, get_rich_banner, make_stdout_res
 import rich.align
 import rich.console
 
-# This will be the main pyhindsight.AnalysisSession object that all the work will be done on
+# The AnalysisSession of the latest run, which the results pages show and export. Each run
+# makes its own (see do_run), so one run's records never end up in another's report.
 analysis_session = None
 STATIC_PATH = 'static'
 
@@ -32,6 +33,10 @@ ALLOWED_ORIGINS = frozenset(f'http://{host}' for host in ALLOWED_HOSTS)
 # Sent in the run form and required back on /run. New for every launch, and a page on
 # another origin has no way to read it.
 CSRF_TOKEN = secrets.token_urlsafe(32)
+
+
+# The pages that need a run to have been made.
+RESULT_PATHS = frozenset(('/error', '/results', '/sqlite', '/xlsx', '/jsonl', '/sqlite-view'))
 
 
 def request_rejection(method, host, origin=None, token=None):
@@ -63,6 +68,9 @@ def check_request():
         request.method, request.get_header('Host'), request.get_header('Origin'), token)
     if reason:
         bottle.abort(403, f'Request refused: {reason}.')
+    if analysis_session is None and request.path in RESULT_PATHS:
+        # Nothing has been run yet, for example after a restart with an old tab open.
+        bottle.redirect('/')
 
 
 def get_plugins_info():
@@ -139,16 +147,21 @@ def images(filename):
 @bottle.route('/')
 def main_screen():
 
-    global analysis_session
-    analysis_session = AnalysisSession()
-    bottle_args = analysis_session.__dict__
-    analysis_session.plugin_descriptions = get_plugins_info()
-    bottle_args['plugins_info'] = analysis_session.plugin_descriptions
-    return bottle.template(os.path.join('templates', 'run.tpl'), bottle_args, csrf_token=CSRF_TOKEN)
+    # Only for the form's choices. Any page can make the browser request this one, so it
+    # must not touch the latest run's results.
+    form_options = AnalysisSession().__dict__
+    return bottle.template(
+        os.path.join('templates', 'run.tpl'), form_options, plugins_info=get_plugins_info(),
+        csrf_token=CSRF_TOKEN)
 
 
 @bottle.route('/run', method='POST')
 def do_run():
+    # A new session here, not in main_screen: the browser's Back button shows the form again
+    # without asking for it, so a second run could otherwise add to the first one's records.
+    global analysis_session
+    analysis_session = AnalysisSession()
+
     # Get user selections from the UI
     ui_selected_decrypts = bottle.request.forms.getall('selected_decrypts')
     analysis_session.selected_plugins = bottle.request.forms.getall('selected_plugins')

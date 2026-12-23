@@ -93,7 +93,6 @@ class AppTests(unittest.TestCase):
         hindsight_gui.analysis_session = None
         status, _ = call('GET', '/', host='attacker.example:8080')
         self.assertEqual(status, 403)
-        # '/' creates the session; it must not have been reached.
         self.assertIsNone(hindsight_gui.analysis_session)
 
     def test_downloads_are_refused_for_a_wrong_host(self):
