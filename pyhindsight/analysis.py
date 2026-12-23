@@ -887,10 +887,22 @@ class HindsightEncoder(json.JSONEncoder):
             item['data_type'] = 'chrome:site_setting:entry'
             item['source_long'] = 'Chrome Site Settings'
 
+            # Topics rows are site settings in the other outputs, but nothing was set.
+            topics = {'site setting (browsing topics)': ('usage', 'Last Used Time'),
+                      'site setting (browsing topics epoch)': ('topic', 'Calculation Time')}.get(obj.row_type)
+            if topics:
+                item['data_type'] = f'chrome:browsing_topics:{topics[0]}'
+                item['source_long'] = 'Chrome Browsing Topics'
+                if obj.timestamp is not None:
+                    item['timestamp_desc'] = topics[1]
+
             if item.get('key') == 'Status: Deleted':
                 item['message'] = 'Updated site setting (recovered deleted record)'
+            elif topics:
+                page = f' on {item["url"]}' if item.get('url') else ''
+                item['message'] = f'{item.get("key")}{page}: {item.get("value")}'
             else:
-                item['message'] = f'Updated site setting: {item.get("key")}: {item.get("value")})'
+                item['message'] = f'Updated site setting: {item.get("key")}: {item.get("value")}'
 
             for _key in ('row_type', 'name'):
                 item.pop(_key, None)
