@@ -821,7 +821,9 @@ class Firefox(WebBrowser):
 
             key_bytes = rec[self._HSTS_KEY_OFFSET:self._HSTS_KEY_OFFSET + self._HSTS_KEY_MAX]
             key_bytes = key_bytes.split(b'\x00', 1)[0]
-            hostname, _, origin_attributes = key_bytes.decode('utf-8', 'backslashreplace').partition('^')
+            # Keys carried over from the older .txt file can end in the type of the entry.
+            key = key_bytes.decode('utf-8', 'backslashreplace').removesuffix(':HSTS')
+            hostname, _, origin_attributes = key.partition('^')
 
             value_bytes = rec[self._HSTS_VALUE_OFFSET:].rstrip(b'\x00')
             m = self._HSTS_VALUE_RE.fullmatch(value_bytes)
@@ -887,6 +889,8 @@ class Firefox(WebBrowser):
             results.append(item)
 
         unparsed.record_batch(filename, f'{damaged} damaged records were skipped', damaged)
+        if len(blob) % self._HSTS_RECORD_SIZE:
+            unparsed.record(filename, 'the last record is cut short')
         self.parsed_artifacts.extend(results)
         return unparsed.result(len(results))
 

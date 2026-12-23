@@ -75,6 +75,13 @@ class TestHsts(FirefoxProfile):
         self.assertEqual('z.a.example', row.url)
         self.assertIn('originAttributes=^partitionKey=(https,a.example)', row.interpretation)
 
+    def test_a_key_from_the_older_file(self):
+        rows = self.rows(slot('a.example:HSTS', '1743501578879,1,1'),
+                         slot('b.example^userContextId=1:HSTS', '1743501578879,1,1'))
+        self.assertEqual(['a.example', 'b.example'], [row.url for row in rows])
+        self.assertIn('originAttributes=^userContextId=1', rows[1].interpretation)
+        self.assertNotIn('HSTS', rows[1].interpretation)
+
     def test_unused_unset_and_damaged_records(self):
         damaged = bytearray(slot('b.example', '1743501578879,1,1'))
         damaged[10] ^= 1
@@ -82,8 +89,8 @@ class TestHsts(FirefoxProfile):
             rows = self.rows(b'\0' * 286, slot('unset.example', '0,0,0'), bytes(damaged),
                              slot('a.example', '1743501578879,1,1'), b'cut short')
         self.assertEqual(['a.example'], [row.url for row in rows])
-        # The unused and unset records are not failures.
-        self.assertEqual((1, 1), (self.result.count, self.result.unparsed_records))
+        # The damaged record and the one cut short. Unused and unset ones are not failures.
+        self.assertEqual((1, 2), (self.result.count, self.result.unparsed_records))
         self.assertIn('1 damaged records', ''.join(logs.output))
 
 
