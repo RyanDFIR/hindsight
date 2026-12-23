@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 import copy
 import datetime
+import functools
 import json
 import logging
+import operator
 import os
 import re
 import sqlite3
@@ -771,13 +773,19 @@ class Firefox(WebBrowser):
         finally:
             conn.close()
 
-    # SiteSecurityServiceState.bin record layout (DataStorage format):
-    # 286-byte fixed slot: hash[0:2], flags[2:4], key[4:260] (ASCII, null-padded,
-    # 2-char persistence prefix + hostname), value[260:] as `<expiry_ms>,<state>,<sub>`.
+    # SiteSecurityServiceState.bin record layout, from process_slot in Firefox's
+    # security/manager/ssl/data_storage/src/lib.rs. A 286-byte slot, all big-endian:
+    # checksum[0:2], score[2:4], last accessed[4:6] (days since 1970), key[6:262] (null
+    # padded: the host, then ^ and the origin attributes if it has any), value[262:286] as
+    # `<expiry_ms>,<state>,<include subdomains>`. In a slot in use the 16-bit words XOR to
+    # 0, and neither the score nor the day is 0.
     _HSTS_RECORD_SIZE = 286
-    _HSTS_KEY_OFFSET = 4
+    _HSTS_KEY_OFFSET = 6
     _HSTS_KEY_MAX = 256
-    _HSTS_VALUE_OFFSET = 260
+    _HSTS_VALUE_OFFSET = 262
+    # SecurityPropertyState in nsSiteSecurityService.h. A knockout turns off a host that is
+    # on Firefox's built-in (preloaded) HSTS list.
+    _HSTS_STATE_KNOCKOUT = 2
     _HSTS_VALUE_RE = re.compile(rb'(\d+),(\d+),(\d+)')
 
     def get_hsts(self, path, filename='SiteSecurityServiceState.bin'):
@@ -797,25 +805,25 @@ class Firefox(WebBrowser):
 
         source_item = utils.relpath(full_path, self.profile_path)
         n_records = len(blob) // self._HSTS_RECORD_SIZE
+        damaged = 0
         for i in range(n_records):
             rec = blob[i * self._HSTS_RECORD_SIZE:(i + 1) * self._HSTS_RECORD_SIZE]
 
+            words = struct.unpack('>143H', rec)
+            score, last_accessed_day = words[1:3]
+            if functools.reduce(operator.xor, words) or not score or not last_accessed_day:
+                # Unused, or damaged. Firefox skips these too.
+                damaged += any(words)
+                continue
+
             key_bytes = rec[self._HSTS_KEY_OFFSET:self._HSTS_KEY_OFFSET + self._HSTS_KEY_MAX]
             key_bytes = key_bytes.split(b'\x00', 1)[0]
-            if len(key_bytes) < 3:
-                continue
-            try:
-                key_str = key_bytes.decode('ascii')
-            except UnicodeDecodeError:
-                continue
-            # 'P' prefix = persistent-storage bucket holding HSTS pins; skip others.
-            if not key_str or key_str[0] != 'P':
-                continue
-            hostname = key_str[2:] if len(key_str) > 2 else key_str
+            hostname, _, origin_attributes = key_bytes.decode('utf-8', 'backslashreplace').partition('^')
 
             value_bytes = rec[self._HSTS_VALUE_OFFSET:]
-            m = self._HSTS_VALUE_RE.search(value_bytes)
+            m = self._HSTS_VALUE_RE.match(value_bytes)
             if not m:
+                log.warning(f' - Could not read the HSTS value for {hostname}: {value_bytes!r}')
                 continue
             expiry_ms = int(m.group(1))
             state = int(m.group(2))
@@ -841,10 +849,16 @@ class Firefox(WebBrowser):
                 interpretation_parts.append('includeSubdomains=true')
             else:
                 interpretation_parts.append('includeSubdomains=false')
-            if state == 2:
-                interpretation_parts.append('state=2 (HSTS via header + includeSubdomains)')
+            if state == self._HSTS_STATE_KNOCKOUT:
+                value = 'Not enforced'
+                interpretation_parts.append("state=2 (overrides Firefox's built-in HSTS list)")
             else:
+                value = 'Enforced'
                 interpretation_parts.append(f'state={state}')
+            last_accessed = datetime.date(1970, 1, 1) + datetime.timedelta(days=last_accessed_day)
+            interpretation_parts.append(f'last accessed on {last_accessed} (UTC day)')
+            if origin_attributes:
+                interpretation_parts.append(f'originAttributes=^{urllib.parse.unquote(origin_attributes)}')
 
             # No creation ts in HSTS records; use file mtime as a soft observed-at.
             try:
@@ -860,15 +874,17 @@ class Firefox(WebBrowser):
                 url=hostname,
                 timestamp=observed,
                 key='HSTS',
-                value='Enforced',
+                value=value,
                 interpretation='; '.join(interpretation_parts),
             )
             item.row_type = 'site setting (HSTS)'
             item.name = 'HSTS'
-            item.value = 'Enforced'
+            item.value = value
             item.source_item = source_item
             results.append(item)
 
+        if damaged:
+            log.warning(f' - {damaged} damaged records in {filename} were skipped')
         self.parsed_artifacts.extend(results)
         return len(results)
 
@@ -1864,19 +1880,23 @@ class Firefox(WebBrowser):
         finally:
             conn.close()
 
-    # bounce-tracking-protection.sqlite.sites.entryType from BounceTrackingProtectionStorage.sys.mjs.
+    # bounce-tracking-protection.sqlite.sites.entryType: EntryType in
+    # BounceTrackingProtectionStorage.h.
     _BOUNCE_ENTRY_TYPES = {
-        0: 'User activation',
-        1: 'Bounce tracker',
+        0: 'Bounce tracker',
+        1: 'User activation',
     }
 
-    # protections.sqlite.events.type from the content-blocking telemetry categories.
+    # protections.sqlite.events.type: the _ID constants in nsITrackingDBService.idl.
     _PROTECTION_EVENT_TYPES = {
+        0: 'Other cookie',
         1: 'Tracking content',
         2: 'Tracking cookie',
-        3: 'Fingerprinter',
-        4: 'Cryptominer',
+        3: 'Cryptominer',
+        4: 'Fingerprinter',
         5: 'Social tracker',
+        6: 'Suspicious fingerprinter',
+        7: 'Bounce tracker',
     }
 
     def get_bounce_tracking(self, path, database='bounce-tracking-protection.sqlite'):

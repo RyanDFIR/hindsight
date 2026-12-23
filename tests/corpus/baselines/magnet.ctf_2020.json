@@ -10,7 +10,7 @@
     "chrome:history:page_visited": 516,
     "chrome:indexeddb:entry": 2384,
     "chrome:local_storage:entry": 880,
-    "chrome:login_item:entry": 29,
+    "chrome:login_item:entry": 28,
     "chrome:ntp:top_site": 3,
     "chrome:omnibox:shortcut": 39,
     "chrome:preferences:entry": 50,
@@ -725,20 +725,20 @@
     },
     "chrome:login_item:entry": {
       "keys": {
-        "data_type": 29,
-        "datetime": 29,
-        "interpretation": 29,
-        "message": 29,
-        "name": 29,
-        "parser": 29,
-        "profile": 29,
-        "source_item": 29,
-        "source_long": 29,
-        "source_short": 29,
-        "timestamp_desc": 29,
-        "url": 29,
-        "usage_count": 29,
-        "value": 29
+        "data_type": 28,
+        "datetime": 28,
+        "interpretation": 28,
+        "message": 28,
+        "name": 28,
+        "parser": 28,
+        "profile": 28,
+        "source_item": 28,
+        "source_long": 28,
+        "source_short": 28,
+        "timestamp_desc": 28,
+        "url": 28,
+        "usage_count": 28,
+        "value": 28
       },
       "max_len": {
         "data_type": 23,
@@ -768,7 +768,7 @@
         "url": 28,
         "value": 31
       },
-      "rows": 29
+      "rows": 28
     },
     "chrome:ntp:top_site": {
       "keys": {
@@ -1448,7 +1448,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T03:27:30Z",
+    "generated_utc": "2026-12-23T18:56:49Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1545,7 +1545,7 @@
           "unparsed_sources": 0
         },
         "Login Data": {
-          "count": 29,
+          "count": 28,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -1639,5 +1639,5 @@
     }
   },
   "root": "magnet.ctf_2020",
-  "total_records": 17428
+  "total_records": 17427
 }
