@@ -20,6 +20,7 @@ class ArtifactLocationProtocol(typing.Protocol):
         raise NotImplementedError()
 
 
+
 class HasRecordLocationProtocol(typing.Protocol):
     @property
     def record_location(self) -> ArtifactLocationProtocol:
