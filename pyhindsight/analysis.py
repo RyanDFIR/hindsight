@@ -665,7 +665,7 @@ class HindsightEncoder(json.JSONEncoder):
 
             # Only the v3 schema records a time; base_encoder dates the others to the epoch.
             item['timestamp_desc'] = ('Not a time' if obj.timestamp is None else
-                                      'Thumbnail Updated' if item.get('last_forced') is None else 'Thumbnail Requested')
+                                      'Last Updated' if item.get('last_forced') is None else 'Thumbnail Requested')
             item['data_type'] = 'chrome:ntp:top_site'
             item['source_long'] = 'Chrome Top Sites'
             item['message'] = HindsightEncoder.tile_message(

@@ -111,7 +111,7 @@ class TestTopSites(TopSitesTests):
         self.assertEqual(datetime.datetime(2017, 9, 7, 15, 47, 56, 14060, tzinfo=UTC), requested.timestamp)
         self.assertEqual({'rank=-1 (forced)'}, {updated.value, requested.value})
         updated, requested = (json.loads(json.dumps(r, cls=HindsightEncoder)) for r in (updated, requested))
-        self.assertEqual(('Thumbnail Updated', 'Thumbnail Requested'),
+        self.assertEqual(('Last Updated', 'Thumbnail Requested'),
                          (updated['timestamp_desc'], requested['timestamp_desc']))
         # Forced URLs are not in the most-visited list.
         self.assertEqual('Page Chrome wanted a thumbnail of "A" (https://a.example/) [rank=-1 (forced)]',

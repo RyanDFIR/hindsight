@@ -1666,12 +1666,13 @@ class Chrome(WebBrowser):
         not with Chrome's, so the columns are read from the table:
 
         - v3 (deprecated, razed by Chrome since 2022): table `thumbnails`, with
-          `redirects` and `last_updated`, the time Chrome last stored a thumbnail of the
-          page. This is the only schema with a time; it is not a visit time. It can also
-          hold "forced" URLs, which are not in the most-visited list: Chrome asked for a
-          thumbnail of the page (to draw its New Tab Page tile, for one), so it will take
-          one the next time the page is visited. Their rank is -1 and `last_forced` is
-          when Chrome last asked. Each gets a second row, at that time.
+          `redirects` and `last_updated`, when Chrome last took a thumbnail of the page or,
+          for a row with none, a time it filled in. Only this schema has times, and
+          neither is a visit time. It can also hold "forced" URLs, which are not in the
+          most-visited list: Chrome asked for a thumbnail of the page (to draw its New Tab
+          Page tile, for one), so it will take one the next time the page is visited. Their
+          rank is -1 and `last_forced` is when Chrome last asked. Each gets a second row,
+          at that time.
         - v4: table `top_sites(url, url_rank, title, redirects)`.
         - v5: table `top_sites(url, url_rank, title)`.
 
