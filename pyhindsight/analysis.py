@@ -664,12 +664,14 @@ class HindsightEncoder(json.JSONEncoder):
             item = HindsightEncoder.base_encoder(obj)
 
             # Only the v3 schema records a time; base_encoder dates the others to the epoch.
-            item['timestamp_desc'] = 'Thumbnail Updated' if obj.timestamp is not None else 'Not a time'
+            item['timestamp_desc'] = ('Not a time' if obj.timestamp is None else
+                                      'Last Updated' if item.get('last_forced') is None else 'Thumbnail Requested')
             item['data_type'] = 'chrome:ntp:top_site'
             item['source_long'] = 'Chrome Top Sites'
-            item['message'] = HindsightEncoder.tile_message('Most visited site', item)
+            item['message'] = HindsightEncoder.tile_message(
+                'Page Chrome wanted a thumbnail of' if item.get('forced') else 'Most visited site', item)
 
-            for key in ('name', 'value', 'row_type', 'last_updated'):
+            for key in ('name', 'value', 'row_type', 'last_updated', 'last_forced'):
                 item.pop(key, None)
             return item
 

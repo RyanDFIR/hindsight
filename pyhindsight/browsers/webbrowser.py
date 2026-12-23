@@ -1714,36 +1714,50 @@ class WebBrowser(object):
 
         Only the oldest schema (v3, the `thumbnails` table) has a time; on later ones the
         timestamp is None and the row sorts after every timed row in the Timeline.
+
+        That schema also holds "forced" URLs, which Chrome wanted a thumbnail of but which
+        are not in the list. The time it asked, last_forced, goes on a row of its own.
         """
         def __init__(self, profile, url, title, rank, redirects=None, last_updated=None,
-                     unreadable_last_updated=None, interpretation=None):
+                     unreadable_last_updated=None, interpretation=None, forced=False,
+                     last_forced=None, unreadable_last_forced=None):
             super(WebBrowser.TopSiteItem, self).__init__(
-                'top site', timestamp=last_updated, profile=profile, url=url, name=title,
-                value=self.summary(rank, redirects, unreadable_last_updated), interpretation=interpretation)
+                'top site' if last_forced is None else 'top site (thumbnail requested)',
+                timestamp=last_updated if last_forced is None else last_forced,
+                profile=profile, url=url, name=title,
+                value=self.summary(rank, redirects, unreadable_last_updated, forced, unreadable_last_forced),
+                interpretation=interpretation)
             self.title = title
             self.rank = rank
             self.redirects = redirects
             self.last_updated = last_updated
             self.unreadable_last_updated = unreadable_last_updated
+            self.forced = forced or None
+            self.last_forced = last_forced
+            self.unreadable_last_forced = unreadable_last_forced
 
         @staticmethod
-        def summary(rank, redirects, unreadable_last_updated=None):
+        def summary(rank, redirects, unreadable_last_updated=None, forced=False, unreadable_last_forced=None):
             """The row's fields on one line, for outputs with a single value column.
 
             For example: rank=0, redirects=https://gmail.com/ https://mail.google.com/mail/.
-            Labeled with the JSONL field names. A rank of -1 (a URL not yet ranked) says so.
+            Labeled with the JSONL field names. A rank of -1 (a URL not yet ranked, or a
+            forced one) says so.
             A rank that is not an integer (a REAL or TEXT in a damaged database) is shown
             as Python writes it, quotes and all, so the rest of the row is still kept.
             """
             parts = []
             if isinstance(rank, int) and not isinstance(rank, bool):
-                parts.append(f'rank={rank}' + (' (unranked)' if rank == -1 else ''))
+                parts.append(f'rank={rank}' + (
+                    '' if rank != -1 else ' (forced)' if forced else ' (unranked)'))
             elif rank is not None:
                 parts.append(f'rank={rank!r}')
             if redirects is not None:
                 parts.append(f'redirects={redirects}')
             if unreadable_last_updated is not None:
                 parts.append(f'unreadable_last_updated={unreadable_last_updated!r}')
+            if unreadable_last_forced is not None:
+                parts.append(f'unreadable_last_forced={unreadable_last_forced!r}')
             return ', '.join(parts) or None
 
     class NtpCustomLinkItem(HistoryItem):
