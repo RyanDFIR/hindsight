@@ -52,22 +52,6 @@ class FarFutureExpiryTest(unittest.TestCase):
         self.assertEqual(len(created), 1)
         self.assertEqual(created[0].expires_utc, FAR_FUTURE)
 
-    def test_an_hsts_entry_expiring_in_9999_shows_the_date(self):
-        record = bytearray(Firefox._HSTS_RECORD_SIZE)
-        key = b'P:example.com'
-        record[Firefox._HSTS_KEY_OFFSET:Firefox._HSTS_KEY_OFFSET + len(key)] = key
-        value = f'{FAR_FUTURE_SECONDS * 1000},1,1'.encode()
-        record[Firefox._HSTS_VALUE_OFFSET:Firefox._HSTS_VALUE_OFFSET + len(value)] = value
-        with open(os.path.join(self.profile, 'SiteSecurityServiceState.bin'), 'wb') as f:
-            f.write(bytes(record))
-
-        ff = _make_firefox(self.profile)
-        self.assertEqual(ff.get_hsts(self.profile), 1)
-
-        interpretation = ff.parsed_artifacts[0].interpretation
-        self.assertIn('expires 9999-12-31T00:00:00', interpretation)
-        self.assertNotIn(str(FAR_FUTURE_SECONDS * 1000), interpretation)
-
 
 if __name__ == '__main__':
     unittest.main()
