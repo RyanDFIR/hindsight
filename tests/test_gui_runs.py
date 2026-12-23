@@ -53,12 +53,15 @@ class TestRuns(unittest.TestCase):
         con.close()
         return os.path.dirname(profile)
 
-    def run_case(self, name):
-        log_path = os.path.join(self.tmp, f'{name}.log')
-        status, _ = call('POST', '/run', form={
+    def post(self, name, log_path):
+        return call('POST', '/run', form={
             'csrf_token': hindsight_gui.CSRF_TOKEN, 'profile_path': self.case(name), 'cache_path': '',
             'browser_type': '', 'timezone': 'UTC', 'log_path': log_path,
             'temp_dir': os.path.join(self.tmp, 'temp'), 'log_level': 'info'})
+
+    def run_case(self, name):
+        log_path = os.path.join(self.tmp, f'{name}.log')
+        status, _ = self.post(name, log_path)
         self.assertIn(status, (302, 303))  # it depends on the HTTP version
         return log_path
 
@@ -101,6 +104,15 @@ class TestRuns(unittest.TestCase):
         for link in links():
             with self.subTest(link=link):
                 self.assertEqual(200, call('GET', link)[0])
+
+    def test_a_run_that_cannot_open_its_log_keeps_the_last_results(self):
+        self.run_case('case-a')
+        run_id = hindsight_gui.run_id
+        status, body = self.post('case-b', os.path.join(self.tmp, 'no such folder', 'b.log'))
+        self.assertEqual(400, status)
+        self.assertIn('Could not open the log file', body)
+        self.assertEqual(run_id, hindsight_gui.run_id)
+        self.assertEqual({'https://case-a.example/'}, self.exported_urls())
 
     def test_opening_the_form_keeps_the_results(self):
         # Any web page can make the browser request the form, with an image tag for one.

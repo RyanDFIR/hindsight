@@ -166,19 +166,17 @@ def main_screen():
 def do_run():
     # A new session here, not in main_screen: the browser's Back button shows the form again
     # without asking for it, so a second run could otherwise add to the first one's records.
-    global analysis_session, run_id
-    analysis_session = AnalysisSession()
-    run_id = secrets.token_urlsafe(8)
+    session = AnalysisSession()
 
     # Get user selections from the UI
     ui_selected_decrypts = bottle.request.forms.getall('selected_decrypts')
-    analysis_session.selected_plugins = bottle.request.forms.getall('selected_plugins')
-    analysis_session.input_path = bottle.request.forms.get('profile_path')  # TODO: refactor bottle name
-    analysis_session.cache_path = bottle.request.forms.get('cache_path')
+    session.selected_plugins = bottle.request.forms.getall('selected_plugins')
+    session.input_path = bottle.request.forms.get('profile_path')  # TODO: refactor bottle name
+    session.cache_path = bottle.request.forms.get('cache_path')
     # Empty value = "Auto-detect" (per-profile detection); anything else forces an override.
     browser_type = bottle.request.forms.get('browser_type')
-    analysis_session.browser_type = browser_type if browser_type else None
-    analysis_session.timezone = bottle.request.forms.get('timezone')
+    session.browser_type = browser_type if browser_type else None
+    session.timezone = bottle.request.forms.get('timezone')
     # A relative path in the form is taken from beside the exe when packaged, and from
     # the directory the server was started in otherwise. See default_work_dir().
     base_dir = default_work_dir()
@@ -186,20 +184,28 @@ def do_run():
     log_path = bottle.request.forms.get('log_path')
     if not os.path.isabs(log_path):
         log_path = os.path.join(base_dir, log_path)
-    analysis_session.log_path = log_path
+    session.log_path = log_path
 
     # SQLite databases are always copied before opening; see utils.open_sqlite_db.
-    analysis_session.no_copy = False
+    session.no_copy = False
 
     temp_dir = bottle.request.forms.get('temp_dir', 'hindsight-temp')
     if not os.path.isabs(temp_dir):
         temp_dir = os.path.join(base_dir, temp_dir)
-    analysis_session.temp_dir = temp_dir
+    session.temp_dir = temp_dir
 
     # Set up logging. Shared with the CLI so the two cannot drift; see
     # pyhindsight.logging_setup.
     log_level = bottle.request.forms.get('log_level', DEFAULT_LOG_LEVEL)
-    configure_logging(analysis_session.log_path, log_level, extra_loggers=(__name__,))
+    try:
+        configure_logging(session.log_path, log_level, extra_loggers=(__name__,))
+    except OSError as e:
+        bottle.abort(400, f'Could not open the log file: {e}. Nothing was run.')
+
+    # Only now, so that a run which can't start leaves the last one's results in place.
+    global analysis_session, run_id
+    analysis_session, run_id = session, secrets.token_urlsafe(8)
+
     log = logging.getLogger(__name__)
     # Suppress ResourceWarning spam from long-running GUI sessions.
     warnings.filterwarnings("ignore", category=ResourceWarning)
@@ -210,23 +216,23 @@ def do_run():
         .format(pyhindsight.__version__) + '#' * 80)
 
     if 'windows' in ui_selected_decrypts:
-        analysis_session.available_decrypts['windows'] = 1
+        session.available_decrypts['windows'] = 1
     else:
-        analysis_session.available_decrypts['windows'] = 0
+        session.available_decrypts['windows'] = 0
 
     if 'mac' in ui_selected_decrypts:
-        analysis_session.available_decrypts['mac'] = 1
+        session.available_decrypts['mac'] = 1
     else:
-        analysis_session.available_decrypts['mac'] = 0
+        session.available_decrypts['mac'] = 0
 
     if 'linux' in ui_selected_decrypts:
-        analysis_session.available_decrypts['linux'] = 1
+        session.available_decrypts['linux'] = 1
     else:
-        analysis_session.available_decrypts['linux'] = 0
+        session.available_decrypts['linux'] = 0
 
-    run_status = analysis_session.run()
+    run_status = session.run()
     if run_status:
-        analysis_session.run_plugins()
+        session.run_plugins()
     else:
         print("error :(")
         return bottle.redirect(f'/error?run={run_id}')
