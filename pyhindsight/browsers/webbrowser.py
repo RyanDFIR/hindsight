@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -25,6 +26,9 @@ from pyhindsight import utils
 from pyhindsight.artifact_filter import ArtifactFilter
 
 log = logging.getLogger(__name__)
+
+# A cookie's host and path, with no scheme: ".example.com/", "www.example.com".
+_BARE_HOST_RE = re.compile(r'\.?\w[\w-]*(\.[\w-]+)*\.?(/|$)')
 
 # Per-artifact outcomes that are not record counts. A count is always a count:
 # "couldn't read this" and "read it, found nothing" have to stay distinguishable.
@@ -1343,28 +1347,21 @@ class WebBrowser(object):
             # origins combined, so split them into two.
             # Example from Preferences (3pcd_heuristics_grants):
             #   "https://[*.]lnkd.in,https://[*.]linkedin.com"
-            artifact_urls = artifact.url.split(',')
+            # Many other URLs have a comma in them, so a later piece is only used if it is a
+            # URL too: the rest of "https://a.example/?ids=1,sy4z,x.5" names no hosts.
+            first, *others = artifact.url.split(',')
 
-            for artifact_url in artifact_urls:
-                # Some artifact "URLs" will be in invalid forms, which urllib (rightly)
-                # won't parse. Modify these URLs so they will parse properly.
-                # Examples:
-                #   Cookie: ".example.com",
-                #   Preferences (cookie_controls_metadata): "https://[*.]example.com"
-                prefixes = ('.', 'https://[*.]', 'http://[*.]')
+            # A cookie's "URL" is its host and path (".example.com/", "www.example.com/a"),
+            # with no scheme, which urllib reads as a path and returns no hostname for.
+            if _BARE_HOST_RE.match(first):
+                first = 'https://' + first.removeprefix('.')
 
-                for prefix in prefixes:
+            for artifact_url in (first, *(other for other in others if '://' in other)):
+                # urllib (rightly) won't parse the wildcard in some Preferences "URLs".
+                # Example (cookie_controls_metadata): "https://[*.]example.com"
+                for prefix in ('https://[*.]', 'http://[*.]'):
                     if artifact_url.startswith(prefix):
                         artifact_url = 'https://' + artifact_url[len(prefix):]
-
-                # A host-only cookie's host_key is a bare host ("www.example.com") with no
-                # scheme and no leading dot, which urllib reads as a path and returns no
-                # hostname for. Values with any ':' (schemes, "about:blank") are left alone.
-                if ':' not in artifact_url and artifact_url and not artifact_url.startswith('/'):
-                    artifact_url = 'https://' + artifact_url
-
-                if artifact_url.endswith(',*'):
-                    artifact_url = artifact_url[:-2]
 
                 try:
                     hostname = urllib.parse.urlparse(artifact_url).hostname
