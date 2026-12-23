@@ -34,7 +34,7 @@ class TestHsts(FirefoxProfile):
     def rows(self, *slots):
         with open(os.path.join(self.path, 'SiteSecurityServiceState.bin'), 'wb') as f:
             f.write(b''.join(slots))
-        self.count = self.firefox.get_hsts(self.path)
+        self.result = self.firefox.get_hsts(self.path)
         return self.firefox.parsed_artifacts
 
     def test_a_record(self):
@@ -53,6 +53,16 @@ class TestHsts(FirefoxProfile):
         row, = self.rows(slot('a.example', '0,2,0'))
         self.assertEqual('Not enforced', row.value)
         self.assertIn("state=2 (overrides Firefox's built-in HSTS list)", row.interpretation)
+        # An expiry of 0 is never, not 1970.
+        self.assertIn('never expires; ', row.interpretation)
+        self.assertNotIn('1970', row.interpretation)
+
+    def test_values_firefox_would_not_accept(self):
+        bad = ('1743501578879,3,1', '1743501578879,1,1junk', '1743501578879,1', '1743501578879,1,2', 'x')
+        rows = self.rows(*(slot(f'{n}.example', value) for n, value in enumerate(bad)),
+                         slot('a.example', '1743501578879,1,1,2'))
+        self.assertEqual(['a.example'], [row.url for row in rows])
+        self.assertEqual((1, len(bad)), (self.result.count, self.result.unparsed_records))
 
     def test_an_expiry_in_9999_shows_the_date(self):
         # fromtimestamp raises OSError for this on Windows.
@@ -71,7 +81,8 @@ class TestHsts(FirefoxProfile):
             rows = self.rows(b'\0' * 286, slot('unset.example', '0,0,0'), bytes(damaged),
                              slot('a.example', '1743501578879,1,1'), b'cut short')
         self.assertEqual(['a.example'], [row.url for row in rows])
-        self.assertEqual(1, self.count)
+        # The unused and unset records are not failures.
+        self.assertEqual((1, 1), (self.result.count, self.result.unparsed_records))
         self.assertIn('1 damaged records', ''.join(logs.output))
 
 

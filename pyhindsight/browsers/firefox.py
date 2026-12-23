@@ -777,8 +777,9 @@ class Firefox(WebBrowser):
     # security/manager/ssl/data_storage/src/lib.rs. A 286-byte slot, all big-endian:
     # checksum[0:2], score[2:4], last accessed[4:6] (days since 1970), key[6:262] (null
     # padded: the host, then ^ and the origin attributes if it has any), value[262:286] as
-    # `<expiry_ms>,<state>,<include subdomains>`. In a slot in use the 16-bit words XOR to
-    # 0, and neither the score nor the day is 0.
+    # `<expiry_ms>,<state>,<include subdomains>`, and in some versions a fourth, unused
+    # number. An expiry of 0 is never. In a slot in use the 16-bit words XOR to 0, and
+    # neither the score nor the day is 0.
     _HSTS_RECORD_SIZE = 286
     _HSTS_KEY_OFFSET = 6
     _HSTS_KEY_MAX = 256
@@ -786,7 +787,8 @@ class Firefox(WebBrowser):
     # SecurityPropertyState in nsSiteSecurityService.h. A knockout turns off a host that is
     # on Firefox's built-in (preloaded) HSTS list.
     _HSTS_STATE_KNOCKOUT = 2
-    _HSTS_VALUE_RE = re.compile(rb'(\d+),(\d+),(\d+)')
+    # As strict as ParseHSTSState in nsSiteSecurityService.cpp.
+    _HSTS_VALUE_RE = re.compile(rb'(\d+),([012]),([01])(?:,\d+)?')
 
     def get_hsts(self, path, filename='SiteSecurityServiceState.bin'):
         results = []
@@ -806,6 +808,7 @@ class Firefox(WebBrowser):
         source_item = utils.relpath(full_path, self.profile_path)
         n_records = len(blob) // self._HSTS_RECORD_SIZE
         damaged = 0
+        unparsed = ParseFailures('HSTS')
         for i in range(n_records):
             rec = blob[i * self._HSTS_RECORD_SIZE:(i + 1) * self._HSTS_RECORD_SIZE]
 
@@ -820,10 +823,10 @@ class Firefox(WebBrowser):
             key_bytes = key_bytes.split(b'\x00', 1)[0]
             hostname, _, origin_attributes = key_bytes.decode('utf-8', 'backslashreplace').partition('^')
 
-            value_bytes = rec[self._HSTS_VALUE_OFFSET:]
-            m = self._HSTS_VALUE_RE.match(value_bytes)
+            value_bytes = rec[self._HSTS_VALUE_OFFSET:].rstrip(b'\x00')
+            m = self._HSTS_VALUE_RE.fullmatch(value_bytes)
             if not m:
-                log.warning(f' - Could not read the HSTS value for {hostname}: {value_bytes!r}')
+                unparsed.record(hostname, f'value {value_bytes!r} is not one Firefox would accept')
                 continue
             expiry_ms = int(m.group(1))
             state = int(m.group(2))
@@ -844,7 +847,7 @@ class Firefox(WebBrowser):
             except (OSError, OverflowError, ValueError):
                 expiry_str = str(expiry_ms)
 
-            interpretation_parts = [f'expires {expiry_str}']
+            interpretation_parts = [f'expires {expiry_str}' if expiry_ms else 'never expires']
             if include_subdomains:
                 interpretation_parts.append('includeSubdomains=true')
             else:
@@ -883,10 +886,9 @@ class Firefox(WebBrowser):
             item.source_item = source_item
             results.append(item)
 
-        if damaged:
-            log.warning(f' - {damaged} damaged records in {filename} were skipped')
+        unparsed.record_batch(filename, f'{damaged} damaged records were skipped', damaged)
         self.parsed_artifacts.extend(results)
-        return len(results)
+        return unparsed.result(len(results))
 
     @staticmethod
     def _parse_prefs_value(raw):
