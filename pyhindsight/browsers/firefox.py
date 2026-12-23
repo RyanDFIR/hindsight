@@ -2371,6 +2371,7 @@ class Firefox(WebBrowser):
 
     def get_cache(self, cache_entries_dir):
         results = []
+        unparsed = ParseFailures('Cache')
         log.info(f'Cache items from {cache_entries_dir}:')
 
         try:
@@ -2394,7 +2395,7 @@ class Firefox(WebBrowser):
             try:
                 staged = self._stage_file(path)
             except OSError as e:
-                log.warning(f' - Could not copy cache entry {path}: {e}')
+                unparsed.source(path, e)
                 skipped += 1
                 continue
             try:
@@ -2408,6 +2409,7 @@ class Firefox(WebBrowser):
                     except OSError:
                         pass
             if parsed is None:
+                unparsed.record(path, 'unparseable cache2 entry')
                 skipped += 1
                 continue
 
@@ -2495,7 +2497,7 @@ class Firefox(WebBrowser):
                 log.info(f'   - Recovery breakdown: {breakdown}')
 
         self.parsed_artifacts.extend(results)
-        return len(results)
+        return unparsed.result(len(results))
 
     @staticmethod
     def _decode_origin_folder(name):

@@ -70,7 +70,9 @@ class FirefoxTempCopyTests(unittest.TestCase):
             self.assertEqual(ff.get_extensions(profile_dir), 1)
             self.assertEqual(ff.get_hsts(profile_dir), 0)
             self.assertEqual(ff.get_bookmark_backups(profile_dir).count, 1)
-            self.assertEqual(ff.get_cache(cache_dir), 1)
+            res = ff.get_cache(cache_dir)
+            self.assertEqual(res.count, 1)
+            self.assertFalse(res.is_partial)
 
             copied = os.listdir(ff.copy_dir())
             basenames = {name.split('_', 1)[1] for name in copied if '_' in name}
@@ -93,7 +95,9 @@ class FirefoxTempCopyTests(unittest.TestCase):
             self.assertEqual(ff.get_extensions(profile_dir), 1)
             self.assertEqual(ff.get_hsts(profile_dir), 0)
             self.assertEqual(ff.get_bookmark_backups(profile_dir).count, 1)
-            self.assertEqual(ff.get_cache(cache_dir), 1)
+            res = ff.get_cache(cache_dir)
+            self.assertEqual(res.count, 1)
+            self.assertFalse(res.is_partial)
 
             staged = utils.stage_file(ff, os.path.join(profile_dir, 'prefs.js'))
             self.assertEqual(staged, os.path.join(profile_dir, 'prefs.js'))
@@ -167,3 +171,29 @@ def test_stage_file_removes_partial_on_error(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         utils.stage_file(browser, str(src))
     assert list(copy_dir.iterdir()) == []
+
+def test_get_cache_records_copy_and_parse_failures(tmp_path, monkeypatch):
+    profile = tmp_path / "profile"
+    entries = profile / "cache2" / "entries"
+    entries.mkdir(parents=True)
+    bad_copy = entries / "copy_fail"
+    bad_copy.write_bytes(b"x")
+    bad_parse = entries / "corrupt"
+    bad_parse.write_bytes(b"not a valid cache2 entry")
+    good = entries / "good"
+    good.write_bytes(_make_cache2_entry("https://example.com/ok"))
+
+    ff = Firefox(str(profile), temp_dir=str(tmp_path / "tmp"), no_copy=False)
+    orig_stage = ff._stage_file
+
+    def maybe_fail(path):
+        if os.path.basename(path) == "copy_fail":
+            raise OSError("permission denied")
+        return orig_stage(path)
+
+    monkeypatch.setattr(ff, "_stage_file", maybe_fail)
+    res = ff.get_cache(str(entries))
+    assert res.count == 1
+    assert res.unparsed_sources == 1
+    assert res.unparsed_records == 1
+    assert res.is_partial is True
