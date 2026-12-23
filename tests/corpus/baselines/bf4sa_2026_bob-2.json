@@ -13,7 +13,7 @@
     "chrome:history:page_visited": 545,
     "chrome:indexeddb:entry": 9228,
     "chrome:local_storage:entry": 10495,
-    "chrome:login_item:entry": 13,
+    "chrome:login_item:entry": 12,
     "chrome:ntp:top_site": 11,
     "chrome:omnibox:prediction": 131,
     "chrome:omnibox:shortcut": 13,
@@ -889,20 +889,20 @@
     },
     "chrome:login_item:entry": {
       "keys": {
-        "data_type": 13,
-        "datetime": 13,
-        "interpretation": 13,
-        "message": 13,
-        "name": 13,
-        "parser": 13,
-        "profile": 13,
-        "source_item": 13,
-        "source_long": 13,
-        "source_short": 13,
-        "timestamp_desc": 13,
-        "url": 13,
-        "usage_count": 13,
-        "value": 13
+        "data_type": 12,
+        "datetime": 12,
+        "interpretation": 12,
+        "message": 12,
+        "name": 12,
+        "parser": 12,
+        "profile": 12,
+        "source_item": 12,
+        "source_long": 12,
+        "source_short": 12,
+        "timestamp_desc": 12,
+        "url": 12,
+        "usage_count": 12,
+        "value": 12
       },
       "max_len": {
         "data_type": 23,
@@ -922,17 +922,17 @@
         "data_type": 23,
         "datetime": 32,
         "interpretation": 42,
-        "message": 91,
-        "name": 0,
+        "message": 93,
+        "name": 4,
         "profile": 16,
         "source_item": 10,
         "source_long": 13,
         "source_short": 7,
         "timestamp_desc": 9,
-        "url": 31,
+        "url": 38,
         "value": 11
       },
-      "rows": 13
+      "rows": 12
     },
     "chrome:ntp:top_site": {
       "keys": {
@@ -1967,7 +1967,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T03:27:18Z",
+    "generated_utc": "2026-12-23T22:46:21Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -2445,5 +2445,5 @@
     }
   },
   "root": "bf4sa_2026_bob-2",
-  "total_records": 80432
+  "total_records": 80431
 }

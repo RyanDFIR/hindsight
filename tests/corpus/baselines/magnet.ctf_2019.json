@@ -8,7 +8,7 @@
     "chrome:history:page_visited": 594,
     "chrome:indexeddb:entry": 76,
     "chrome:local_storage:entry": 554,
-    "chrome:login_item:entry": 2,
+    "chrome:login_item:entry": 1,
     "chrome:ntp:top_site": 2,
     "chrome:omnibox:shortcut": 3,
     "chrome:preferences:entry": 56,
@@ -616,50 +616,50 @@
     },
     "chrome:login_item:entry": {
       "keys": {
-        "data_type": 2,
-        "datetime": 2,
-        "interpretation": 2,
-        "message": 2,
-        "name": 2,
-        "parser": 2,
-        "profile": 2,
-        "source_item": 2,
-        "source_long": 2,
-        "source_short": 2,
-        "timestamp_desc": 2,
-        "url": 2,
-        "usage_count": 2,
-        "value": 2
+        "data_type": 1,
+        "datetime": 1,
+        "interpretation": 1,
+        "message": 1,
+        "name": 1,
+        "parser": 1,
+        "profile": 1,
+        "source_item": 1,
+        "source_long": 1,
+        "source_short": 1,
+        "timestamp_desc": 1,
+        "url": 1,
+        "usage_count": 1,
+        "value": 1
       },
       "max_len": {
         "data_type": 23,
         "datetime": 32,
         "interpretation": 49,
-        "message": 103,
-        "name": 13,
+        "message": 79,
+        "name": 0,
         "profile": 73,
         "source_item": 10,
         "source_long": 13,
         "source_short": 7,
         "timestamp_desc": 9,
         "url": 46,
-        "value": 11
+        "value": 0
       },
       "median_len": {
         "data_type": 23,
         "datetime": 32,
-        "interpretation": 45,
-        "message": 91,
-        "name": 6,
+        "interpretation": 49,
+        "message": 79,
+        "name": 0,
         "profile": 73,
         "source_item": 10,
         "source_long": 13,
         "source_short": 7,
         "timestamp_desc": 9,
         "url": 46,
-        "value": 5
+        "value": 0
       },
-      "rows": 2
+      "rows": 1
     },
     "chrome:ntp:top_site": {
       "keys": {
@@ -1263,7 +1263,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T16:46:39Z",
+    "generated_utc": "2026-12-23T22:46:23Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1503,7 +1503,7 @@
           "unparsed_sources": 0
         },
         "Login Data": {
-          "count": 2,
+          "count": 1,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -1585,5 +1585,5 @@
     }
   },
   "root": "magnet.ctf_2019",
-  "total_records": 9798
+  "total_records": 9797
 }

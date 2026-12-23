@@ -101,6 +101,10 @@ class TestPasswordRowIsAlwaysEmitted(unittest.TestCase):
 class TestNeverSaveEntriesAreUnaffected(unittest.TestCase):
     """A "never save" entry has no password and must not gain a password row."""
 
+    # What Chrome 80 and later stores: "v10", a nonce and a tag, around an empty string.
+    # NULL and empty are for any version that stores one of those.
+    PASSWORD_VALUES = (b'v10' + bytes(range(1, 29)), None, b'')
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -111,13 +115,13 @@ class TestNeverSaveEntriesAreUnaffected(unittest.TestCase):
                          username_value TEXT, password_element TEXT, password_value BLOB,
                          date_created INTEGER, date_last_used INTEGER,
                          blacklisted_by_user INTEGER, times_used INTEGER)''')
-        con.execute('INSERT INTO logins VALUES (?,?,?,?,?,?,?,?,?,?)',
-                    ('https://example.test/login', '', '', '', '', None,
-                     CREATED, 0, 1, 0))
+        con.executemany('INSERT INTO logins VALUES (?,?,?,?,?,?,?,?,?,?)', [
+            ('https://example.test/login', '', '', '', '', value, CREATED, 0, 1, 0)
+            for value in self.PASSWORD_VALUES])
         con.commit()
         con.close()
 
-    def test_a_null_password_produces_no_password_row(self):
+    def test_there_is_no_password_row(self):
         rows = [item for item in _parse(self.tmp.name, 0)
                 if getattr(item, 'row_type', None) == 'login (password)']
         self.assertEqual([], rows)
@@ -125,7 +129,7 @@ class TestNeverSaveEntriesAreUnaffected(unittest.TestCase):
     def test_the_never_save_row_is_still_reported(self):
         rows = [item for item in _parse(self.tmp.name, 0)
                 if getattr(item, 'row_type', None) == 'login (never save)']
-        self.assertEqual(1, len(rows))
+        self.assertEqual(len(self.PASSWORD_VALUES), len(rows))
 
 
 if __name__ == '__main__':

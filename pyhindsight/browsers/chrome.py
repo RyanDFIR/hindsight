@@ -1237,8 +1237,9 @@ class Chrome(WebBrowser):
                 # along with the value on any machine without Windows decryption, so
                 # the same profile answered differently depending on the examiner's OS.
                 # Cookies and autofill already keep the row and mark it '<encrypted>';
-                # this is the same convention, not a new one.
-                if row.get('password_value') is not None:
+                # this is the same convention, not a new one. Not for a "never save" entry:
+                # Chrome stores an encrypted empty string for those, not NULL.
+                if row.get('password_value') is not None and row.get('blacklisted_by_user') != 1:
                     password = None
                     if self.available_decrypts['windows'] == 1:
                         try:
@@ -3347,8 +3348,10 @@ class Chrome(WebBrowser):
                 for account_item in list(account.keys()):
                     if account_item == 'accountcapabilities':
                         capability_string = ''
+                        # A Tribool (components/signin/public/identity_manager/tribool.h):
+                        # 1 is true, 0 is false and -1 is unknown.
                         for accountcapability, enabled in account[account_item].items():
-                            if enabled:
+                            if enabled == 1:
                                 capability_string += f'{translate_account_capabilities(accountcapability)}; '
                         append_pref("Account Capabilities", capability_string)
                         continue
