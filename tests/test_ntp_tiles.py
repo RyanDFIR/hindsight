@@ -96,6 +96,55 @@ class TestTopSites(TopSitesTests):
         self.assertIsNone(github.interpretation)
         self.assertIsNone(rows['https://golang.org/'].timestamp)
 
+    def forced(self, *times):
+        """The rows for one forced URL, with this last_updated and last_forced."""
+        self.make_db(SCHEMA_V3, 3, 'INSERT INTO thumbnails (url, url_rank, title, last_updated, last_forced) '
+                                   'VALUES (?, ?, ?, ?, ?)', [('https://a.example/', -1, 'A', *times)])
+        self.chrome.get_top_sites(self.tmp, 'Top Sites')
+        return self.chrome.parsed_artifacts
+
+    def test_v3_forced_url_has_a_row_for_each_time(self):
+        # From sans.dfir_2018_for500-stack: requested after the thumbnail was updated.
+        updated, requested = self.forced(13144629083489494, 13149272876014060)
+        self.assertEqual(('top site', 'top site (thumbnail requested)'), (updated.row_type, requested.row_type))
+        self.assertEqual(datetime.datetime(2017, 7, 15, 21, 51, 23, 489494, tzinfo=UTC), updated.timestamp)
+        self.assertEqual(datetime.datetime(2017, 9, 7, 15, 47, 56, 14060, tzinfo=UTC), requested.timestamp)
+        self.assertEqual({'rank=-1 (forced)'}, {updated.value, requested.value})
+        updated, requested = (json.loads(json.dumps(r, cls=HindsightEncoder)) for r in (updated, requested))
+        self.assertEqual(('Thumbnail Updated', 'Thumbnail Requested'),
+                         (updated['timestamp_desc'], requested['timestamp_desc']))
+        # Forced URLs are not in the most-visited list.
+        self.assertEqual('Page Chrome wanted a thumbnail of "A" (https://a.example/) [rank=-1 (forced)]',
+                         requested['message'])
+        self.assertTrue(requested['forced'])
+
+    def test_v3_forced_time_that_is_not_a_time(self):
+        row, = self.forced(0, 'x')
+        self.assertIsNone(row.timestamp)
+        self.assertEqual("rank=-1 (forced), unreadable_last_forced='x'", row.value)
+
+    def test_v3_ranked_url_is_not_forced(self):
+        self.make_db(SCHEMA_V3, 3, 'INSERT INTO thumbnails (url, url_rank, title, last_updated) VALUES (?, ?, ?, ?)',
+                     [('https://a.example/', 0, 'A', 13169242037310004)])
+        count, rows = self.parse()
+        self.assertEqual((1, 'rank=0'), (count, rows['https://a.example/'].value))
+        encoded = json.loads(json.dumps(rows['https://a.example/'], cls=HindsightEncoder))
+        self.assertNotIn('forced', encoded)
+        self.assertTrue(encoded['message'].startswith('Most visited site'))
+
+    def test_a_database_without_a_table_says_why(self):
+        self.make_db('CREATE TABLE other(a)', 5, 'INSERT INTO other VALUES (?)', [])
+        self.assertIsNone(self.chrome.get_top_sites(self.tmp, 'Top Sites'))
+        self.assertIn('no top_sites or thumbnails table', self.chrome.last_open_failure[1])
+
+    def test_unreadable_preferences_say_why(self):
+        for text, reason in (('\0\0', 'Expecting value'), ('[]', 'not a JSON object')):
+            with self.subTest(text=text), open(os.path.join(self.tmp, 'Preferences'), 'w') as f:
+                f.write(text)
+                f.flush()
+                self.assertIsNone(self.chrome.get_ntp_custom_links(self.tmp, 'Preferences'))
+                self.assertIn(reason, self.chrome.last_open_failure[1])
+
     def test_unranked_url(self):
         self.make_db(SCHEMA_V5, 5, 'INSERT INTO top_sites VALUES (?, ?, ?)', [('https://new.example/', -1, 'New')])
         _, rows = self.parse()

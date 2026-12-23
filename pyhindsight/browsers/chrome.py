@@ -1659,7 +1659,7 @@ class Chrome(WebBrowser):
         opened (seen on Chrome 158), so an empty or missing file says nothing about New Tab
         Page use. Removing a tile from the New Tab Page does not remove its URL from this
         list. url_rank is 0-based (rank=0 is the first tile); -1 marks a URL added but not
-        yet ranked. redirects, when kept, is the space-separated chain of URLs that led to
+        yet ranked, or in v3 a forced one (below). redirects, when kept, is the space-separated chain of URLs that led to
         the page.
 
         The schema has changed with the database's own version number (in its meta table),
@@ -1667,7 +1667,11 @@ class Chrome(WebBrowser):
 
         - v3 (deprecated, razed by Chrome since 2022): table `thumbnails`, with
           `redirects` and `last_updated`, the time Chrome last stored a thumbnail of the
-          page. This is the only schema with a time; it is not a visit time.
+          page. This is the only schema with a time; it is not a visit time. It can also
+          hold "forced" URLs, which are not in the most-visited list: Chrome asked for a
+          thumbnail of the page (to draw its New Tab Page tile, for one), so it will take
+          one the next time the page is visited. Their rank is -1 and `last_forced` is
+          when Chrome last asked. Each gets a second row, at that time.
         - v4: table `top_sites(url, url_rank, title, redirects)`.
         - v5: table `top_sites(url, url_rank, title)`.
 
@@ -1687,19 +1691,22 @@ class Chrome(WebBrowser):
                 table = 'top_sites' if 'top_sites' in tables else 'thumbnails' if 'thumbnails' in tables else None
                 if table is None:
                     log.warning(f' - No top_sites or thumbnails table in {database}')
+                    utils.note_open_failure(self, path, database, 'no top_sites or thumbnails table')
                     return None
                 columns = {row['name'] for row in conn.execute(f'PRAGMA table_info("{table}")')}
-                wanted = [c for c in ('url', 'url_rank', 'title', 'redirects', 'last_updated') if c in columns]
+                wanted = [c for c in ('url', 'url_rank', 'title', 'redirects', 'last_updated', 'last_forced')
+                          if c in columns]
                 cursor = conn.execute(f'SELECT {", ".join(wanted)} FROM "{table}" ORDER BY url_rank')
             except sqlite3.Error as e:
                 log.error(f' - Error reading {database}: {e}')
+                utils.note_open_failure(self, path, database, str(e))
                 return None
 
             # Rows read before a later read error still go out, so the driver can report
             # the artifact as partial instead of failed.
             try:
                 for row in cursor:
-                    results.append(self._top_site_item(row, source_item))
+                    results.extend(self._top_site_items(row, source_item))
             finally:
                 self.parsed_artifacts.extend(results)
         finally:
@@ -1707,31 +1714,43 @@ class Chrome(WebBrowser):
 
         return len(results)
 
-    def _top_site_item(self, row, source_item):
-        """Build one TopSiteItem from a Top Sites row."""
+    def _top_site_items(self, row, source_item):
+        """Build the TopSiteItems for a Top Sites row: one, or two if it has a forced time."""
         # Redirects are stored space-separated and kept as stored, except that a chain
         # of one that is just the URL itself is not repeated.
         redirects = row.get('redirects')
         if isinstance(redirects, str) and redirects.split() == [row.get('url')]:
             redirects = None
-        # An unreadable time stays empty rather than becoming the 1970 epoch, and the
-        # stored value is kept so it is not lost. quiet because the warning below says
-        # which row it was.
-        raw_time = row.get('last_updated')
-        last_updated = utils.to_datetime(
-            raw_time, self.timezone, quiet=True, none_if_unset=True, none_on_failure=True)
-        unreadable_time = None
-        if last_updated is None and raw_time not in (None, 0, 0xffffffffffffffff):
-            unreadable_time = raw_time
-            log.warning(f' - Top Sites row for {row.get("url")}: could not read '
-                        f'last_updated {raw_time!r}')
 
-        item = Chrome.TopSiteItem(
-            self.profile_path, row.get('url'), row.get('title'), row.get('url_rank'),
-            redirects=redirects, last_updated=last_updated,
-            unreadable_last_updated=unreadable_time)
-        item.source_item = source_item
-        return item
+        def read_time(column):
+            """The column's time, and its stored value if it isn't one."""
+            # An unreadable time stays empty rather than becoming the 1970 epoch, and the
+            # stored value is kept so it is not lost. quiet because the warning below says
+            # which row it was.
+            raw_time = row.get(column)
+            time = utils.to_datetime(raw_time, self.timezone, quiet=True, none_if_unset=True, none_on_failure=True)
+            if time is not None or raw_time in (None, 0, 0xffffffffffffffff):
+                return time, None
+            log.warning(f' - Top Sites row for {row.get("url")}: could not read {column} {raw_time!r}')
+            return None, raw_time
+
+        last_updated, unreadable_last_updated = read_time('last_updated')
+        last_forced, unreadable_last_forced = read_time('last_forced')
+        # Only v3 has the column. In it, -1 is the rank of forced URLs and no others.
+        forced = 'last_forced' in row and row.get('url_rank') == -1
+
+        def item(**time):
+            top_site = Chrome.TopSiteItem(
+                self.profile_path, row.get('url'), row.get('title'), row.get('url_rank'),
+                redirects=redirects, forced=forced, unreadable_last_updated=unreadable_last_updated,
+                unreadable_last_forced=unreadable_last_forced, **time)
+            top_site.source_item = source_item
+            return top_site
+
+        items = [item(last_updated=last_updated)]
+        if last_forced is not None:
+            items.append(item(last_forced=last_forced))
+        return items
 
     # Where Preferences keeps the "My shortcuts" tiles: desktop, then Android and iOS.
     # Source: components/ntp_tiles/pref_names.h.
@@ -1773,10 +1792,12 @@ class Chrome(WebBrowser):
                 prefs = json.load(f)
         except (OSError, ValueError) as e:
             log.error(f' - Error reading {preferences_file}: {e}')
+            utils.note_open_failure(self, path, preferences_file, str(e))
             return None
 
         if not isinstance(prefs, dict):
             log.error(f' - Error reading {preferences_file}: not a JSON object')
+            utils.note_open_failure(self, path, preferences_file, 'not a JSON object')
             return None
 
         def as_text(value):
