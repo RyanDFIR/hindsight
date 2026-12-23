@@ -1982,21 +1982,71 @@ class Chrome(WebBrowser):
                       f'origin); orders tab activity within a session, not a '
                       f'wall-clock time')
 
+    # Where Chrome kept its sessions before version 86 moved them to a Sessions folder: beside
+    # the other files of the profile. "App" is for installed web apps. True for a session
+    # file, False for a tab restore one.
+    PROFILE_SESSION_FILES = {
+        'Current Session': True, 'Last Session': True, 'Current Tabs': False, 'Last Tabs': False,
+        'Current App Session': True, 'Last App Session': True}
+
     def get_sessions(self, path, dir_name):
+        """The open and closed windows, tabs and their history, from Chrome's SNSS files.
+
+        Reads the Sessions folder and, from older Chromes, the files that were in the
+        profile itself. Those are read one at a time: Chrome then gave out window and tab
+        IDs from 1 in every run, so the same ID in two of them is not the same tab.
+        """
         results = []
         unparsed = ParseFailures('Sessions')
-
-        from pyhindsight.lib.ccl_chromium_reader.ccl_chromium_snss2 import SnssFile, SnssFileType, NavigationEntry
-        from pyhindsight.lib.ccl_chromium_reader.serialization_formats.ccl_easy_chromium_pickle import EasyPickleIterator
-        from pyhindsight.lib.page_state import parse_page_state
-
-        sessions_path = os.path.join(path, dir_name)
         log.info('Sessions (SNSS):')
-        log.info(f' - Reading from {sessions_path}')
 
-        if not os.path.isdir(sessions_path):
+        profile_files = [name for name in self.PROFILE_SESSION_FILES if os.path.isfile(os.path.join(path, name))]
+        sessions_path = os.path.join(path, dir_name)
+        duplicates = 0
+        if os.path.isdir(sessions_path):
+            log.info(f' - Reading from {sessions_path}')
+            files = [(os.path.join(sessions_path, name), name.startswith('Session_'))
+                     for name in sorted(os.listdir(sessions_path)) if name.startswith(('Session_', 'Tabs_'))]
+            rows, self.session_structure, duplicates = self._read_session_files(files, unparsed)
+            results.extend(rows)
+        elif not profile_files:
             log.error(f' - {sessions_path} is not a directory')
             return None
+
+        self.profile_session_structures = []
+        for name in profile_files:
+            log.info(f' - Reading from {os.path.join(path, name)}')
+            rows, structure, duplicates_here = self._read_session_files(
+                [(os.path.join(path, name), self.PROFILE_SESSION_FILES[name])], unparsed)
+            results.extend(rows)
+            duplicates += duplicates_here
+            if structure['windows']:
+                self.profile_session_structures.append({**structure, 'source_file': name})
+
+        # Collapsed duplicates are reported, not just silently dropped: without the
+        # number there is no way to tell a session with few navigations from one whose
+        # rows were mostly merged. (Firefox's sessionstore parser reports the same way.)
+        if duplicates:
+            log.info(f' - Collapsed {duplicates} duplicate navigation '
+                     f'entr{"ies" if duplicates != 1 else "y"} '
+                     f'(same URL, title, timestamp, tab and index)')
+        self.parsed_artifacts.extend(results)
+        return unparsed.result(len(results))
+
+    def _read_session_files(self, files, unparsed):
+        """Read SNSS files whose window and tab IDs belong together.
+
+        files is a list of (path, whether it is a session file rather than a tab restore
+        one). Returns the rows, the windows and tabs for the Sessions sheet, and how many
+        duplicate navigation entries were left out.
+        """
+        results = []
+
+        from pyhindsight.lib.ccl_chromium_reader.ccl_chromium_snss2 import SnssFile, SnssFileType, NavigationEntry
+        from pyhindsight.lib.ccl_chromium_reader.serialization_formats.ccl_easy_chromium_pickle import \
+            EasyPickleException
+        from pyhindsight.lib.ccl_chromium_reader.serialization_formats.ccl_easy_chromium_pickle import EasyPickleIterator
+        from pyhindsight.lib.page_state import parse_page_state
 
         # Session file command IDs (SessionRestoreIdType)
         SESSION_TAB_CLOSED = 16
@@ -2008,20 +2058,21 @@ class Chrome(WebBrowser):
         TAB_WINDOW = 9
 
         WINDOW_SHOW_STATES = {1: 'Normal', 2: 'Minimized', 3: 'Maximized', 5: 'Fullscreen'}
-        WINDOW_TYPES = {0: 'Normal', 1: 'App', 2: 'App Popup', 3: 'DevTools'}
+        # SessionWindow::WindowType in components/sessions/core/session_types.h
+        WINDOW_TYPES = {0: 'Normal', 1: 'Popup', 2: 'App', 3: 'DevTools', 4: 'App Popup', 5: 'Custom Tab'}
 
-        # Session structure: maps built from structural commands (Session_* files only)
+        # Session structure: maps built from structural commands (session files only)
         # These are used to enrich NavigationEntry and timestamped event records
         session_tabs = {}      # tab_id -> {window_id, index, pinned, selected_nav_index, group_token, ...}
         session_windows = {}   # window_id -> {type, bounds, show_state, selected_tab_index, ...}
         session_tab_groups = {}  # group_token -> {title, color, collapsed}
         session_active_window = None
 
-        # Structural pass: read raw commands from Session_* files to build tab/window metadata
-        for filename in sorted(os.listdir(sessions_path)):
-            if not filename.startswith('Session_'):
+        # Structural pass: read raw commands from session files to build tab/window metadata
+        for file_path, is_session_file in files:
+            if not is_session_file:
                 continue
-            file_path = os.path.join(sessions_path, filename)
+            filename = os.path.basename(file_path)
             try:
                 with open(file_path, 'rb') as f:
                     f.read(8)  # skip header
@@ -2213,17 +2264,10 @@ class Chrome(WebBrowser):
         seen_nav_entries = set()
         duplicate_nav_entries = 0
 
-        for filename in sorted(os.listdir(sessions_path)):
-            if filename.startswith('Session_'):
-                file_type = SnssFileType.Session
-                nav_row_type = 'session (navigation)'
-            elif filename.startswith('Tabs_'):
-                file_type = SnssFileType.Tab
-                nav_row_type = 'session (tab navigation)'
-            else:
-                continue
-
-            file_path = os.path.join(sessions_path, filename)
+        for file_path, is_session_file in files:
+            file_type = SnssFileType.Session if is_session_file else SnssFileType.Tab
+            nav_row_type = 'session (navigation)' if is_session_file else 'session (tab navigation)'
+            filename = os.path.basename(file_path)
             source_item = utils.relpath(file_path, self.profile_path)
 
             # Pass 1: Use CCL to parse NavigationEntry commands
@@ -2234,11 +2278,12 @@ class Chrome(WebBrowser):
                         if not isinstance(command, NavigationEntry):
                             continue
 
-                        if command.timestamp:
+                        # A time of 0, read as 1601, is one Chrome never set.
+                        if command.timestamp and command.timestamp.year > 1601:
                             timestamp = command.timestamp.replace(tzinfo=datetime.timezone.utc)
                             timestamp = utils.to_datetime(timestamp, self.timezone)
                         else:
-                            timestamp = utils.to_datetime(0, self.timezone)
+                            timestamp = None
 
                         # Build value parts in order: nav index, tab context, short fields, then long URL fields
                         value_parts = []
@@ -2459,21 +2504,26 @@ class Chrome(WebBrowser):
                                         h = p.read_int32()
                                         show_state = p.read_int32()
                                         workspace = p.read_string()
-                                        win_type = p.read_int32()
+                                        try:
+                                            win_type = p.read_int32()
+                                        except EasyPickleException:
+                                            win_type = None  # Chrome 104 added it
 
                                     if close_time == 0:
                                         continue
 
                                     show_state_str = WINDOW_SHOW_STATES.get(show_state, str(show_state))
-                                    win_type_str = WINDOW_TYPES.get(win_type, str(win_type))
+                                    win_type_str = None if win_type is None else WINDOW_TYPES.get(
+                                        win_type, str(win_type))
 
                                     value_parts = [
                                         f'Tabs: {num_tabs}',
                                         f'Selected Tab: {selected_tab}',
                                         f'Bounds: {w}x{h} at ({x},{y})',
                                         f'State: {show_state_str}',
-                                        f'Type: {win_type_str}',
                                     ]
+                                    if win_type_str is not None:
+                                        value_parts.append(f'Type: {win_type_str}')
 
                                     item = Chrome.SessionItem(
                                         self.profile_path, url='', title='',
@@ -2490,7 +2540,7 @@ class Chrome(WebBrowser):
                                     item.source_item = source_item
                                     results.append(item)
                                 except Exception as e:
-                                    log.debug(f' - Error parsing Window command in {filename}: {e}')
+                                    unparsed.record(f'{filename} closed window at {f.tell()}', str(e))
 
             except Exception as e:
                 unparsed.source(filename, f'raw command pass failed ({e})')
@@ -2530,8 +2580,8 @@ class Chrome(WebBrowser):
                 max_idx = max(stack.keys())
                 tab_current_urls[tab_id] = (stack[max_idx][0], stack[max_idx][1])
 
-        # Store session structure for Excel output
-        self.session_structure = {
+        # The session structure for the Sessions sheet and the JSONL window records
+        structure = {
             'browser': 'Chrome',
             'windows': session_windows,
             'tabs': session_tabs,
@@ -2540,16 +2590,7 @@ class Chrome(WebBrowser):
             'tab_current_urls': tab_current_urls,
             'tab_nav_stacks': tab_nav_stacks,
         }
-
-        # Collapsed duplicates are reported, not just silently dropped: without the
-        # number there is no way to tell a session with few navigations from one whose
-        # rows were mostly merged. (Firefox's sessionstore parser reports the same way.)
-        if duplicate_nav_entries:
-            log.info(f' - Collapsed {duplicate_nav_entries} duplicate navigation '
-                     f'entr{"ies" if duplicate_nav_entries != 1 else "y"} '
-                     f'(same URL, title, timestamp, tab and index)')
-        self.parsed_artifacts.extend(results)
-        return unparsed.result(len(results))
+        return results, structure, duplicate_nav_entries
 
     def get_session_storage(self, path, dir_name):
         results = []
@@ -6650,7 +6691,7 @@ class Chrome(WebBrowser):
                     display_value='New Tab Page custom link records',
                     artifact='ntp-tiles')
 
-            if 'Sessions' in input_listing:
+            if 'Sessions' in input_listing or not self.PROFILE_SESSION_FILES.keys().isdisjoint(input_listing):
                 driver.run(
                     'Sessions', 'Sessions', self.get_sessions,
                     self.profile_path, 'Sessions',
