@@ -92,6 +92,15 @@ def chrome_versions_for_schema(database, schema_version, schema_versions=None):
     return matches
 
 
+def cache_row_type(row_type, was_recovered):
+    """'cache' -> 'cache (recovered)' and 'cache (gpu)' -> 'cache (gpu, recovered)', for an
+    entry the cache's index no longer leads to. Others keep their type."""
+    if not was_recovered:
+        return row_type
+    row_type = row_type or 'cache'
+    return f'{row_type[:-1]}, recovered)' if row_type.endswith(')') else f'{row_type} (recovered)'
+
+
 def iterate_cache_entries(profile, decompress=True):
     """Yield (key, entry, error) for a Chromium cache, one cache key at a time.
 
@@ -562,8 +571,10 @@ class Chrome(WebBrowser):
 
             for row in cursor:
                 duration = None
-                if row.get('visit_duration'):
-                    duration = datetime.timedelta(microseconds=row.get('visit_duration'))
+                # 0 is a stored value (also the column's default), so it is reported as
+                # 0:00:00. Only a NULL or a schema without the column has no duration.
+                if row.get('visit_duration') is not None:
+                    duration = str(datetime.timedelta(microseconds=row.get('visit_duration')))
 
                 new_row = Chrome.URLItem(
                     profile=self.profile_path,
@@ -579,7 +590,7 @@ class Chrome(WebBrowser):
                     hidden=row.get('hidden'),
                     favicon_id=row.get('favicon_id'),
                     indexed=row.get('is_indexed'),
-                    visit_duration=str(duration),
+                    visit_duration=duration,
                     visit_source=row.get('source'),
                     is_known_to_sync=row.get('is_known_to_sync'),
                     originator_cache_guid=row.get('originator_cache_guid'),
@@ -639,7 +650,22 @@ class Chrome(WebBrowser):
         def format_ms(ms):
             # H:MM:SS.mmm. Not str(timedelta)[:-3]: str() leaves the fraction off a whole
             # number of seconds, and cutting three characters then took the seconds.
-            delta = datetime.timedelta(milliseconds=ms)
+            if ms is None:
+                return None
+            # base::TimeDelta::InMilliseconds() returns the int64 limits for an infinite
+            # TimeDelta, and only for that. Media with no known end has an infinite duration.
+            if ms == 2 ** 63 - 1:
+                return 'infinite'
+            if ms == -2 ** 63:
+                return '-infinite'
+            try:
+                delta = datetime.timedelta(milliseconds=ms)
+            except OverflowError:
+                # Larger than any finite TimeDelta, so Chrome didn't write it. Show it as stored.
+                return f'{ms} ms'
+            except TypeError:
+                # SQLite lets an INTEGER column hold text or a blob. Show what it holds.
+                return repr(ms)
             whole = delta - datetime.timedelta(microseconds=delta.microseconds)
             return f'{whole}.{delta.microseconds // 1000:03d}'
 
@@ -649,19 +675,17 @@ class Chrome(WebBrowser):
                 return None
 
             for row in cursor:
-                duration = None
-                if row.get('duration_ms'):
-                    # Check is duration value is reasonable; some have been equivalent of 300 million years
-                    if row.get('duration_ms') < 2600000:
-                        duration = format_ms(row.get('duration_ms'))
+                duration = format_ms(row.get('duration_ms'))
+                position = format_ms(row.get('position_ms'))
 
-                position = None
-                if row.get('position_ms'):
-                    position = format_ms(row.get('position_ms'))
-
-                watch_time = ' 0:00:00'
-                if row.get('watch_time_s'):
-                    watch_time = ' ' + str(datetime.timedelta(seconds=row.get('watch_time_s')))
+                watch_time = None
+                if row.get('watch_time_s') is not None:
+                    try:
+                        watch_time = f" {datetime.timedelta(seconds=row.get('watch_time_s'))}"
+                    except OverflowError:
+                        watch_time = f" {row.get('watch_time_s')} s"
+                    except TypeError:
+                        watch_time = f" {row.get('watch_time_s')!r}"
 
                 row_title = ''
                 if row.get('title'):
@@ -1218,8 +1242,9 @@ class Chrome(WebBrowser):
                 # along with the value on any machine without Windows decryption, so
                 # the same profile answered differently depending on the examiner's OS.
                 # Cookies and autofill already keep the row and mark it '<encrypted>';
-                # this is the same convention, not a new one.
-                if row.get('password_value') is not None:
+                # this is the same convention, not a new one. Not for a "never save" entry:
+                # Chrome stores an encrypted empty string for those, not NULL.
+                if row.get('password_value') is not None and row.get('blacklisted_by_user') != 1:
                     password = None
                     if self.available_decrypts['windows'] == 1:
                         try:
@@ -1641,15 +1666,20 @@ class Chrome(WebBrowser):
         opened (seen on Chrome 158), so an empty or missing file says nothing about New Tab
         Page use. Removing a tile from the New Tab Page does not remove its URL from this
         list. url_rank is 0-based (rank=0 is the first tile); -1 marks a URL added but not
-        yet ranked. redirects, when kept, is the space-separated chain of URLs that led to
+        yet ranked, or in v3 a forced one (below). redirects, when kept, is the space-separated chain of URLs that led to
         the page.
 
         The schema has changed with the database's own version number (in its meta table),
         not with Chrome's, so the columns are read from the table:
 
         - v3 (deprecated, razed by Chrome since 2022): table `thumbnails`, with
-          `redirects` and `last_updated`, the time Chrome last stored a thumbnail of the
-          page. This is the only schema with a time; it is not a visit time.
+          `redirects` and `last_updated`, when Chrome last took a thumbnail of the page or,
+          for a row with none, a time it filled in. Only this schema has times, and
+          neither is a visit time. It can also hold "forced" URLs, which are not in the
+          most-visited list: Chrome asked for a thumbnail of the page (to draw its New Tab
+          Page tile, for one), so it will take one the next time the page is visited. Their
+          rank is -1 and `last_forced` is when Chrome last asked. Each gets a second row,
+          at that time.
         - v4: table `top_sites(url, url_rank, title, redirects)`.
         - v5: table `top_sites(url, url_rank, title)`.
 
@@ -1669,19 +1699,22 @@ class Chrome(WebBrowser):
                 table = 'top_sites' if 'top_sites' in tables else 'thumbnails' if 'thumbnails' in tables else None
                 if table is None:
                     log.warning(f' - No top_sites or thumbnails table in {database}')
+                    utils.note_open_failure(self, path, database, 'no top_sites or thumbnails table')
                     return None
                 columns = {row['name'] for row in conn.execute(f'PRAGMA table_info("{table}")')}
-                wanted = [c for c in ('url', 'url_rank', 'title', 'redirects', 'last_updated') if c in columns]
+                wanted = [c for c in ('url', 'url_rank', 'title', 'redirects', 'last_updated', 'last_forced')
+                          if c in columns]
                 cursor = conn.execute(f'SELECT {", ".join(wanted)} FROM "{table}" ORDER BY url_rank')
             except sqlite3.Error as e:
                 log.error(f' - Error reading {database}: {e}')
+                utils.note_open_failure(self, path, database, str(e))
                 return None
 
             # Rows read before a later read error still go out, so the driver can report
             # the artifact as partial instead of failed.
             try:
                 for row in cursor:
-                    results.append(self._top_site_item(row, source_item))
+                    results.extend(self._top_site_items(row, source_item))
             finally:
                 self.parsed_artifacts.extend(results)
         finally:
@@ -1700,8 +1733,9 @@ class Chrome(WebBrowser):
             too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
         except (TypeError, ValueError, OverflowError):
             too_large = False
+        # quiet because each caller's warning says which row it was.
         converted = None if too_large else utils.to_datetime(
-            raw_time, self.timezone, none_if_unset=True, none_on_failure=True)
+            raw_time, self.timezone, quiet=True, none_if_unset=True, none_on_failure=True)
         if converted is None and raw_time not in (None, 0, 0xffffffffffffffff):
             return None, raw_time
         return converted, None
@@ -1821,28 +1855,41 @@ class Chrome(WebBrowser):
         item.source_item = source_item
         return item
 
-    def _top_site_item(self, row, source_item):
-        """Build one TopSiteItem from a Top Sites row."""
+    def _top_site_items(self, row, source_item):
+        """Build the TopSiteItems for a Top Sites row: one, or two if it has a forced time."""
         # Redirects are stored space-separated and kept as stored, except that a chain
         # of one that is just the URL itself is not repeated.
         redirects = row.get('redirects')
         if isinstance(redirects, str) and redirects.split() == [row.get('url')]:
             redirects = None
-        # An unreadable time stays empty rather than becoming the 1970 epoch, and the
-        # stored value is kept so it is not lost. quiet because the warning below says
-        # which row it was.
-        raw_time = row.get('last_updated')
-        last_updated, unreadable_time = self._time_or_unreadable(raw_time)
-        if unreadable_time is not None:
-            log.warning(f' - Top Sites row for {row.get("url")}: could not read '
-                        f'last_updated {raw_time!r}')
 
-        item = Chrome.TopSiteItem(
-            self.profile_path, row.get('url'), row.get('title'), row.get('url_rank'),
-            redirects=redirects, last_updated=last_updated,
-            unreadable_last_updated=unreadable_time)
-        item.source_item = source_item
-        return item
+        def read_time(column):
+            """The column's time, and its stored value if it isn't one."""
+            # An unreadable time stays empty rather than becoming the 1970 epoch, and the
+            # stored value is kept so it is not lost.
+            raw_time = row.get(column)
+            time, unreadable = self._time_or_unreadable(raw_time)
+            if unreadable is not None:
+                log.warning(f' - Top Sites row for {row.get("url")}: could not read {column} {raw_time!r}')
+            return time, unreadable
+
+        last_updated, unreadable_last_updated = read_time('last_updated')
+        last_forced, unreadable_last_forced = read_time('last_forced')
+        # Only v3 has the column. In it, -1 is the rank of forced URLs and no others.
+        forced = 'last_forced' in row and row.get('url_rank') == -1
+
+        def item(**time):
+            top_site = Chrome.TopSiteItem(
+                self.profile_path, row.get('url'), row.get('title'), row.get('url_rank'),
+                redirects=redirects, forced=forced, unreadable_last_updated=unreadable_last_updated,
+                unreadable_last_forced=unreadable_last_forced, **time)
+            top_site.source_item = source_item
+            return top_site
+
+        items = [item(last_updated=last_updated)]
+        if last_forced is not None:
+            items.append(item(last_forced=last_forced))
+        return items
 
     # Where Preferences keeps the "My shortcuts" tiles: desktop, then Android and iOS.
     # Source: components/ntp_tiles/pref_names.h.
@@ -1884,10 +1931,12 @@ class Chrome(WebBrowser):
                 prefs = json.load(f)
         except (OSError, ValueError) as e:
             log.error(f' - Error reading {preferences_file}: {e}')
+            utils.note_open_failure(self, path, preferences_file, str(e))
             return None
 
         if not isinstance(prefs, dict):
             log.error(f' - Error reading {preferences_file}: not a JSON object')
+            utils.note_open_failure(self, path, preferences_file, 'not a JSON object')
             return None
 
         def as_text(value):
@@ -3436,8 +3485,10 @@ class Chrome(WebBrowser):
                 for account_item in list(account.keys()):
                     if account_item == 'accountcapabilities':
                         capability_string = ''
+                        # A Tribool (components/signin/public/identity_manager/tribool.h):
+                        # 1 is true, 0 is false and -1 is unknown.
                         for accountcapability, enabled in account[account_item].items():
-                            if enabled:
+                            if enabled == 1:
                                 capability_string += f'{translate_account_capabilities(accountcapability)}; '
                         append_pref("Account Capabilities", capability_string)
                         continue
@@ -4598,6 +4649,7 @@ class Chrome(WebBrowser):
         over_budget_bodies = 0
         untimed_entries = 0
         phantom_locations = 0
+        recovered_entries = 0
 
         # The files this cache directory actually holds, so a location can be checked
         # before it is reported as one.
@@ -4622,7 +4674,7 @@ class Chrome(WebBrowser):
             """
             nonlocal phantom_locations
             described = []
-            for label in ('metadata', 'data'):
+            for stream, label in enumerate(('metadata', 'data')):
                 location = getattr(entry, f'{label}_location', None)
                 file_name = getattr(location, 'file_name', None)
                 if not file_name:
@@ -4631,8 +4683,15 @@ class Chrome(WebBrowser):
                     phantom_locations += 1
                     continue
                 offset = getattr(location, 'offset', None)
+                # ccl doesn't read a recovered entry's blocks if a live entry uses them now. Ask it,
+                # as a stream can also be missing because it was empty.
+                reused = False
+                if getattr(location, 'was_recovered', False):
+                    cache = profile._cache
+                    reused = cache._is_used_by_live_entry(cache[entry.key].data_addrs[stream])
                 described.append(
-                    f'{label}: {file_name}' + (f' @ {offset}' if offset else ''))
+                    f'{label}: {file_name}' + (f' @ {offset}' if offset else '')
+                    + (' (since reused)' if reused else ''))
             return '; '.join(described)
 
         try:
@@ -4647,6 +4706,13 @@ class Chrome(WebBrowser):
                     # was cached. This one really cannot be reported.
                     unparsed.record('<unknown key>', 'cache entry has no key')
                     continue
+
+                # Deleted or evicted: the entry is still in the cache's files, but its index
+                # no longer leads to it.
+                was_recovered = getattr(cache_item.metadata_location, 'was_recovered', False)
+                # ccl's stand-in for the key of a recovered entry whose key was overwritten.
+                key_is_lost = was_recovered and cache_key.raw_key.startswith('RECOVERED_CACHEKEY_')
+                url = '' if key_is_lost else cache_key.url
 
                 metadata = cache_item.metadata
                 if not metadata:
@@ -4687,12 +4753,13 @@ class Chrome(WebBrowser):
                             encoded_md5 = hashlib.md5(cache_item.data, usedforsecurity=False).hexdigest()
 
                     parsed_item = WebBrowser.CacheItem(
-                        profile=self.profile_path, url=cache_key.url,
+                        profile=self.profile_path, url=url,
                         request_time=utils.to_datetime(
                             metadata.request_time.replace(tzinfo=datetime.timezone.utc),
                             self.timezone) if metadata else None,
                         locations=describe_locations(cache_item),
-                        cache_key=cache_key.raw_key, metadata=metadata, data=data, title=None)
+                        cache_key=None if key_is_lost else cache_key.raw_key,
+                        metadata=metadata, data=data, title=None)
                     parsed_item.isolation_key_top_frame_site = getattr(
                         cache_key, 'isolation_key_top_frame_site', None)
                     parsed_item.isolation_key_variable_part = getattr(
@@ -4701,7 +4768,7 @@ class Chrome(WebBrowser):
                         self._describe_cache_response(parsed_item, metadata)
                     parsed_item.encoded_md5 = encoded_md5
 
-                    parsed_item.row_type = row_type
+                    parsed_item.row_type = cache_row_type(row_type, was_recovered)
                     parsed_item.data_summary = parsed_item.create_data_summary()
                     parsed_item.stringify_http_headers()
                     parsed_item.etag = (metadata.get_attribute("etag") or [""])[0] if metadata else ''
@@ -4718,6 +4785,7 @@ class Chrome(WebBrowser):
                     # empty hash cell otherwise reads as "no body", so count them.
                     unhashed_bodies += 1
                 parsed_item.source_item = source_item
+                recovered_entries += was_recovered
 
                 results.append(parsed_item)
 
@@ -4737,6 +4805,10 @@ class Chrome(WebBrowser):
         # of failing the whole cache; report each so the artifact shows as partial.
         for file_name, reason in getattr(getattr(profile, '_cache', None), 'skipped_files', ()):
             unparsed.record(file_name, f'cache file could not be opened ({reason})')
+
+        if recovered_entries:
+            log.info(f' - {recovered_entries} of {len(results)} cache entries were recovered: they are '
+                     f'still in the cache files, but its index no longer leads to them')
 
         if phantom_locations:
             log.info(f' - {phantom_locations} cache locations named a file not present in '
@@ -6423,6 +6495,26 @@ class Chrome(WebBrowser):
         except (TypeError, ValueError):
             return None
 
+    def topics_time(self, value):
+        """A time the Topics API stored, or None if it's 0 (none was recorded) or unreadable."""
+        try:
+            return utils.to_datetime(
+                int(value), self.timezone, unit='webkit_us', none_if_unset=True, none_on_failure=True)
+        except (TypeError, ValueError, OverflowError):  # OverflowError is int() of infinity
+            return None
+
+    @staticmethod
+    def query_topics_context_domains(conn):
+        """BrowsingTopicsSiteData's hash-to-domain table, or None if it can't be read. Chrome
+        added it later without changing the database's version, so an older one has none."""
+        try:
+            return {row['hashed_context_domain']: row['context_domain'] for row in conn.execute(
+                'SELECT hashed_context_domain, context_domain '
+                'FROM browsing_topics_api_hashed_to_unhashed_domain')}
+        except sqlite3.Error as e:
+            log.warning(f' - Could not read Topics context domains: {e}')
+            return None
+
     def read_topics_context_domains(self, path):
         """Return BrowsingTopicsSiteData's hash-to-domain table, or None if it can't be read."""
         if not os.path.exists(os.path.join(path, 'BrowsingTopicsSiteData')):
@@ -6431,12 +6523,7 @@ class Chrome(WebBrowser):
         if not conn:
             return None
         try:
-            return {row['hashed_context_domain']: row['context_domain'] for row in conn.execute(
-                'SELECT hashed_context_domain, context_domain '
-                'FROM browsing_topics_api_hashed_to_unhashed_domain')}
-        except sqlite3.Error as e:
-            log.warning(f' - Could not read Topics context domains: {e}')
-            return None
+            return self.query_topics_context_domains(conn)
         finally:
             conn.close()
 
@@ -6459,9 +6546,7 @@ class Chrome(WebBrowser):
             usages = conn.execute(
                 'SELECT hashed_context_domain, hashed_main_frame_host, last_usage_time '
                 'FROM browsing_topics_api_usages').fetchall()
-            context_domains = {row['hashed_context_domain']: row['context_domain'] for row in conn.execute(
-                'SELECT hashed_context_domain, context_domain '
-                'FROM browsing_topics_api_hashed_to_unhashed_domain')}
+            context_domains = self.query_topics_context_domains(conn) or {}
         except sqlite3.Error as e:
             log.error(f' - Could not read {database}: {e}')
             utils.note_open_failure(self, path, database, f'could not be queried ({e})')
@@ -6488,6 +6573,10 @@ class Chrome(WebBrowser):
             context_domain = context_domains.get(hashed_domain) or fallback_domains.get(hashed_domain)
 
             url = host_hashes.get(hashed_host, f'Hashed main frame host: {hashed_host}')
+            interpretation = ''
+            if (hashed_host not in host_hashes or not context_domain) and self.artifact_filter.skipped_artifacts:
+                interpretation = 'Hashed names are identified from the other artifacts that were parsed. ' \
+                                 'This run parsed only some, so parsing them all may identify more.'
             if context_domain:
                 value = f'Called by {context_domain}; main frame host hash {hashed_host}'
             else:
@@ -6496,8 +6585,8 @@ class Chrome(WebBrowser):
 
             usage = Chrome.SiteSetting(
                 self.profile_path, url=url,
-                timestamp=utils.to_datetime(row['last_usage_time'], self.timezone),
-                key='Topics API call', value=value, interpretation='')
+                timestamp=self.topics_time(row['last_usage_time']),
+                key='Topics API call', value=value, interpretation=interpretation)
             usage.row_type += ' (browsing topics)'
             usage.source_item = source_item
             result_list.append(usage)
@@ -6550,10 +6639,8 @@ class Chrome(WebBrowser):
                 unparsed.record(f'epochs[{epoch_index}]', 'not an object')
                 continue
 
-            try:
-                calculation_time = utils.to_datetime(int(epoch.get('calculation_time')), self.timezone)
-            except (TypeError, ValueError):
-                calculation_time = utils.to_datetime(0, self.timezone)
+            # Chrome writes 0 for a calculation that failed.
+            calculation_time = self.topics_time(epoch.get('calculation_time'))
 
             versions = f'taxonomy v{epoch.get("taxonomy_version")}, model v{epoch.get("model_version")}'
             topics = epoch.get('top_topics_and_observing_domains') or []

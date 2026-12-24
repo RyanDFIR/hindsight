@@ -33,13 +33,13 @@
 
                     <table width=100%>
                     <tr>
-                      <td align="left" width=33%><input type="button" value="Save XLSX" class="button" onclick="location.href='/xlsx';" style="width:100%" /></td>
-                      <td align="center" width=33%><input type="button" value="Save JSONL" class="button" onclick="location.href='/jsonl';" style="width:100%" /></td>
-                      <td align="right" width=33%><input type="button" value="Save SQLite DB" class="button" onclick="location.href='/sqlite';" style="width:100%" /></td>
+                      <td align="left" width=33%><input type="button" value="Save XLSX" class="button" onclick="location.href='/xlsx?run={{run_id}}';" style="width:100%" /></td>
+                      <td align="center" width=33%><input type="button" value="Save JSONL" class="button" onclick="location.href='/jsonl?run={{run_id}}';" style="width:100%" /></td>
+                      <td align="right" width=33%><input type="button" value="Save SQLite DB" class="button" onclick="location.href='/sqlite?run={{run_id}}';" style="width:100%" /></td>
                     </tr>
                     <tr>
                       <td colspan="3">
-                        <input type="button" class="button" onclick="location.href='/sqlite-view';" style="width:100%"
+                        <input type="button" class="button" onclick="location.href='/sqlite-view?run={{run_id}}';" style="width:100%"
                           % if not js_installed:
                              value="View SQLite DB in Browser &#9888;" disabled title="&#9888; Incomplete Installation: Install javascript dependencies to view SQLite in the browser."
                           % else:

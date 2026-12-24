@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -25,6 +26,9 @@ from pyhindsight import utils
 from pyhindsight.artifact_filter import ArtifactFilter
 
 log = logging.getLogger(__name__)
+
+# A cookie's host and path, with no scheme: ".example.com/", "www.example.com".
+_BARE_HOST_RE = re.compile(r'\.?\w[\w-]*(\.[\w-]+)*\.?(/|$)')
 
 # Per-artifact outcomes that are not record counts. A count is always a count:
 # "couldn't read this" and "read it, found nothing" have to stay distinguishable.
@@ -1343,28 +1347,21 @@ class WebBrowser(object):
             # origins combined, so split them into two.
             # Example from Preferences (3pcd_heuristics_grants):
             #   "https://[*.]lnkd.in,https://[*.]linkedin.com"
-            artifact_urls = artifact.url.split(',')
+            # Many other URLs have a comma in them, so a later piece is only used if it is a
+            # URL too: the rest of "https://a.example/?ids=1,sy4z,x.5" names no hosts.
+            first, *others = artifact.url.split(',')
 
-            for artifact_url in artifact_urls:
-                # Some artifact "URLs" will be in invalid forms, which urllib (rightly)
-                # won't parse. Modify these URLs so they will parse properly.
-                # Examples:
-                #   Cookie: ".example.com",
-                #   Preferences (cookie_controls_metadata): "https://[*.]example.com"
-                prefixes = ('.', 'https://[*.]', 'http://[*.]')
+            # A cookie's "URL" is its host and path (".example.com/", "www.example.com/a"),
+            # with no scheme, which urllib reads as a path and returns no hostname for.
+            if _BARE_HOST_RE.match(first):
+                first = 'https://' + first.removeprefix('.')
 
-                for prefix in prefixes:
+            for artifact_url in (first, *(other for other in others if '://' in other)):
+                # urllib (rightly) won't parse the wildcard in some Preferences "URLs".
+                # Example (cookie_controls_metadata): "https://[*.]example.com"
+                for prefix in ('https://[*.]', 'http://[*.]'):
                     if artifact_url.startswith(prefix):
                         artifact_url = 'https://' + artifact_url[len(prefix):]
-
-                # A host-only cookie's host_key is a bare host ("www.example.com") with no
-                # scheme and no leading dot, which urllib reads as a path and returns no
-                # hostname for. Values with any ':' (schemes, "about:blank") are left alone.
-                if ':' not in artifact_url and artifact_url and not artifact_url.startswith('/'):
-                    artifact_url = 'https://' + artifact_url
-
-                if artifact_url.endswith(',*'):
-                    artifact_url = artifact_url[:-2]
 
                 try:
                     hostname = urllib.parse.urlparse(artifact_url).hostname
@@ -1776,36 +1773,50 @@ class WebBrowser(object):
 
         Only the oldest schema (v3, the `thumbnails` table) has a time; on later ones the
         timestamp is None and the row sorts after every timed row in the Timeline.
+
+        That schema also holds "forced" URLs, which Chrome wanted a thumbnail of but which
+        are not in the list. The time it asked, last_forced, goes on a row of its own.
         """
         def __init__(self, profile, url, title, rank, redirects=None, last_updated=None,
-                     unreadable_last_updated=None, interpretation=None):
+                     unreadable_last_updated=None, interpretation=None, forced=False,
+                     last_forced=None, unreadable_last_forced=None):
             super(WebBrowser.TopSiteItem, self).__init__(
-                'top site', timestamp=last_updated, profile=profile, url=url, name=title,
-                value=self.summary(rank, redirects, unreadable_last_updated), interpretation=interpretation)
+                'top site' if last_forced is None else 'top site (thumbnail requested)',
+                timestamp=last_updated if last_forced is None else last_forced,
+                profile=profile, url=url, name=title,
+                value=self.summary(rank, redirects, unreadable_last_updated, forced, unreadable_last_forced),
+                interpretation=interpretation)
             self.title = title
             self.rank = rank
             self.redirects = redirects
             self.last_updated = last_updated
             self.unreadable_last_updated = unreadable_last_updated
+            self.forced = forced or None
+            self.last_forced = last_forced
+            self.unreadable_last_forced = unreadable_last_forced
 
         @staticmethod
-        def summary(rank, redirects, unreadable_last_updated=None):
+        def summary(rank, redirects, unreadable_last_updated=None, forced=False, unreadable_last_forced=None):
             """The row's fields on one line, for outputs with a single value column.
 
             For example: rank=0, redirects=https://gmail.com/ https://mail.google.com/mail/.
-            Labeled with the JSONL field names. A rank of -1 (a URL not yet ranked) says so.
+            Labeled with the JSONL field names. A rank of -1 (a URL not yet ranked, or a
+            forced one) says so.
             A rank that is not an integer (a REAL or TEXT in a damaged database) is shown
             as Python writes it, quotes and all, so the rest of the row is still kept.
             """
             parts = []
             if isinstance(rank, int) and not isinstance(rank, bool):
-                parts.append(f'rank={rank}' + (' (unranked)' if rank == -1 else ''))
+                parts.append(f'rank={rank}' + (
+                    '' if rank != -1 else ' (forced)' if forced else ' (unranked)'))
             elif rank is not None:
                 parts.append(f'rank={rank!r}')
             if redirects is not None:
                 parts.append(f'redirects={redirects}')
             if unreadable_last_updated is not None:
                 parts.append(f'unreadable_last_updated={unreadable_last_updated!r}')
+            if unreadable_last_forced is not None:
+                parts.append(f'unreadable_last_forced={unreadable_last_forced!r}')
             return ', '.join(parts) or None
 
     class NtpCustomLinkItem(HistoryItem):
@@ -2242,8 +2253,8 @@ class WebBrowser(object):
             the string alongside it costs roughly twice the memory of the object alone
             (measured on a 4,164-record profile: 21 MB of strings, 28 MB of objects,
             49 MB for both). Each output writer reads a row once. Anything that reads
-            every row besides should use value_obj or value_contains, since rendering
-            them all takes longer than parsing them did on some profiles.
+            every row besides should use value_obj, since rendering them all takes
+            longer than parsing them did on some profiles.
             """
             if self._value_str is not None:
                 return self._value_str
@@ -2261,13 +2272,6 @@ class WebBrowser(object):
         @value.setter
         def value(self, new_value):
             self._value_str = new_value
-
-        def value_contains(self, word):
-            """Whether `value` contains a word, without rendering it
-            (see utils.indexeddb_value_contains)."""
-            if self._value_str is not None:
-                return word in self._value_str
-            return self.has_value_obj and utils.indexeddb_value_contains(self._value_obj, word)
 
         @property
         def has_value_obj(self):

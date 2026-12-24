@@ -11,7 +11,7 @@
     "chrome:history:page_visited": 516,
     "chrome:indexeddb:entry": 2384,
     "chrome:local_storage:entry": 880,
-    "chrome:login_item:entry": 29,
+    "chrome:login_item:entry": 28,
     "chrome:ntp:top_site": 3,
     "chrome:omnibox:shortcut": 39,
     "chrome:preferences:entry": 50,
@@ -609,7 +609,7 @@
         "url_hidden": 516,
         "url_id": 516,
         "visit_count": 516,
-        "visit_duration": 85,
+        "visit_duration": 516,
         "visit_id": 516,
         "visit_source": 516
       },
@@ -642,7 +642,7 @@
         "transition_friendly": 52,
         "url": 66,
         "url_hidden": 5,
-        "visit_duration": 14,
+        "visit_duration": 7,
         "visit_source": 5
       },
       "rows": 516
@@ -769,22 +769,22 @@
     },
     "chrome:login_item:entry": {
       "keys": {
-        "data_type": 29,
-        "datetime": 29,
-        "interpretation": 29,
-        "login_id": 29,
-        "message": 29,
-        "name": 29,
-        "parser": 29,
-        "profile": 29,
-        "source_item": 29,
-        "source_long": 29,
-        "source_short": 29,
-        "sync_state": 29,
-        "timestamp_desc": 29,
-        "url": 29,
-        "usage_count": 29,
-        "value": 29
+        "data_type": 28,
+        "datetime": 28,
+        "interpretation": 28,
+        "login_id": 28,
+        "message": 28,
+        "name": 28,
+        "parser": 28,
+        "profile": 28,
+        "source_item": 28,
+        "source_long": 28,
+        "source_short": 28,
+        "sync_state": 28,
+        "timestamp_desc": 28,
+        "url": 28,
+        "usage_count": 28,
+        "value": 28
       },
       "max_len": {
         "data_type": 23,
@@ -816,7 +816,7 @@
         "url": 28,
         "value": 31
       },
-      "rows": 29
+      "rows": 28
     },
     "chrome:ntp:top_site": {
       "keys": {
@@ -1417,7 +1417,7 @@
         "datetime": 32,
         "interpretation": 38,
         "key": 90,
-        "message": 816,
+        "message": 815,
         "profile": 67,
         "source_item": 29,
         "source_long": 20,
@@ -1431,7 +1431,7 @@
         "datetime": 32,
         "interpretation": 36,
         "key": 13,
-        "message": 240,
+        "message": 239,
         "profile": 67,
         "source_item": 17,
         "source_long": 20,
@@ -1502,7 +1502,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T23:43:23Z",
+    "generated_utc": "2026-12-24T00:53:59Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1605,7 +1605,7 @@
           "unparsed_sources": 0
         },
         "Login Data": {
-          "count": 29,
+          "count": 28,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -1699,5 +1699,5 @@
     }
   },
   "root": "magnet.ctf_2020",
-  "total_records": 17696
+  "total_records": 17695
 }

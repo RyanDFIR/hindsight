@@ -20,7 +20,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
-__version__ = "0.4"
+__version__ = "0.4.1"
 __description__ = "A module for reading downloads from the Chrome/Chromium shared_proto_db leveldb data store"
 __contact__ = "Alex Caithness"
 
@@ -31,6 +31,7 @@ import os
 import pathlib
 import sys
 import typing
+import csv
 
 log = logging.getLogger(__name__)
 
@@ -119,7 +120,7 @@ DownloadDbEntry_structure = {
 
 def read_downloads(
         shared_proto_db_folder: typing.Union[str, os.PathLike],
-        *, handle_errors=False, utf16_paths=True) -> typing.Iterator[Download]:
+        *, handle_errors=False) -> typing.Iterator[Download]:
     ldb_path = pathlib.Path(shared_proto_db_folder)
     with ccl_leveldb.RawLevelDb(ldb_path) as ldb:
         for rec in ldb.iterate_records_raw():
@@ -133,7 +134,7 @@ def read_downloads(
                     obj = pb.ProtoObject(
                         0xa, "root", pb.read_protobuff(f, DownloadDbEntry_structure, use_friendly_tag=True))
                 try:
-                    download = Download.from_pb(str(rec.origin_file), rec.seq, obj, target_path_is_utf_16=utf16_paths)
+                    download = Download.from_pb(str(rec.origin_file), rec.seq, obj)
                 except ValueError as ex:
                     log.error("Error reading a download: %s", ex)
                     if handle_errors:
@@ -146,7 +147,7 @@ def read_downloads(
 
 def report_downloads(
         shared_proto_db_folder: typing.Union[str, os.PathLike],
-        out_csv_path: typing.Union[str, os.PathLike], utf16_paths=True):
+        out_csv_path: typing.Union[str, os.PathLike]):
 
     with pathlib.Path(out_csv_path).open("tx", encoding="utf-8", newline="") as out:
         writer = csv.writer(out, csv.excel, quoting=csv.QUOTE_ALL, quotechar="\"", escapechar="\\")
@@ -164,7 +165,8 @@ def report_downloads(
             "mime type",
             "original mime type"
         ])
-        for download in read_downloads(shared_proto_db_folder, handle_errors=True, utf16_paths=utf16_paths):
+        for download in read_downloads(shared_proto_db_folder, handle_errors=True):
+            print(download)
             writer.writerow([
                 str(download.level_db_seq_no),
                 str(download.guid),
@@ -182,11 +184,8 @@ def report_downloads(
 
 
 if __name__ == '__main__':
-    import csv
     if len(sys.argv) < 3:
-        print(f"USAGE: {pathlib.Path(sys.argv[0]).name} <shared_proto_db folder> <out.csv> [-u8]")
-        print()
-        print("-u8\tutf-8 target paths (use this if target paths appear garbled in the output)")
+        print(f"USAGE: {pathlib.Path(sys.argv[0]).name} <shared_proto_db folder> <out.csv> ")
         print()
         exit(1)
-    report_downloads(sys.argv[1], sys.argv[2], "-u8" not in sys.argv[3:])
+    report_downloads(sys.argv[1], sys.argv[2])

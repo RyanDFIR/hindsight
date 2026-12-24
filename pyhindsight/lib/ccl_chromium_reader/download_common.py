@@ -2,9 +2,13 @@ import dataclasses
 import datetime
 import struct
 import enum
+import logging
 
 from .structures import ArtifactLocation
 from .serialization_formats import ccl_protobuff as pb
+
+
+log = logging.getLogger(__name__)
 
 
 class DownloadSource(enum.Enum):
@@ -51,17 +55,36 @@ class Download:  # TODO: all of the parameters
         return int(self.total_bytes)
 
     @classmethod
-    def from_pb(cls, source_file: str, seq: int, proto: pb.ProtoObject, *, target_path_is_utf_16=True):
+    def from_pb(cls, source_file: str, seq: int, proto: pb.ProtoObject):
         if not proto.only("download_info").value:
             raise ValueError("download_info is empty")
         target_path_raw = proto.only("download_info").only("in_progress_info").only("target_path").value
         path_proto_length, path_char_count = struct.unpack("<II", target_path_raw[0:8])
         if path_proto_length != len(target_path_raw) - 4:
             raise ValueError("Invalid pickle for target path")
-        if target_path_is_utf_16:
-            target_path = target_path_raw[8: 8 + (path_char_count * 2)].decode("utf-16-le")
-        else:
-            target_path = target_path_raw[8: 8 + path_char_count].decode("utf-8")
+
+        # detect UTF-16 or UTF-8
+        string_data_length = len(target_path_raw[8:])
+        target_length_utf8 = path_char_count + (4 - (path_char_count % 4) if path_char_count % 4 > 0 else 0)
+        target_length_utf16 = (
+                (path_char_count * 2) + (4 - ((path_char_count * 2) % 4) if (path_char_count * 2) % 4 > 0 else 0))
+
+        target_path = None
+        if string_data_length == target_length_utf8:
+            try:
+                target_path = target_path_raw[8: 8 + path_char_count].decode("utf-8")
+            except UnicodeDecodeError:
+                pass
+        elif string_data_length == target_length_utf16:
+            try:
+                target_path = target_path_raw[8: 8 + (path_char_count * 2)].decode("utf-16-le")
+            except UnicodeDecodeError:
+                pass
+
+        if target_path is None:
+            target_path = target_path_raw[8:].decode("latin-1")  # latin-1 is a safe fallback
+            log.warning("failed to decode a download location in a protobuf record (seq no: %s); "
+                        "text is presented decoded as latin-1", seq)
 
         return cls(
             source_file,

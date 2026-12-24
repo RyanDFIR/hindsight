@@ -127,8 +127,7 @@ class TestConfigureLogging(unittest.TestCase):
         self.assertIn('THIRDPARTY-warning', body)
 
     def test_a_second_run_takes_the_new_level(self):
-        # The web UI serves many runs in one process, and basicConfig is a no-op once
-        # the root logger has handlers.
+        # The web UI serves many runs in one process.
         with _FreshLogging() as env:
             configure_logging(env.path, 'debug', extra_loggers=('__main__',))
             configure_logging(env.path, 'warning', extra_loggers=('__main__',))
@@ -136,6 +135,27 @@ class TestConfigureLogging(unittest.TestCase):
             body = env.read()
         self.assertNotIn('OURS-info', body)
         self.assertIn('OURS-warning', body)
+
+    def test_a_second_run_logs_to_its_own_file_only(self):
+        with _FreshLogging() as env:
+            second = os.path.join(env.dir, 'second.log')
+            configure_logging(env.path, 'info', extra_loggers=('__main__',))
+            logging.getLogger('pyhindsight.analysis').info('case A')
+            configure_logging(second, 'info', extra_loggers=('__main__',))
+            logging.getLogger('pyhindsight.analysis').info('case B')
+            first_body = env.read()
+            with open(second, encoding='utf-8') as f:
+                second_body = f.read()
+        self.assertEqual((1, 0), (first_body.count('case A'), first_body.count('case B')))
+        self.assertEqual((0, 1), (second_body.count('case A'), second_body.count('case B')))
+
+    def test_a_path_that_cannot_be_opened_keeps_the_old_log(self):
+        with _FreshLogging() as env:
+            configure_logging(env.path, 'info', extra_loggers=('__main__',))
+            with self.assertRaises(OSError):
+                configure_logging(os.path.join(env.dir, 'no such folder', 'x.log'), 'info')
+            logging.getLogger('pyhindsight.analysis').info('still here')
+            self.assertIn('still here', env.read())
 
     def test_the_log_is_written_as_utf8(self):
         # The default is the platform's, cp1252 on Windows, and logging swallows

@@ -549,7 +549,7 @@
         "url_hidden": 204,
         "url_id": 204,
         "visit_count": 204,
-        "visit_duration": 57,
+        "visit_duration": 204,
         "visit_id": 204,
         "visit_source": 204
       },
@@ -582,7 +582,7 @@
         "transition_friendly": 52,
         "url": 55,
         "url_hidden": 5,
-        "visit_duration": 14,
+        "visit_duration": 7,
         "visit_source": 5
       },
       "rows": 204
@@ -779,7 +779,7 @@
         "source_item": 9,
         "source_long": 16,
         "source_short": 7,
-        "timestamp_desc": 17,
+        "timestamp_desc": 12,
         "title": 27,
         "url": 49
       },
@@ -792,7 +792,7 @@
         "source_item": 9,
         "source_long": 16,
         "source_short": 7,
-        "timestamp_desc": 17,
+        "timestamp_desc": 12,
         "title": 16,
         "url": 40
       },
@@ -1329,7 +1329,7 @@
         "data_type": 25,
         "datetime": 32,
         "key": 86,
-        "message": 510,
+        "message": 509,
         "profile": 74,
         "source_item": 17,
         "source_long": 20,
@@ -1342,7 +1342,7 @@
         "data_type": 25,
         "datetime": 32,
         "key": 68,
-        "message": 293,
+        "message": 292,
         "profile": 70,
         "source_item": 11,
         "source_long": 20,
@@ -2093,7 +2093,7 @@
         "datetime": 29,
         "interpretation": 5,
         "key": 11,
-        "message": 41,
+        "message": 40,
         "profile": 82,
         "source_item": 18,
         "source_long": 21,
@@ -2107,7 +2107,7 @@
         "datetime": 29,
         "interpretation": 5,
         "key": 11,
-        "message": 41,
+        "message": 40,
         "profile": 82,
         "source_item": 18,
         "source_long": 21,
@@ -2120,7 +2120,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T23:43:18Z",
+    "generated_utc": "2026-12-24T00:53:53Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {

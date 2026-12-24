@@ -2,7 +2,9 @@
   "data_types": {
     "chrome:autofill:entry": 12,
     "chrome:bookmark:entry": 2,
-    "chrome:cache:entry": 8837,
+    "chrome:browsing_topics:topic": 12,
+    "chrome:browsing_topics:usage": 8,
+    "chrome:cache:entry": 8843,
     "chrome:cookie:entry": 4915,
     "chrome:extension:installed": 14,
     "chrome:extension_storage:entry": 2967,
@@ -29,7 +31,7 @@
     "chrome:session:tab_last_active": 30,
     "chrome:session:window": 4,
     "chrome:session_storage:entry": 827,
-    "chrome:site_setting:entry": 673,
+    "chrome:site_setting:entry": 653,
     "chrome:sync_data:entry": 3715
   },
   "fields": {
@@ -123,46 +125,132 @@
       },
       "rows": 2
     },
+    "chrome:browsing_topics:topic": {
+      "keys": {
+        "data_type": 12,
+        "datetime": 12,
+        "key": 12,
+        "message": 12,
+        "parser": 12,
+        "profile": 12,
+        "source_item": 12,
+        "source_long": 12,
+        "source_short": 12,
+        "timestamp_desc": 12,
+        "url": 12,
+        "value": 12
+      },
+      "max_len": {
+        "data_type": 28,
+        "datetime": 32,
+        "key": 50,
+        "message": 140,
+        "profile": 18,
+        "source_item": 19,
+        "source_long": 22,
+        "source_short": 7,
+        "timestamp_desc": 16,
+        "url": 0,
+        "value": 118
+      },
+      "median_len": {
+        "data_type": 28,
+        "datetime": 32,
+        "key": 25,
+        "message": 105,
+        "profile": 16,
+        "source_item": 19,
+        "source_long": 22,
+        "source_short": 7,
+        "timestamp_desc": 16,
+        "url": 0,
+        "value": 67
+      },
+      "rows": 12
+    },
+    "chrome:browsing_topics:usage": {
+      "keys": {
+        "data_type": 8,
+        "datetime": 8,
+        "key": 8,
+        "message": 8,
+        "parser": 8,
+        "profile": 8,
+        "source_item": 8,
+        "source_long": 8,
+        "source_short": 8,
+        "timestamp_desc": 8,
+        "url": 8,
+        "value": 8
+      },
+      "max_len": {
+        "data_type": 28,
+        "datetime": 32,
+        "key": 15,
+        "message": 112,
+        "profile": 16,
+        "source_item": 22,
+        "source_long": 22,
+        "source_short": 7,
+        "timestamp_desc": 14,
+        "url": 27,
+        "value": 70
+      },
+      "median_len": {
+        "data_type": 28,
+        "datetime": 32,
+        "key": 15,
+        "message": 96,
+        "profile": 16,
+        "source_item": 22,
+        "source_long": 22,
+        "source_short": 7,
+        "timestamp_desc": 14,
+        "url": 11,
+        "value": 64
+      },
+      "rows": 8
+    },
     "chrome:cache:entry": {
       "keys": {
-        "body_sha256": 7022,
-        "cache_key": 8837,
-        "cache_type": 8837,
-        "cached_state": 8837,
-        "cert_sha256": 6395,
-        "data_summary": 8837,
-        "data_type": 8837,
-        "datetime": 8837,
-        "encoded_md5": 2462,
-        "etag": 8837,
-        "etag_format": 1245,
+        "body_sha256": 7025,
+        "cache_key": 8843,
+        "cache_type": 8843,
+        "cached_state": 8843,
+        "cert_sha256": 6398,
+        "data_summary": 8843,
+        "data_type": 8843,
+        "datetime": 8843,
+        "encoded_md5": 2465,
+        "etag": 8843,
+        "etag_format": 1248,
         "etag_modified": 115,
-        "etag_notes": 1113,
+        "etag_notes": 1116,
         "etag_size": 93,
-        "http_headers_str": 8837,
-        "http_status": 8227,
-        "isolation_key_top_frame_site": 6837,
-        "isolation_key_variable_part": 6837,
-        "last_modified": 8837,
-        "locations": 8837,
-        "message": 8837,
-        "original_url": 8837,
-        "parser": 8837,
-        "profile": 8837,
-        "response_time": 6397,
-        "server_ip": 6397,
-        "server_port": 6397,
-        "source_item": 8837,
-        "source_long": 8837,
-        "source_short": 8837,
-        "timestamp_desc": 8837,
-        "url": 8837
+        "http_headers_str": 8843,
+        "http_status": 8230,
+        "isolation_key_top_frame_site": 6840,
+        "isolation_key_variable_part": 6840,
+        "last_modified": 8843,
+        "locations": 8843,
+        "message": 8843,
+        "original_url": 8843,
+        "parser": 8843,
+        "profile": 8843,
+        "response_time": 6400,
+        "server_ip": 6400,
+        "server_port": 6400,
+        "source_item": 8843,
+        "source_long": 8843,
+        "source_short": 8843,
+        "timestamp_desc": 8843,
+        "url": 8843
       },
       "max_len": {
         "body_sha256": 64,
         "cache_key": 11890,
         "cache_type": 22,
-        "cached_state": 7,
+        "cached_state": 9,
         "data_summary": 54,
         "data_type": 18,
         "datetime": 32,
@@ -173,8 +261,8 @@
         "etag_notes": 300,
         "http_headers_str": 10856,
         "http_status": 30,
-        "isolation_key_top_frame_site": 31,
-        "isolation_key_variable_part": 31,
+        "isolation_key_top_frame_site": 51,
+        "isolation_key_variable_part": 51,
         "last_modified": 29,
         "locations": 149,
         "message": 11848,
@@ -218,7 +306,7 @@
         "timestamp_desc": 15,
         "url": 132
       },
-      "rows": 8837
+      "rows": 8843
     },
     "chrome:cookie:entry": {
       "keys": {
@@ -682,7 +770,7 @@
         "url_hidden": 695,
         "url_id": 695,
         "visit_count": 695,
-        "visit_duration": 525,
+        "visit_duration": 695,
         "visit_id": 695,
         "visit_source": 695,
         "window_id": 590
@@ -1835,26 +1923,26 @@
     },
     "chrome:site_setting:entry": {
       "keys": {
-        "data_type": 673,
-        "datetime": 673,
+        "data_type": 653,
+        "datetime": 653,
         "interpretation": 12,
-        "key": 673,
-        "message": 673,
-        "parser": 673,
-        "profile": 673,
-        "source_item": 673,
-        "source_long": 673,
-        "source_short": 673,
-        "timestamp_desc": 673,
-        "url": 673,
-        "value": 673
+        "key": 653,
+        "message": 653,
+        "parser": 653,
+        "profile": 653,
+        "source_item": 653,
+        "source_long": 653,
+        "source_short": 653,
+        "timestamp_desc": 653,
+        "url": 653,
+        "value": 653
       },
       "max_len": {
         "data_type": 25,
         "datetime": 32,
         "interpretation": 87,
         "key": 90,
-        "message": 362,
+        "message": 361,
         "profile": 18,
         "source_item": 29,
         "source_long": 20,
@@ -1868,7 +1956,7 @@
         "datetime": 32,
         "interpretation": 60,
         "key": 13,
-        "message": 213,
+        "message": 212,
         "profile": 16,
         "source_item": 25,
         "source_long": 20,
@@ -1877,7 +1965,7 @@
         "url": 26,
         "value": 175
       },
-      "rows": 673
+      "rows": 653
     },
     "chrome:sync_data:entry": {
       "keys": {
@@ -1939,7 +2027,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T23:42:52Z",
+    "generated_utc": "2026-12-24T00:53:29Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -2042,7 +2130,7 @@
           "unparsed_sources": 0
         },
         "GPUCache": {
-          "count": 9,
+          "count": 12,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -2209,7 +2297,7 @@
           "unparsed_sources": 0
         },
         "Cache": {
-          "count": 0,
+          "count": 3,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -2405,5 +2493,5 @@
     }
   },
   "root": "bf4sa_2025_bob-1",
-  "total_records": 65959
+  "total_records": 65965
 }

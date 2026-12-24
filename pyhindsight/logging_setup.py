@@ -25,6 +25,10 @@ LOG_FORMAT = '%(asctime)s.%(msecs).03d | %(levelname).01s | %(message)s'
 LOG_DATE_FORMAT = '%Y-%m-%d %H:%M:%S'
 
 
+# The handler configure_logging last added, so that the next call can replace it.
+_handler = None
+
+
 def normalize_log_level(name):
     """Map a user-supplied level name to a logging constant.
 
@@ -48,16 +52,23 @@ def configure_logging(log_path, level=DEFAULT_LOG_LEVEL, extra_loggers=()):
     errors, so this never raised; it just lost characters from the record of the
     run.
 
+    A later call moves the log to its own `log_path`, so each run in the web UI is
+    logged to the file chosen for it. Without a `log_path` the log goes to stderr.
+
     Returns the numeric level that was applied.
     """
+    global _handler
     level_value = normalize_log_level(level)
-    logging.basicConfig(
-        filename=log_path, level=logging.WARNING, format=LOG_FORMAT,
-        datefmt=LOG_DATE_FORMAT, encoding='utf-8')
-    # basicConfig is a no-op once the root logger has handlers, so set the level
-    # directly too -- otherwise a second call (the GUI serves many runs) would
-    # leave whatever the first one established.
-    logging.getLogger().setLevel(logging.WARNING)
+    # Made first, so that a path that can't be opened leaves the old log in place.
+    handler = logging.FileHandler(log_path, encoding='utf-8') if log_path else logging.StreamHandler()
+    handler.setFormatter(logging.Formatter(LOG_FORMAT, LOG_DATE_FORMAT))
+    root = logging.getLogger()
+    if _handler is not None:
+        root.removeHandler(_handler)
+        _handler.close()
+    root.addHandler(handler)
+    _handler = handler
+    root.setLevel(logging.WARNING)
     for name in ('pyhindsight', *extra_loggers):
         logging.getLogger(name).setLevel(level_value)
     return level_value

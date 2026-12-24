@@ -24,6 +24,21 @@ class TestCleanHostnames(unittest.TestCase):
                            'https://[*.]lnkd.in,https://[*.]linkedin.com'),
             {'example.com', 'a.example', 'b.example', 'lnkd.in', 'linkedin.com'})
 
+    def test_a_cookie_host_and_path(self):
+        self.assertEqual(self.hostnames('.a.example/', 'b.example/path', 'c.example/x:y,z', 'localhost'),
+                         {'a.example', 'b.example', 'c.example', 'localhost'})
+
+    def test_commas_in_a_url(self):
+        # The pieces after a comma were read as hosts, or logged as errors for their brackets.
+        with self.assertNoLogs('pyhindsight', 'WARNING'):
+            self.assertEqual(
+                self.hostnames('https://a.example/?ids=1,sy4z,x.5,.7&u=%22b%22:[c],d%5D',
+                               'https://b.example/r?a=1,https://c.example/', 'https://d.example:443,*'),
+                {'a.example', 'b.example', 'c.example', 'd.example'})
+
+    def test_a_key_that_is_not_a_url(self):
+        self.assertEqual(self.hostnames('Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0, D3D11'), set())
+
     def test_values_that_are_not_hosts(self):
         self.assertEqual(self.hostnames('about:blank', 'file:///C:/x.pdf', '/relative/path', ''), set())
 

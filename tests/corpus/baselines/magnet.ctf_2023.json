@@ -637,7 +637,7 @@
         "url_hidden": 1099,
         "url_id": 1099,
         "visit_count": 1099,
-        "visit_duration": 272,
+        "visit_duration": 1099,
         "visit_id": 1099,
         "visit_source": 1099,
         "window_id": 835
@@ -677,7 +677,7 @@
         "transition_friendly": 52,
         "url": 92,
         "url_hidden": 5,
-        "visit_duration": 14,
+        "visit_duration": 7,
         "visit_source": 5
       },
       "rows": 1099
@@ -1021,7 +1021,7 @@
         "group": 20,
         "interpretation": 72,
         "key": 69,
-        "message": 261,
+        "message": 203,
         "name": 40,
         "profile": 73,
         "source_item": 18,
@@ -1029,7 +1029,7 @@
         "source_short": 7,
         "timestamp_desc": 11,
         "url": 32,
-        "value": 239
+        "value": 144
       },
       "median_len": {
         "data_type": 24,
@@ -1046,7 +1046,7 @@
         "source_short": 7,
         "timestamp_desc": 11,
         "url": 0,
-        "value": 21
+        "value": 19
       },
       "rows": 281
     },
@@ -1790,7 +1790,7 @@
         "datetime": 32,
         "interpretation": 83,
         "key": 90,
-        "message": 483,
+        "message": 482,
         "profile": 73,
         "source_item": 29,
         "source_long": 20,
@@ -1804,7 +1804,7 @@
         "datetime": 32,
         "interpretation": 82,
         "key": 13,
-        "message": 214,
+        "message": 213,
         "profile": 67,
         "source_item": 25,
         "source_long": 20,
@@ -1875,7 +1875,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T23:43:41Z",
+    "generated_utc": "2026-12-24T00:54:14Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
