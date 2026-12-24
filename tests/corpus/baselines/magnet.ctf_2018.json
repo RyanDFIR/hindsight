@@ -18,6 +18,11 @@
     "chrome:service_worker:registration": 49,
     "chrome:service_worker:resource": 90,
     "chrome:service_worker:script": 2,
+    "chrome:session:closed_tab": 3,
+    "chrome:session:navigation": 50,
+    "chrome:session:tab_closed": 1,
+    "chrome:session:tab_last_active": 4,
+    "chrome:session:window": 3,
     "chrome:session_storage:entry": 265,
     "chrome:site_setting:entry": 134,
     "chrome:sync_data:entry": 1,
@@ -1212,6 +1217,259 @@
       },
       "rows": 2
     },
+    "chrome:session:closed_tab": {
+      "keys": {
+        "data_type": 3,
+        "datetime": 3,
+        "message": 3,
+        "nav_index": 3,
+        "parser": 3,
+        "profile": 3,
+        "session_id": 3,
+        "source_item": 3,
+        "source_long": 3,
+        "source_path": 3,
+        "source_short": 3,
+        "timestamp_desc": 3,
+        "title": 3,
+        "url": 3,
+        "value": 3
+      },
+      "max_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 41,
+        "profile": 74,
+        "source_item": 12,
+        "source_long": 15,
+        "source_path": 87,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0,
+        "value": 19
+      },
+      "median_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 41,
+        "profile": 70,
+        "source_item": 12,
+        "source_long": 15,
+        "source_path": 83,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0,
+        "value": 19
+      },
+      "rows": 3
+    },
+    "chrome:session:navigation": {
+      "keys": {
+        "data_type": 50,
+        "datetime": 50,
+        "has_post_data": 50,
+        "http_status": 50,
+        "message": 50,
+        "nav_index": 50,
+        "original_request_url": 50,
+        "page_state": 46,
+        "parser": 50,
+        "profile": 50,
+        "referrer_url": 50,
+        "session_id": 50,
+        "source_item": 50,
+        "source_long": 50,
+        "source_path": 50,
+        "source_short": 50,
+        "timestamp_desc": 50,
+        "title": 50,
+        "transition_type": 50,
+        "transition_type_raw": 50,
+        "url": 50,
+        "value": 50,
+        "window_id": 37
+      },
+      "max_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 199,
+        "original_request_url": 154,
+        "profile": 74,
+        "referrer_url": 55,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 90,
+        "source_short": 7,
+        "timestamp_desc": 15,
+        "title": 70,
+        "transition_type": 30,
+        "url": 154,
+        "value": 343
+      },
+      "median_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 58,
+        "original_request_url": 43,
+        "profile": 70,
+        "referrer_url": 19,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 86,
+        "source_short": 7,
+        "timestamp_desc": 15,
+        "title": 7,
+        "transition_type": 9,
+        "url": 39,
+        "value": 127
+      },
+      "rows": 50
+    },
+    "chrome:session:tab_closed": {
+      "keys": {
+        "data_type": 1,
+        "datetime": 1,
+        "message": 1,
+        "parser": 1,
+        "profile": 1,
+        "session_id": 1,
+        "source_item": 1,
+        "source_long": 1,
+        "source_path": 1,
+        "source_short": 1,
+        "timestamp_desc": 1,
+        "title": 1,
+        "url": 1,
+        "window_id": 1
+      },
+      "max_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 22,
+        "profile": 74,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 90,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0
+      },
+      "median_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 22,
+        "profile": 74,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 90,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0
+      },
+      "rows": 1
+    },
+    "chrome:session:tab_last_active": {
+      "keys": {
+        "data_type": 4,
+        "datetime": 4,
+        "message": 4,
+        "parser": 4,
+        "profile": 4,
+        "session_id": 4,
+        "source_item": 4,
+        "source_long": 4,
+        "source_path": 4,
+        "source_short": 4,
+        "timestamp_desc": 4,
+        "title": 4,
+        "url": 4,
+        "value": 4,
+        "window_id": 4
+      },
+      "max_len": {
+        "data_type": 30,
+        "datetime": 32,
+        "message": 169,
+        "profile": 74,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 90,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0,
+        "value": 142
+      },
+      "median_len": {
+        "data_type": 30,
+        "datetime": 32,
+        "message": 157,
+        "profile": 72,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 88,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0,
+        "value": 130
+      },
+      "rows": 4
+    },
+    "chrome:session:window": {
+      "keys": {
+        "active": 3,
+        "app_name": 3,
+        "closed": 3,
+        "data_type": 3,
+        "datetime": 3,
+        "message": 3,
+        "parser": 3,
+        "profile": 3,
+        "selected_tab_index": 3,
+        "source_item": 3,
+        "source_long": 3,
+        "source_short": 3,
+        "tab_count": 3,
+        "tabs": 3,
+        "timestamp_desc": 3,
+        "window_id": 3,
+        "window_rect": 3,
+        "window_state": 3,
+        "window_type": 3
+      },
+      "max_len": {
+        "app_name": 0,
+        "data_type": 21,
+        "datetime": 32,
+        "message": 66,
+        "profile": 74,
+        "source_item": 15,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "window_state": 9,
+        "window_type": 6
+      },
+      "median_len": {
+        "app_name": 0,
+        "data_type": 21,
+        "datetime": 32,
+        "message": 66,
+        "profile": 70,
+        "source_item": 15,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "window_state": 9,
+        "window_type": 6
+      },
+      "rows": 3
+    },
     "chrome:session_storage:entry": {
       "keys": {
         "data_type": 265,
@@ -2076,7 +2334,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T16:46:35Z",
+    "generated_utc": "2026-12-24T00:56:48Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -2168,6 +2426,12 @@
         },
         "Secure Preferences": {
           "count": 18,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Sessions in the profile": {
+          "count": 8,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -2410,6 +2674,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Sessions in the profile": {
+          "count": 50,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Shortcuts": {
           "count": 28,
           "status": null,
@@ -2540,5 +2810,5 @@
     }
   },
   "root": "magnet.ctf_2018",
-  "total_records": 14508
+  "total_records": 14569
 }

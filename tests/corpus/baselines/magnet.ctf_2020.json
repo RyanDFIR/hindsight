@@ -19,6 +19,10 @@
     "chrome:service_worker:resource": 1045,
     "chrome:service_worker:script": 29,
     "chrome:service_worker:user_data": 17,
+    "chrome:session:navigation": 32,
+    "chrome:session:tab_closed": 1,
+    "chrome:session:tab_last_active": 12,
+    "chrome:session:window": 2,
     "chrome:session_storage:entry": 880,
     "chrome:site_setting:entry": 493,
     "chrome:sync_data:entry": 2556
@@ -1294,6 +1298,211 @@
       },
       "rows": 17
     },
+    "chrome:session:navigation": {
+      "keys": {
+        "data_type": 32,
+        "datetime": 32,
+        "has_post_data": 32,
+        "http_status": 32,
+        "message": 32,
+        "nav_index": 32,
+        "original_request_url": 32,
+        "page_state": 32,
+        "parser": 32,
+        "profile": 32,
+        "referrer_url": 32,
+        "session_id": 32,
+        "source_item": 32,
+        "source_long": 32,
+        "source_path": 32,
+        "source_short": 32,
+        "timestamp_desc": 32,
+        "title": 32,
+        "transition_type": 32,
+        "transition_type_raw": 32,
+        "url": 32,
+        "value": 32,
+        "window_id": 32
+      },
+      "max_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 304,
+        "original_request_url": 276,
+        "profile": 67,
+        "referrer_url": 23,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 83,
+        "source_short": 7,
+        "timestamp_desc": 15,
+        "title": 35,
+        "transition_type": 23,
+        "url": 276,
+        "value": 374
+      },
+      "median_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 44,
+        "original_request_url": 37,
+        "profile": 67,
+        "referrer_url": 0,
+        "source_item": 13,
+        "source_long": 15,
+        "source_path": 81,
+        "source_short": 7,
+        "timestamp_desc": 15,
+        "title": 8,
+        "transition_type": 8,
+        "url": 33,
+        "value": 122
+      },
+      "rows": 32
+    },
+    "chrome:session:tab_closed": {
+      "keys": {
+        "data_type": 1,
+        "datetime": 1,
+        "message": 1,
+        "parser": 1,
+        "profile": 1,
+        "session_id": 1,
+        "source_item": 1,
+        "source_long": 1,
+        "source_path": 1,
+        "source_short": 1,
+        "timestamp_desc": 1,
+        "title": 1,
+        "url": 1,
+        "window_id": 1
+      },
+      "max_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 22,
+        "profile": 67,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 83,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0
+      },
+      "median_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 22,
+        "profile": 67,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 83,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0
+      },
+      "rows": 1
+    },
+    "chrome:session:tab_last_active": {
+      "keys": {
+        "data_type": 12,
+        "datetime": 12,
+        "message": 12,
+        "parser": 12,
+        "profile": 12,
+        "session_id": 12,
+        "source_item": 12,
+        "source_long": 12,
+        "source_path": 12,
+        "source_short": 12,
+        "timestamp_desc": 12,
+        "title": 12,
+        "url": 12,
+        "value": 12,
+        "window_id": 12
+      },
+      "max_len": {
+        "data_type": 30,
+        "datetime": 32,
+        "message": 157,
+        "profile": 67,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 83,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0,
+        "value": 130
+      },
+      "median_len": {
+        "data_type": 30,
+        "datetime": 32,
+        "message": 157,
+        "profile": 67,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 83,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0,
+        "value": 130
+      },
+      "rows": 12
+    },
+    "chrome:session:window": {
+      "keys": {
+        "active": 2,
+        "app_name": 2,
+        "closed": 2,
+        "data_type": 2,
+        "datetime": 2,
+        "message": 2,
+        "parser": 2,
+        "profile": 2,
+        "selected_tab_index": 2,
+        "source_item": 2,
+        "source_long": 2,
+        "source_short": 2,
+        "tab_count": 2,
+        "tabs": 2,
+        "timestamp_desc": 2,
+        "window_id": 2,
+        "window_rect": 2,
+        "window_state": 2,
+        "window_type": 2
+      },
+      "max_len": {
+        "app_name": 0,
+        "data_type": 21,
+        "datetime": 32,
+        "message": 68,
+        "profile": 67,
+        "source_item": 15,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "window_state": 9,
+        "window_type": 6
+      },
+      "median_len": {
+        "app_name": 0,
+        "data_type": 21,
+        "datetime": 32,
+        "message": 66,
+        "profile": 67,
+        "source_item": 13,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "window_state": 7,
+        "window_type": 6
+      },
+      "rows": 2
+    },
     "chrome:session_storage:entry": {
       "keys": {
         "data_type": 880,
@@ -1448,7 +1657,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T22:46:26Z",
+    "generated_utc": "2026-12-24T00:56:55Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1592,6 +1801,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Sessions in the profile": {
+          "count": 45,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Shortcuts": {
           "count": 39,
           "status": null,
@@ -1639,5 +1854,5 @@
     }
   },
   "root": "magnet.ctf_2020",
-  "total_records": 17427
+  "total_records": 17474
 }
