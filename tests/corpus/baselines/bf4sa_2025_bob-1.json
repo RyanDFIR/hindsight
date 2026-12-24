@@ -383,6 +383,7 @@
         "granted_explicit_host": 14,
         "granted_scriptable_host": 14,
         "historical_dynamic_scripts": 14,
+        "in_preferences": 14,
         "in_secure_prefs": 14,
         "install_time": 14,
         "location": 14,
@@ -1964,7 +1965,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T03:26:50Z",
+    "generated_utc": "2026-12-24T15:39:39Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -2043,6 +2044,12 @@
           "unparsed_sources": 0
         },
         "Extension State": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Extension settings in Preferences": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
@@ -2277,6 +2284,12 @@
         },
         "Extension State": {
           "count": 2924,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Extension settings in Preferences": {
+          "count": 0,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0

@@ -236,6 +236,7 @@
         "granted_explicit_host": 17,
         "granted_scriptable_host": 17,
         "historical_dynamic_scripts": 17,
+        "in_preferences": 17,
         "in_secure_prefs": 17,
         "install_time": 17,
         "location": 17,
@@ -1657,7 +1658,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-24T00:56:55Z",
+    "generated_utc": "2026-12-24T15:40:22Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1695,6 +1696,12 @@
         },
         "Extension State": {
           "count": 5134,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Extension settings in Preferences": {
+          "count": 0,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0

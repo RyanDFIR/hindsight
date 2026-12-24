@@ -163,7 +163,8 @@ class Chrome(WebBrowser):
         self.timezone = timezone
         self.installed_extensions = {}
         # Per-extension records keyed by ext_id, merged from the on-disk Extensions/
-        # directory (get_extensions) and Secure Preferences (get_extension_settings).
+        # directory (get_extensions) and Secure Preferences or Preferences
+        # (get_extension_settings).
         # Merge is order-independent; installed_extensions['data'] is rebuilt from this.
         self._extensions_by_id = {}
         self.cached_key = None
@@ -3013,8 +3014,16 @@ class Chrome(WebBrowser):
                       key=lambda e: (e.name or e.ext_id or '').lower())
         self.installed_extensions = {'data': data}
 
+    # Preferences also has entries for extensions that were never installed: hundreds that are
+    # on Chrome's blocklist, in some versions. One that was has at least one of these.
+    INSTALLED_EXTENSION_KEYS = frozenset(('install_time', 'first_install_time', 'location', 'manifest', 'path'))
+
     def get_extension_settings(self, path, preferences_file):
-        """Parse extensions.settings from the Secure Preferences file.
+        """Parse extensions.settings from the Secure Preferences or the Preferences file.
+
+        Chrome keeps these in one of the two: Preferences in older versions, and in later
+        ones where it doesn't protect its settings. If an extension is in both, the Secure
+        Preferences one is used, so that file has to be parsed first.
 
         Records are merged by ext_id into the same per-extension structure
         populated from the on-disk Extensions/ directory by get_extensions(), and the
@@ -3046,7 +3055,7 @@ class Chrome(WebBrowser):
             2: 'External extension uninstalled',
         }
 
-        log.info('Extension Settings (Secure Preferences):')
+        log.info(f'Extension Settings ({preferences_file}):')
         pref_path = os.path.join(path, preferences_file)
         source_item = utils.relpath(pref_path, self.profile_path)
         try:
@@ -3057,6 +3066,7 @@ class Chrome(WebBrowser):
             log.exception(f' - Error decoding {preferences_file} file {pref_path}: {e}')
             return None
 
+        secure = preferences_file == 'Secure Preferences'
         settings = prefs.get('extensions', {}).get('settings', {})
         if not settings:
             log.info(' - No extensions.settings found')
@@ -3064,6 +3074,7 @@ class Chrome(WebBrowser):
 
         timestamped_items = []
         count = 0
+        not_installed = 0
 
         # Per-extension pref keys (manifest, granted_permissions, withholding_permissions,
         # runtime_granted_permissions, first_install_time, last_update_time, from_webstore,
@@ -3072,6 +3083,12 @@ class Chrome(WebBrowser):
         for ext_id, v in settings.items():
             if not isinstance(v, dict):
                 continue
+            if not secure:
+                if not self.INSTALLED_EXTENSION_KEYS & v.keys():
+                    not_installed += 1
+                    continue
+                if getattr(self._extensions_by_id.get(ext_id), 'in_secure_prefs', False):
+                    continue
 
             manifest = v.get('manifest') if isinstance(v.get('manifest'), dict) else {}
 
@@ -3116,7 +3133,7 @@ class Chrome(WebBrowser):
                 self._extensions_by_id[ext_id] = ext
             else:
                 # Disk data is authoritative for name/description/version/manifest; only
-                # fill from Secure Preferences when the on-disk copy didn't provide them.
+                # fill from here when the on-disk copy didn't provide them.
                 if not ext.name:
                     ext.name = name
                 if not ext.description:
@@ -3128,7 +3145,10 @@ class Chrome(WebBrowser):
                 if not ext.manifest:
                     ext.manifest = json.dumps(manifest)
 
-            ext.in_secure_prefs = True
+            if secure:
+                ext.in_secure_prefs = True
+            else:
+                ext.in_preferences = True
             ext.install_time = install_dt
             ext.update_time = update_dt
             ext.location = location_str
@@ -3176,6 +3196,9 @@ class Chrome(WebBrowser):
         self._rebuild_installed_extensions()
         log.info(f' - Parsed {count} extension settings entries '
                  f'({len(timestamped_items)} Timeline events)')
+        if not_installed:
+            log.info(f' - Skipped {not_installed} entries for extensions that were never installed, '
+                     f'such as ones on Chrome\'s blocklist')
         return count
 
     def get_preferences(self, path, preferences_file):
@@ -6840,6 +6863,14 @@ class Chrome(WebBrowser):
                     'Extension Settings', 'Secure Preferences', self.get_extension_settings,
                     self.profile_path, 'Secure Preferences',
                     display_value='Extension settings entries',
+                    artifact='extension-settings')
+
+            # After Secure Preferences, whose copy is used for an extension in both.
+            if 'Preferences' in input_listing:
+                driver.run(
+                    'Extension Settings in Preferences', 'Extension settings in Preferences',
+                    self.get_extension_settings, self.profile_path, 'Preferences',
+                    display_value='Extension settings entries in Preferences',
                     artifact='extension-settings')
 
             if 'Extension Cookies' in input_listing:

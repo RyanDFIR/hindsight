@@ -3516,8 +3516,8 @@ class Firefox(WebBrowser):
             'runtime_granted_scriptable_host',
             'granted_explicit_host', 'withholding_explicit_host',
             'runtime_granted_explicit_host',
-            # Chrome's two places an extension can be found. Neither exists in Firefox.
-            'on_disk', 'in_secure_prefs')
+            # Chrome's places an extension can be found. None of them exists in Firefox.
+            'on_disk', 'in_secure_prefs', 'in_preferences')
 
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)

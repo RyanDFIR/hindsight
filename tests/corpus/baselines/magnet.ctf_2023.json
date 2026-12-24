@@ -251,6 +251,7 @@
         "granted_explicit_host": 48,
         "granted_scriptable_host": 48,
         "historical_dynamic_scripts": 48,
+        "in_preferences": 48,
         "in_secure_prefs": 48,
         "install_time": 28,
         "location": 28,
@@ -1815,7 +1816,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T23:37:41Z",
+    "generated_utc": "2026-12-24T15:40:44Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1858,6 +1859,12 @@
           "unparsed_sources": 0
         },
         "Extension State": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Extension settings in Preferences": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
@@ -2036,6 +2043,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Extension settings in Preferences": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "HSTS": {
           "count": 1,
           "status": null,
@@ -2162,6 +2175,12 @@
           "unparsed_sources": 0
         },
         "Extension State": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Extension settings in Preferences": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
@@ -2346,6 +2365,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Extension settings in Preferences": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "HSTS": {
           "count": 1,
           "status": null,
@@ -2460,6 +2485,12 @@
           "unparsed_sources": 0
         },
         "Extension State": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Extension settings in Preferences": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
