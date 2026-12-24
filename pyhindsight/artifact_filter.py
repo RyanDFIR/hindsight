@@ -51,7 +51,7 @@ GROUP_ORDER = [USER_ACTIVITY, WEBSITE_STORAGE, BROWSER_EXTENSIONS, CONFIGURATION
 CATALOG = [
     # -- User Activity --
     ArtifactSpec('history', USER_ACTIVITY,
-                 'Visited URLs (Chrome History, Firefox places.sqlite, Safari History.db)',
+                 'Visited URLs (Chrome History, Firefox places.sqlite, Safari History.db and its deleted-history records)',
                  ('urls', 'url', 'visits', 'visit')),
     ArtifactSpec('downloads', USER_ACTIVITY,
                  'Downloaded files, including Chrome shared_proto_db downloads',
