@@ -1725,6 +1725,8 @@ class Chrome(WebBrowser):
     def _time_or_unreadable(self, raw_time):
         """Return (datetime, None), or (None, raw_time) for a stored time that can't be read.
 
+        raw_time is in WebKit microseconds, whatever its size.
+
         An unset time (NULL, 0 or all ones) is (None, None).
         """
         # to_datetime turns a value too large to convert into datetime.max (year 9999)
@@ -1735,7 +1737,7 @@ class Chrome(WebBrowser):
             too_large = False
         # quiet because each caller's warning says which row it was.
         converted = None if too_large else utils.to_datetime(
-            raw_time, self.timezone, quiet=True, none_if_unset=True, none_on_failure=True)
+            raw_time, self.timezone, quiet=True, none_if_unset=True, none_on_failure=True, unit='webkit_us')
         if converted is None and raw_time not in (None, 0, 0xffffffffffffffff):
             return None, raw_time
         return converted, None
@@ -5942,8 +5944,12 @@ class Chrome(WebBrowser):
         return 'synced' if metadata.server_version >= 0 else 'tracked'
 
     @staticmethod
-    def _bookmark_descriptions(roots):
-        """{node id: description} for every node in a Bookmarks file's roots, folders included."""
+    def _bookmark_descriptions(roots, unparsed):
+        """{node id: description} for every node in a Bookmarks file's roots, folders included.
+
+        A roots or children of the wrong JSON type is recorded in unparsed (a ParseFailures)
+        and costs only the nodes in it.
+        """
         descriptions = {}
 
         def walk(node, parent_name):
@@ -5957,11 +5963,18 @@ class Chrome(WebBrowser):
                 description = f'Bookmark folder "{name}"' + (f' in "{parent_name}"' if parent_name else '')
             if node.get('id') is not None:
                 descriptions[str(node['id'])] = description
-            for child in node.get('children') or []:
-                walk(child, name)
+            children = node.get('children')
+            if isinstance(children, list):
+                for child in children:
+                    walk(child, name)
+            elif children is not None:
+                unparsed.record(f'bookmark node {node.get("id")}', 'children is not a list')
 
-        for root in (roots or {}).values():
-            walk(root, None)
+        if isinstance(roots, dict):
+            for root in roots.values():
+                walk(root, None)
+        elif roots is not None:
+            unparsed.record('bookmark roots', 'not an object')
         return descriptions
 
     def get_sync_metadata(self, path, file_name):
@@ -6096,7 +6109,7 @@ class Chrome(WebBrowser):
                 return results, unparsed
 
             # Each entity's storage key is the id of its bookmark node in the same file
-            nodes = self._bookmark_descriptions(bookmarks.get('roots'))
+            nodes = self._bookmark_descriptions(bookmarks.get('roots'), unparsed)
             add('bookmarks-GlobalMetadata', utils.proto_to_text(metadata.data_type_state), 'global metadata')
             for bookmark in metadata.bookmarks_metadata:
                 add(f'bookmarks-md-{bookmark.id}', utils.proto_to_text(bookmark.metadata), 'entity metadata',
@@ -6241,6 +6254,7 @@ class Chrome(WebBrowser):
         was parsed (--only logins, for example).
         """
         states = {}
+        incomplete = set()  # files whose metadata was only partly read
 
         def state(source_item, key):
             file_name = os.path.basename(source_item or '')
@@ -6250,6 +6264,10 @@ class Chrome(WebBrowser):
                 states[file_name] = {}
                 if os.path.exists(os.path.join(self.profile_path, file_name)):
                     read = self._read_sync_metadata(self.profile_path, file_name)
+                    if read and read[1].sources:
+                        incomplete.add(file_name)
+                        log.warning(f' - Not all sync metadata in {file_name} could be read, so some of its '
+                                    f'records may be left without a sync state')
                     for row in (read[0] if read else []):
                         if row.row_type == 'entity metadata':
                             states[file_name][row.key] = row.sync_state
@@ -6265,12 +6283,16 @@ class Chrome(WebBrowser):
                 item.sync_state = state(item.source_item, f'bookmarks-md-{item.bookmark_id}')
             elif isinstance(item, WebBrowser.URLItem):
                 # A visit's own metadata if it has one, or failing that its URL's typed_urls one.
+                # Not if the read stopped early, as the visit may have one that wasn't reached.
                 found = None
                 if isinstance(item.visit_time, datetime.datetime) and item.visit_time.tzinfo is not None:
                     visit_key = (item.visit_time - utils.WEBKIT_EPOCH) // microsecond
                     found = state(item.source_item, f'history-md-{visit_key}')
                 if found is None and item.url_id is not None:
-                    found = state(item.source_item, f'typed_urls-md-{item.url_id}')
+                    url_state = state(item.source_item, f'typed_urls-md-{item.url_id}')
+                    # Checked after state(), which is what reads the file.
+                    if os.path.basename(item.source_item or '') not in incomplete:
+                        found = url_state
                 item.sync_state = found
 
     def get_sync_metadata_files(self, path, file_names):

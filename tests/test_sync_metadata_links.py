@@ -186,6 +186,31 @@ class TestRefersTo(_SyncedProfile):
             ('Bookmarks', 'bookmarks-md-5'): 'synced',
             ('Bookmarks', 'bookmarks-md-6'): 'pending upload'}, self.metadata_rows('sync_state'))
 
+    def test_a_malformed_bookmark_tree_does_not_cost_the_metadata(self):
+        # Only the nodes that can't be read go unnamed. Every metadata row is kept.
+        wiki = {'id': '6', 'type': 'url', 'name': 'Wiki', 'url': 'https://wiki.example/'}
+        work = 'Bookmark folder "Work"'
+        for roots, named in (
+                ({'bookmark_bar': {'id': '5', 'type': 'folder', 'name': 'Work', 'children': 42}, 'other': wiki},
+                 {5: work, 6: 'Bookmark https://wiki.example/ "Wiki"'}),
+                ({'bookmark_bar': {'id': '5', 'type': 'folder', 'name': 'Work', 'children': {'0': wiki}}}, {5: work}),
+                ([wiki], {}),
+                ('text', {})):
+            with self.subTest(roots=roots):
+                self.make_bookmarks()
+                path = os.path.join(self.profile, 'Bookmarks')
+                with open(path, encoding='utf-8') as f:
+                    bookmarks = json.load(f)
+                bookmarks['roots'] = roots
+                with open(path, 'w', encoding='utf-8') as f:
+                    json.dump(bookmarks, f)
+                self.chrome.parsed_sync_data.clear()
+                result = self.chrome.get_sync_metadata(self.profile, 'Bookmarks')
+                self.assertEqual({('Bookmarks', f'bookmarks-md-{node_id}'): named.get(node_id) for node_id in (1, 5, 6)},
+                                 self.metadata_rows())
+                # The part that couldn't be read is counted, so the empty values are explained.
+                self.assertEqual((4, 1), (result.count, result.unparsed_records))
+
 
 class TestRecordSyncState(_SyncedProfile):
 
@@ -222,6 +247,22 @@ class TestRecordSyncState(_SyncedProfile):
         self.chrome.apply_sync_states()
         self.assertEqual({('https://a.example/', 'synced'), ('https://b.example/', None)},
                          {(item.url, item.sync_state) for item in self.chrome.parsed_artifacts})
+
+    def test_a_visit_has_no_state_if_its_own_metadata_could_not_be_read(self):
+        # typed_urls metadata is read first. If the read then fails, a visit may have metadata
+        # of its own that was never reached, so its URL's state can't stand in for it.
+        self.make_history()
+        con = sqlite3.connect(os.path.join(self.profile, 'History'))
+        con.execute('DROP TABLE history_sync_metadata')
+        con.execute('CREATE TABLE history_sync_metadata (storage_key INTEGER PRIMARY KEY)')
+        con.commit()
+        con.close()
+        self.chrome.get_history(self.profile, 'History', [86], 'url')
+        with self.assertLogs('pyhindsight.browsers.chrome', 'WARNING') as logs:
+            self.chrome.apply_sync_states()
+        self.assertEqual({('https://a.example/', None), ('https://b.example/', None)},
+                         {(item.url, item.sync_state) for item in self.chrome.parsed_artifacts})
+        self.assertIn('left without a sync state', '\n'.join(logs.output))
 
     def test_bookmarks(self):
         self.make_bookmarks()

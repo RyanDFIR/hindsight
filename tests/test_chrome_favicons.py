@@ -117,6 +117,16 @@ class TestParsing(_FaviconsCase):
         # A mapping whose icon is gone still names a page.
         self.assertIsNone(rows['https://no-icon.example/'].icon_urls)
 
+    def test_a_small_time_is_still_webkit_microseconds(self):
+        # 1700000000 is November 2023 in Unix seconds, but this column is never in those.
+        self.make_db(mappings=[('https://a.example/', 1, 0), ('https://b.example/', 2, 0)],
+                     icons=[(1, 'https://a.example/favicon.ico', 1), (2, 'https://b.example/favicon.ico', 1)],
+                     bitmaps=[(1, 16, 1700000000, 0), (2, 16, 0, 1700000000000)])
+        _, rows = self.parse()
+        for url, stored in (('https://a.example/', 1700000000), ('https://b.example/', 1700000000000)):
+            with self.subTest(url=url):
+                self.assertEqual(utils.WEBKIT_EPOCH + datetime.timedelta(microseconds=stored), rows[url].timestamp)
+
     def test_an_unreadable_time_is_kept_and_is_not_a_date(self):
         self.make_db(mappings=[('https://a.example/', 1, 0), ('https://b.example/', 2, 0)],
                      icons=[(1, 'https://a.example/favicon.ico', 1), (2, 'https://b.example/favicon.ico', 1)],
