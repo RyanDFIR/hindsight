@@ -841,7 +841,16 @@ class HindsightEncoder(json.JSONEncoder):
             item['timestamp_desc'] = 'Update Time'
             item['data_type'] = 'chrome:preferences:entry'
             item['source_long'] = 'Chrome Preferences'
-            item['message'] = f'Updated preference: {item.get("key")}: {item.get("value")})'
+            item['message'] = f'Updated preference: {item.get("key")}: {item.get("value")}'
+
+            # The times of an extension are kept in its settings, but say what it did.
+            row_type = item.get('row_type') or ''
+            if row_type.startswith('extension ('):
+                event = row_type[len('extension ('):-1]
+                item['timestamp_desc'] = {
+                    'installed': 'Installation Time', 'installed or updated': 'Installation or Update Time',
+                }.get(event, 'Update Time')
+                item['message'] = f'Extension {event}: {item.get("key")}: {item.get("value")}'
 
             for _key in ('row_type', 'name'):
                 item.pop(_key, None)
@@ -3663,7 +3672,8 @@ class AnalysisSession(object):
                     if getattr(ext, 'signed_state', None):
                         parts.append(f'Signing: {ext.signed_state}')
                     if getattr(ext, 'install_time', None):
-                        parts.append(f'Installed: {fmt_date(ext.install_time)}')
+                        event = getattr(ext, 'install_time_event', None) or 'installed'
+                        parts.append(f'{event.capitalize()}: {fmt_date(ext.install_time)}')
                     if getattr(ext, 'update_time', None):
                         parts.append(f'Updated: {fmt_date(ext.update_time)}')
                     ext_ws.merge_range(row_number, 0, row_number, 7, ' | '.join(parts), ext_header_format)

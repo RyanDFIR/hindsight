@@ -133,7 +133,7 @@ CATALOG = [
                  'Installed extensions and their manifests',
                  ('extension',)),
     ArtifactSpec('extension-settings', BROWSER_EXTENSIONS,
-                 'Extension settings from Chrome Secure Preferences',
+                 'Extension settings from Chrome Secure Preferences and Preferences',
                  ('secure-preferences',)),
     ArtifactSpec('extension-cookies', BROWSER_EXTENSIONS,
                  'Chrome Extension Cookies database',

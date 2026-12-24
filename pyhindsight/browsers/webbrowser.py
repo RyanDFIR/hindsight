@@ -1825,11 +1825,16 @@ class WebBrowser(object):
             self.permissions = permissions
             self.manifest = manifest
             # Presence: whether the extension was found unpacked on disk (Extensions/<id>/),
-            # registered in Secure Preferences (extensions.settings.<id>), or both.
+            # registered in Secure Preferences or Preferences (extensions.settings.<id>), or
+            # more than one of them.
             self.on_disk = on_disk
             self.in_secure_prefs = in_secure_prefs
+            self.in_preferences = False
             # Fields sourced from Secure Preferences (extensions.settings.<id>)
             self.install_time = install_time
+            # What install_time is the time of: 'installed', or 'installed or updated' for
+            # older versions of Chrome. None if the browser has only one kind.
+            self.install_time_event = None
             self.update_time = update_time
             self.location = location
             self.state = state
@@ -1868,13 +1873,12 @@ class WebBrowser(object):
         @property
         def source(self):
             """Human-readable presence indicator used in reporting."""
-            if self.on_disk and self.in_secure_prefs:
-                return 'Disk + Secure Prefs'
-            if self.in_secure_prefs:
-                return 'Secure Prefs only'
-            if self.on_disk:
-                return 'Disk only'
-            return 'Unknown'
+            found_in = [name for name, found in (
+                ('Disk', self.on_disk), ('Secure Prefs', self.in_secure_prefs),
+                ('Preferences', self.in_preferences)) if found]
+            if not found_in:
+                return 'Unknown'
+            return ' + '.join(found_in) if len(found_in) > 1 else f'{found_in[0]} only'
 
     class LoginItem(HistoryItem):
         def __init__(self, profile, date_created, url, name, value, count, interpretation):
