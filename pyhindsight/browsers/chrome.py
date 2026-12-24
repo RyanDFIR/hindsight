@@ -2024,6 +2024,10 @@ class Chrome(WebBrowser):
             if outside:
                 unparsed.source(name, utils.describe_outside_link(*outside))
                 continue
+            if not os.path.isfile(os.path.join(path, name)):
+                # Opening a named pipe would wait forever for something to write to it.
+                unparsed.source(name, 'not a regular file, so it was not read')
+                continue
             log.info(f' - Reading from {os.path.join(path, name)}')
             rows, structure, duplicates_here = self._read_session_files(
                 [(os.path.join(path, name), self.PROFILE_SESSION_FILES[name])], unparsed)

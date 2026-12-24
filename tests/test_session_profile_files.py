@@ -162,6 +162,20 @@ class ProfileSessionFiles(unittest.TestCase):
         self.assertEqual(['https://a.example/'], [r.url for r in rows])
         self.assertEqual((1, 1), (self.result.count, self.result.unparsed_sources))
 
+    def test_something_that_is_not_a_file(self):
+        os.mkdir(os.path.join(self.profile, 'Last Tabs'))
+        self.parse(Current_Session=session('https://a.example/'))
+        with mock.patch('builtins.open', side_effect=AssertionError('opened')):
+            result = self.chrome.get_profile_sessions(self.profile, ['Last Tabs'])
+        self.assertEqual((0, 1), (result.count, result.unparsed_sources))
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes need POSIX')
+    def test_a_named_pipe_is_not_opened(self):
+        os.mkfifo(os.path.join(self.profile, 'Last Tabs'))
+        self.parse(Current_Session=session('https://a.example/'))
+        result = self.chrome.get_profile_sessions(self.profile, ['Last Tabs', 'Current Session'])
+        self.assertEqual((1, 1), (result.count, result.unparsed_sources))
+
     def whole_profile(self):
         """Parse the profile as a run does, with a Sessions folder and a file beside it."""
         os.makedirs(os.path.join(self.profile, 'Sessions'))
