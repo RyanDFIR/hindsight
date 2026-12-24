@@ -241,6 +241,7 @@
     "chrome:extension:installed": {
       "keys": {
         "content_scripts": 48,
+        "data_found_in": 48,
         "data_type": 48,
         "datetime": 48,
         "description": 21,
@@ -1815,7 +1816,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T22:46:45Z",
+    "generated_utc": "2026-12-24T01:36:05Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
