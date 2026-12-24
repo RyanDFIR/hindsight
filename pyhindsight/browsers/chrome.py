@@ -2016,6 +2016,10 @@ class Chrome(WebBrowser):
 
         self.profile_session_structures = []
         for name in profile_files:
+            outside = utils.outside_link(os.path.join(path, name), self.evidence_roots)
+            if outside:
+                unparsed.source(name, utils.describe_outside_link(*outside))
+                continue
             log.info(f' - Reading from {os.path.join(path, name)}')
             rows, structure, duplicates_here = self._read_session_files(
                 [(os.path.join(path, name), self.PROFILE_SESSION_FILES[name])], unparsed)
@@ -2562,12 +2566,13 @@ class Chrome(WebBrowser):
         tab_nav_stacks = {}
         for item in results:
             if item.session_id is not None and item.url and item.nav_index is not None \
-                    and item.timestamp is not None \
                     and 'navigation' in getattr(item, 'row_type', ''):
                 stack = tab_nav_stacks.setdefault(item.session_id, {})
-                # Keep the latest entry for each nav_index (by timestamp)
+                # Keep the latest entry for each nav_index (by timestamp). One with no time
+                # is still a page in the tab, but gives way to one that has a time.
                 existing = stack.get(item.nav_index)
-                if existing is None or utc_instant(item.timestamp) > utc_instant(existing[2]):
+                if existing is None or (item.timestamp is not None and (
+                        existing[2] is None or utc_instant(item.timestamp) > utc_instant(existing[2]))):
                     stack[item.nav_index] = (item.url, item.title or '', item.timestamp)
 
         # Derive current URL per tab from selected_nav_index

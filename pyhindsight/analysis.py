@@ -3828,7 +3828,10 @@ class AnalysisSession(object):
                 'window_type TEXT, window_state TEXT, x INT, y INT, width INT, height INT, app_name TEXT, '
                 'active BOOL, selected_tab_index INT, tab_count INT, '
                 # 1 for a window the browser recorded closing, and when.
-                'closed BOOL, closed_at TEXT)')
+                'closed BOOL, closed_at TEXT, '
+                # The session file, for the older Chromes whose IDs start again in each one.
+                # Join on it as well as the profile and window ID.
+                'source_item TEXT)')
             c.execute(
                 'CREATE TABLE session_tabs(profile TEXT, window_id TEXT, tab_id TEXT, tab_index INT, '
                 'selected BOOL, pinned BOOL, tab_group TEXT, extension_app_id TEXT, user_agent_override TEXT, '
@@ -3838,7 +3841,7 @@ class AnalysisSession(object):
                 'closed BOOL, '
                 # Set only for a closed tab: when it closed, and its history as JSON
                 # ([{nav_index, url, title}]), which the timeline leaves out.
-                'closed_at TEXT, navigation TEXT)')
+                'closed_at TEXT, navigation TEXT, source_item TEXT)')
 
             c.execute(
                 'CREATE TABLE storage(type TEXT, origin TEXT, key TEXT, value TEXT, '
@@ -4286,8 +4289,8 @@ class AnalysisSession(object):
                 c.execute(
                     'INSERT INTO session_windows (profile, browser, window_id, timestamp, window_type, '
                     'window_state, x, y, width, height, app_name, active, selected_tab_index, tab_count, '
-                    'closed, closed_at) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    'closed, closed_at, source_item) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     (window.get('profile'), window['source_long'].split(' ')[0], window['window_id'],
                      # Written like the timeline's times; NULL rather than the epoch when no
                      # navigation dates the window.
@@ -4296,29 +4299,32 @@ class AnalysisSession(object):
                      window.get('window_type'), window.get('window_state'),
                      rect.get('x'), rect.get('y'), rect.get('width'), rect.get('height'),
                      window.get('app_name'), window.get('active'), window.get('selected_tab_index'),
-                     window.get('tab_count'), window.get('closed'), sql_date(window.get('closed_at'))))
+                     window.get('tab_count'), window.get('closed'), sql_date(window.get('closed_at')),
+                     window.get('source_item')))
                 for tab in window.get('tabs', []):
                     c.execute(
                         'INSERT INTO session_tabs (profile, window_id, tab_id, tab_index, selected, pinned, '
                         'tab_group, extension_app_id, user_agent_override, selected_nav_index, '
-                        'navigation_count, url, title, closed) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'navigation_count, url, title, closed, source_item) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (window.get('profile'), window['window_id'], tab['tab_id'], tab.get('index'),
                          tab.get('selected'), tab.get('pinned'), tab.get('group'),
                          tab.get('extension_app_id'), tab.get('user_agent_override'),
                          tab.get('selected_nav_index'), tab.get('navigation_count'),
-                         tab.get('url'), tab.get('title'), False))
+                         tab.get('url'), tab.get('title'), False, window.get('source_item')))
                 for tab in window.get('closed_tabs', []):
                     c.execute(
                         'INSERT INTO session_tabs (profile, window_id, tab_id, selected, pinned, '
-                        'selected_nav_index, navigation_count, url, title, closed, closed_at, navigation) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'selected_nav_index, navigation_count, url, title, closed, closed_at, navigation, '
+                        'source_item) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (window.get('profile'), window['window_id'], tab['tab_id'], False, tab.get('pinned'),
                          tab.get('selected_nav_index'), tab.get('navigation_count'),
                          tab.get('url'), tab.get('title'), True,
                          # As JSONL wrote it, keeping its precision; NULL when absent.
                          sql_date(tab.get('closed_at')),
-                         json.dumps(tab.get('navigation', []), ensure_ascii=False)))
+                         json.dumps(tab.get('navigation', []), ensure_ascii=False),
+                         window.get('source_item')))
 
         output_db.close()
 

@@ -5,12 +5,15 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import openpyxl
 
+from pyhindsight import utils
 from pyhindsight.analysis import AnalysisSession, HindsightEncoder
 from pyhindsight.browsers.chrome import Chrome
 
@@ -126,6 +129,38 @@ class ProfileSessionFiles(unittest.TestCase):
         headers = [r[0] for r in book['Sessions'].iter_rows(min_row=3, values_only=True) if r[0]]
         self.assertEqual(['Current Session', 'Last Session'], [h.rpartition(' | ')[2] for h in headers])
         self.assertTrue(all(': Popup |' in h for h in headers), headers)
+
+    def test_sqlite_tells_the_files_apart(self):
+        self.parse(Current_Session=session('https://a.example/'), Last_Session=session('https://b.example/'))
+        path = os.path.join(self.profile, 'out.sqlite')
+        self.analysis_session().generate_sqlite(path)
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        self.assertEqual(
+            [('Current Session', 'https://a.example/', 'https://a.example/'),
+             ('Last Session', 'https://b.example/', 'https://b.example/')],
+            db.execute('SELECT w.source_item, s.url, t.url FROM session_windows w '
+                       'JOIN session_tabs s USING (source_item, window_id) '
+                       'JOIN timeline t USING (source_item, window_id) ORDER BY 1').fetchall())
+
+    def test_the_current_page_of_a_tab_can_have_no_time(self):
+        self.parse(Current_Session=snss(
+            (0, struct.pack('<II', 1, 2)), (6, navigation(2, 0, 'https://first.example/')),
+            (6, navigation(2, 1, 'https://current.example/', None)), (7, struct.pack('<Ii', 2, 1))))
+        window, = self.analysis_session().session_window_records()
+        tab, = window['tabs']
+        self.assertEqual(('https://current.example/', 2), (tab['url'], tab['navigation_count']))
+        # The window is dated by the page that has a time.
+        self.assertEqual(WHEN.isoformat(), window['datetime'])
+
+    def test_a_link_out_of_the_evidence_is_not_followed(self):
+        def outside_link(path, roots):
+            return (path, 'C:/elsewhere') if os.path.basename(path) == 'Last Session' else None
+
+        with mock.patch.object(utils, 'outside_link', outside_link):
+            rows = self.parse(Current_Session=session('https://a.example/'), Last_Session=session('https://b.example/'))
+        self.assertEqual(['https://a.example/'], [r.url for r in rows])
+        self.assertEqual((1, 1), (self.result.count, self.result.unparsed_sources))
 
     def test_beside_a_sessions_folder(self):
         # A profile from about when Chrome moved them (version 86) can have both.
