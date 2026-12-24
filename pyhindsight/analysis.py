@@ -3755,8 +3755,13 @@ class AnalysisSession(object):
                         ext_ws.write_string(row_number, 7, profile, none_format)
                         row_number += 1
                     elif not wrote_child:
+                        # None, not empty, when no manifest or settings were read for it
+                        # (an extension known only from data it left behind).
+                        placeholder = ('(no manifest or settings recovered)'
+                                       if getattr(ext, 'content_scripts', []) is None
+                                       else '(no declarative content scripts)')
                         ext_ws.write(row_number, 0, '', none_format)
-                        ext_ws.write_string(row_number, 1, '(no declarative content scripts)', none_format)
+                        ext_ws.write_string(row_number, 1, placeholder, none_format)
                         ext_ws.write_string(row_number, 7, profile, none_format)
                         row_number += 1
 

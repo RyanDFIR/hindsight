@@ -19,6 +19,8 @@ REMOVED = 'hoklmmgfnpapgjgcpechhaamimifchmp'
 VISITED = 'inhcgfpbfdjbjogdfjbclgolkmhnooop'
 MENTIONED = 'iaiigpefkbhgjcmcmffmfkpmhemdhdnj'
 PDF_VIEWER = 'mhjfbmdgcfjbbpaeojofohoefgiehjai'
+LEGACY = 'gighmmpiobklfepjocnamgkkbiglidom'
+UNPARSED = 'cjpalhdlnbpafiamejdnhcphjbkeiagm'
 
 
 def _url_item(url):
@@ -30,8 +32,10 @@ def _url_item(url):
 
 def _chrome(settings_read=True):
     chrome = Chrome(tempfile.gettempdir(), no_copy=True)
+    # 'profile' has no Extensions folder, so the folder counts as checked.
     chrome.profile_path = 'profile'
-    chrome.extension_settings_read = settings_read
+    # UNPARSED is in Secure Preferences, but its entry there could not be parsed.
+    chrome.extension_settings_ids = {INSTALLED, UNPARSED} if settings_read else None
     installed = Chrome.BrowserExtension(
         profile='profile', ext_id=INSTALLED, name='Slides', description=None, version='1.0',
         permissions=None, manifest='{}', in_secure_prefs=True)
@@ -54,6 +58,10 @@ def _chrome(settings_read=True):
         Chrome.LocalStorageItem('profile', 'https://example.com', 'k',
                                 f'chrome-extension://{MENTIONED}/x.js', 3, 'Live', 'ls'),
         Chrome.LocalStorageItem('profile', f'chrome-extension://{MENTIONED}x', 'k', 'v', 4, 'Live', 'ls'),
+        # Legacy .localstorage files and IndexedDB folders name the origin as a file name.
+        Chrome.LocalStorageItem('profile', f'chrome-extension_{LEGACY}_0', 'k', 'v', 5, 'Live', 'ls'),
+        Chrome.LocalStorageItem('profile', f'chrome-extension_{MENTIONED}_0x', 'k', 'v', 6, 'Live', 'ls'),
+        Chrome.LocalStorageItem('profile', f'chrome-extension://{UNPARSED}/', 'k', 'v', 7, 'Live', 'ls'),
     ]
     chrome.parsed_artifacts = [
         Chrome.CacheItem('profile', f'chrome-extension://{REMOVED}/popup.js', None, None, None),
@@ -93,7 +101,42 @@ class TestFindExtensionDataWithoutInstall(unittest.TestCase):
         chrome = _chrome()
         chrome.find_extension_data_without_install()
         self.assertNotIn(MENTIONED, _by_id(chrome))
-        self.assertEqual({INSTALLED, REMOVED, VISITED, PDF_VIEWER}, set(_by_id(chrome)))
+        self.assertEqual({INSTALLED, REMOVED, VISITED, PDF_VIEWER, LEGACY, UNPARSED}, set(_by_id(chrome)))
+
+    def test_a_storage_origin_in_file_name_form_counts(self):
+        chrome = _chrome()
+        chrome.find_extension_data_without_install()
+        ext = _by_id(chrome)[LEGACY]
+        self.assertEqual('Data only', ext.source)
+        self.assertEqual(['Local Storage'], ext.data_found_in)
+
+    def test_an_extension_whose_settings_entry_failed_is_still_installed(self):
+        chrome = _chrome()
+        chrome.find_extension_data_without_install()
+        self.assertEqual('Secure Prefs only', _by_id(chrome)[UNPARSED].source)
+
+    def test_what_a_data_only_extension_could_do_is_unknown(self):
+        chrome = _chrome()
+        chrome.find_extension_data_without_install()
+        ext = _by_id(chrome)[REMOVED]
+        self.assertIsNone(ext.content_scripts)
+        self.assertIsNone(ext.granted_api)
+        self.assertIsNone(ext.granted_scriptable_host)
+        self.assertEqual([], _by_id(chrome)[INSTALLED].content_scripts)
+
+    def test_nothing_is_added_when_the_extensions_folder_was_not_read(self):
+        # With --skip extensions, an extension only in Extensions/<id> would look removed.
+        profile = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, profile, ignore_errors=True)
+        os.mkdir(os.path.join(profile, 'Extensions'))
+        chrome = _chrome()
+        chrome.profile_path = profile
+        chrome.find_extension_data_without_install()
+        self.assertEqual([INSTALLED], list(_by_id(chrome)))
+
+        chrome.extensions_dir_read = True
+        chrome.find_extension_data_without_install()
+        self.assertIn(REMOVED, _by_id(chrome))
 
     def test_a_chrome_component_is_named(self):
         chrome = _chrome()
@@ -132,6 +175,8 @@ class TestDataOnlyExtensionsInOutput(unittest.TestCase):
                          record['message'])
         self.assertEqual(['Cache', 'Extension State', 'Local Storage'], record['data_found_in'])
 
+        self.assertNotIn('content_scripts', record)
+
         installed = json.loads(json.dumps(self._ext(INSTALLED), cls=HindsightEncoder))
         self.assertEqual('Slides (1.0)', installed['message'])
 
@@ -156,6 +201,9 @@ class TestDataOnlyExtensionsInOutput(unittest.TestCase):
                       if row[0] and row[0].startswith(f'{REMOVED} ({REMOVED})'))
         self.assertIn('Found in: Data only', header)
         self.assertIn('Data in: Cache, Extension State, Local Storage', header)
+
+        column_b = [row[1] for row in sheet.iter_rows(min_row=3, values_only=True)]
+        self.assertIn('(no manifest or settings recovered)', column_b)
 
 
 if __name__ == '__main__':

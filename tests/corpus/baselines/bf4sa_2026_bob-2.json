@@ -6,7 +6,7 @@
     "chrome:browsing_topics:usage": 41,
     "chrome:cache:entry": 17764,
     "chrome:cookie:entry": 5725,
-    "chrome:extension:installed": 16,
+    "chrome:extension:installed": 18,
     "chrome:extension_storage:entry": 19522,
     "chrome:file_system:entry": 3,
     "chrome:history:file_downloaded": 31,
@@ -373,35 +373,36 @@
     "chrome:extension:installed": {
       "keys": {
         "content_scripts": 16,
-        "data_type": 16,
-        "datetime": 16,
+        "data_found_in": 18,
+        "data_type": 18,
+        "datetime": 18,
         "description": 13,
-        "dynamic_scripts": 16,
-        "ext_id": 16,
+        "dynamic_scripts": 18,
+        "ext_id": 18,
         "from_webstore": 15,
         "granted_api": 16,
         "granted_explicit_host": 16,
         "granted_scriptable_host": 16,
-        "historical_dynamic_scripts": 16,
-        "in_secure_prefs": 16,
+        "historical_dynamic_scripts": 18,
+        "in_secure_prefs": 18,
         "install_time": 15,
         "location": 15,
         "manifest": 16,
-        "message": 16,
+        "message": 18,
         "name": 15,
-        "on_disk": 16,
-        "parser": 16,
+        "on_disk": 18,
+        "parser": 18,
         "path": 15,
         "permissions": 15,
-        "profile": 16,
+        "profile": 18,
         "runtime_granted_api": 16,
         "runtime_granted_explicit_host": 16,
         "runtime_granted_scriptable_host": 16,
-        "source_long": 16,
-        "source_short": 16,
-        "timestamp_desc": 16,
+        "source_long": 18,
+        "source_short": 18,
+        "timestamp_desc": 18,
         "update_time": 15,
-        "url": 16,
+        "url": 18,
         "version": 15,
         "was_installed_by_default": 15,
         "withholding_api": 16,
@@ -416,7 +417,7 @@
         "install_time": 32,
         "location": 22,
         "manifest": 7562,
-        "message": 40,
+        "message": 94,
         "name": 28,
         "path": 95,
         "profile": 18,
@@ -438,7 +439,7 @@
         "message": 27,
         "name": 19,
         "path": 76,
-        "profile": 17,
+        "profile": 16,
         "source_long": 17,
         "source_short": 7,
         "timestamp_desc": 10,
@@ -446,7 +447,7 @@
         "url": 32,
         "version": 3
       },
-      "rows": 16
+      "rows": 18
     },
     "chrome:extension_storage:entry": {
       "keys": {
@@ -1967,7 +1968,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T22:46:21Z",
+    "generated_utc": "2026-12-24T01:35:40Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -2445,5 +2446,5 @@
     }
   },
   "root": "bf4sa_2026_bob-2",
-  "total_records": 80431
+  "total_records": 80433
 }

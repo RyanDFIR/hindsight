@@ -61,6 +61,7 @@ SECONDARY_CACHE_DIRS = [
 # a-p as the digits). From https://source.chromium.org/chromium/chromium/src/+/main:components/crx_file/id_util.cc
 EXTENSION_ID_RE = re.compile(r'[a-p]{32}')
 EXTENSION_ORIGIN_RE = re.compile(r'chrome-extension://([a-p]{32})(?:[/?#]|$)')
+EXTENSION_STORAGE_ORIGIN_RE = re.compile(r'chrome-extension_([a-p]{32})_\d+')
 
 # Where find_extension_data_without_install found an extension's data, by the record's
 # row_type (extension stores) or class (web storage at the extension's origin).
@@ -214,7 +215,11 @@ class Chrome(WebBrowser):
         # directory (get_extensions) and Secure Preferences (get_extension_settings).
         # Merge is order-independent; installed_extensions['data'] is rebuilt from this.
         self._extensions_by_id = {}
-        self.extension_settings_read = False
+        # The two install inventories find_extension_data_without_install relies on. The
+        # IDs in Secure Preferences are kept apart from the parsed records so that one
+        # entry failing to parse doesn't make the entries after it look uninstalled.
+        self.extension_settings_ids = None
+        self.extensions_dir_read = False
         self.cached_key = None
         self.available_decrypts = available_decrypts
         self.storage = storage
@@ -2934,6 +2939,7 @@ class Chrome(WebBrowser):
             return None
 
         ext_listing = os.listdir(extension_directory_path)
+        self.extensions_dir_read = True
         unparsed = ParseFailures('Extensions')
         log.debug(f' - {len(ext_listing)} files in Extensions directory: {str(ext_listing)}')
 
@@ -3007,13 +3013,18 @@ class Chrome(WebBrowser):
 
         Only records the extension owns count: its storage origin, its own URL, or its
         ID as a storage key. A mention in free text (an HTTP header naming an extension,
-        a stored value) does not. Runs only if Secure Preferences was read, since
-        without it every extension would look uninstalled.
+        a stored value) does not. Runs only if both install records were read (or the
+        profile has no Extensions folder), since an extension missing from a record
+        nobody read would look uninstalled.
 
         Chrome's component extensions (the PDF viewer, for one) are never in Secure
         Preferences either, so they appear here too, named from COMPONENT_EXTENSIONS.
         """
-        if not self.extension_settings_read:
+        if self.extension_settings_ids is None:
+            return
+        if not self.extensions_dir_read and os.path.isdir(os.path.join(self.profile_path, 'Extensions')):
+            log.info(' - The Extensions folder was not read, so extensions with data in this '
+                     'profile are not checked for being installed')
             return
 
         found = collections.defaultdict(set)
@@ -3026,6 +3037,12 @@ class Chrome(WebBrowser):
             match = EXTENSION_ORIGIN_RE.match(value) if isinstance(value, str) else None
             return match.group(1) if match else None
 
+        def storage_origin_id(value):
+            # Legacy .localstorage files and IndexedDB folders name their origin in
+            # file name form, chrome-extension_<id>_0, rather than as a URL.
+            match = EXTENSION_STORAGE_ORIGIN_RE.fullmatch(value) if isinstance(value, str) else None
+            return match.group(1) if match else origin_id(value)
+
         for item in self.parsed_extension_data:
             # StateStores and chrome.storage stores are keyed by extension ID, not origin.
             note(getattr(item, 'extension_id', None), EXTENSION_STORE_NAMES.get(item.row_type, item.row_type))
@@ -3033,7 +3050,7 @@ class Chrome(WebBrowser):
             if isinstance(item, Chrome.ExtensionStorageItem):
                 continue
             where = STORAGE_LOCATION_NAMES.get(type(item).__name__, item.row_type)
-            note(origin_id(item.origin), where)
+            note(storage_origin_id(item.origin), where)
         for item in self.parsed_artifacts:
             if isinstance(item, Chrome.CacheItem):
                 note(origin_id(item.url), 'Cache')
@@ -3049,8 +3066,19 @@ class Chrome(WebBrowser):
                 ext = Chrome.BrowserExtension(
                     profile=self.profile_path, ext_id=ext_id, name=COMPONENT_EXTENSIONS.get(ext_id),
                     description=None, version=None, permissions=None, manifest=None)
+                # No manifest or settings were read for it, so what it could do is
+                # unknown rather than nothing.
+                for attr in ('content_scripts', 'granted_api', 'withholding_api', 'runtime_granted_api',
+                             'granted_scriptable_host', 'withholding_scriptable_host',
+                             'runtime_granted_scriptable_host', 'granted_explicit_host',
+                             'withholding_explicit_host', 'runtime_granted_explicit_host'):
+                    setattr(ext, attr, None)
                 self._extensions_by_id[ext_id] = ext
-                data_only += 1
+                if ext_id in self.extension_settings_ids:
+                    # In Secure Preferences, but its entry there could not be parsed.
+                    ext.in_secure_prefs = True
+                else:
+                    data_only += 1
             ext.data_found_in = sorted(places)
         for ext in self._extensions_by_id.values():
             if ext.data_found_in is None:
@@ -3117,10 +3145,11 @@ class Chrome(WebBrowser):
             log.exception(f' - Error decoding {preferences_file} file {pref_path}: {e}')
             return None
 
-        # Only once Chrome's own list of extensions has been read can an extension's
-        # absence from it mean anything (find_extension_data_without_install).
-        self.extension_settings_read = True
         settings = prefs.get('extensions', {}).get('settings', {})
+        # Only once Chrome's own list of extensions has been read can an extension's
+        # absence from it mean anything (find_extension_data_without_install). Taken
+        # before any entry is parsed, so an entry that fails can't hide the rest.
+        self.extension_settings_ids = set(settings) if isinstance(settings, dict) else set()
         if not settings:
             log.info(' - No extensions.settings found')
             return 0
