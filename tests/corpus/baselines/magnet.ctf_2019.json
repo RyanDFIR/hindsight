@@ -17,6 +17,12 @@
     "chrome:service_worker:registration": 25,
     "chrome:service_worker:resource": 80,
     "chrome:service_worker:script": 20,
+    "chrome:session:closed_tab": 7,
+    "chrome:session:closed_window": 1,
+    "chrome:session:navigation": 63,
+    "chrome:session:tab_closed": 3,
+    "chrome:session:tab_last_active": 12,
+    "chrome:session:window": 4,
     "chrome:session_storage:entry": 689,
     "chrome:site_setting:entry": 87,
     "chrome:sync_data:entry": 2
@@ -1153,6 +1159,312 @@
       },
       "rows": 20
     },
+    "chrome:session:closed_tab": {
+      "keys": {
+        "data_type": 7,
+        "datetime": 7,
+        "message": 7,
+        "nav_index": 7,
+        "parser": 7,
+        "profile": 7,
+        "session_id": 7,
+        "source_item": 7,
+        "source_long": 7,
+        "source_path": 7,
+        "source_short": 7,
+        "timestamp_desc": 7,
+        "title": 7,
+        "url": 7,
+        "value": 7
+      },
+      "max_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 41,
+        "profile": 74,
+        "source_item": 12,
+        "source_long": 15,
+        "source_path": 87,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0,
+        "value": 19
+      },
+      "median_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 41,
+        "profile": 73,
+        "source_item": 12,
+        "source_long": 15,
+        "source_path": 86,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0,
+        "value": 19
+      },
+      "rows": 7
+    },
+    "chrome:session:closed_window": {
+      "keys": {
+        "data_type": 1,
+        "datetime": 1,
+        "message": 1,
+        "parser": 1,
+        "profile": 1,
+        "session_id": 1,
+        "source_item": 1,
+        "source_long": 1,
+        "source_path": 1,
+        "source_short": 1,
+        "timestamp_desc": 1,
+        "title": 1,
+        "url": 1,
+        "value": 1,
+        "window_id": 1,
+        "window_rect": 1,
+        "window_state": 1,
+        "window_tab_count": 1
+      },
+      "max_len": {
+        "data_type": 28,
+        "datetime": 32,
+        "message": 101,
+        "profile": 73,
+        "source_item": 12,
+        "source_long": 15,
+        "source_path": 86,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0,
+        "value": 76,
+        "window_state": 9
+      },
+      "median_len": {
+        "data_type": 28,
+        "datetime": 32,
+        "message": 101,
+        "profile": 73,
+        "source_item": 12,
+        "source_long": 15,
+        "source_path": 86,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0,
+        "value": 76,
+        "window_state": 9
+      },
+      "rows": 1
+    },
+    "chrome:session:navigation": {
+      "keys": {
+        "data_type": 63,
+        "datetime": 63,
+        "has_post_data": 63,
+        "http_status": 63,
+        "message": 63,
+        "nav_index": 63,
+        "original_request_url": 63,
+        "page_state": 63,
+        "parser": 63,
+        "profile": 63,
+        "referrer_url": 63,
+        "session_id": 63,
+        "source_item": 63,
+        "source_long": 63,
+        "source_path": 63,
+        "source_short": 63,
+        "timestamp_desc": 63,
+        "title": 63,
+        "transition_type": 63,
+        "transition_type_raw": 63,
+        "url": 63,
+        "value": 63,
+        "window_id": 36
+      },
+      "max_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 644,
+        "original_request_url": 618,
+        "profile": 74,
+        "referrer_url": 636,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 90,
+        "source_short": 7,
+        "timestamp_desc": 15,
+        "title": 42,
+        "transition_type": 29,
+        "url": 618,
+        "value": 1293
+      },
+      "median_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 123,
+        "original_request_url": 46,
+        "profile": 73,
+        "referrer_url": 46,
+        "source_item": 12,
+        "source_long": 15,
+        "source_path": 86,
+        "source_short": 7,
+        "timestamp_desc": 15,
+        "title": 23,
+        "transition_type": 13,
+        "url": 89,
+        "value": 291
+      },
+      "rows": 63
+    },
+    "chrome:session:tab_closed": {
+      "keys": {
+        "data_type": 3,
+        "datetime": 3,
+        "message": 3,
+        "parser": 3,
+        "profile": 3,
+        "session_id": 3,
+        "source_item": 3,
+        "source_long": 3,
+        "source_path": 3,
+        "source_short": 3,
+        "timestamp_desc": 3,
+        "title": 3,
+        "url": 3,
+        "window_id": 3
+      },
+      "max_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 22,
+        "profile": 74,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 90,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0
+      },
+      "median_len": {
+        "data_type": 25,
+        "datetime": 32,
+        "message": 22,
+        "profile": 74,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 90,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0
+      },
+      "rows": 3
+    },
+    "chrome:session:tab_last_active": {
+      "keys": {
+        "data_type": 12,
+        "datetime": 12,
+        "message": 12,
+        "parser": 12,
+        "profile": 12,
+        "session_id": 12,
+        "source_item": 12,
+        "source_long": 12,
+        "source_path": 12,
+        "source_short": 12,
+        "timestamp_desc": 12,
+        "title": 12,
+        "url": 12,
+        "value": 12,
+        "window_id": 12
+      },
+      "max_len": {
+        "data_type": 30,
+        "datetime": 32,
+        "message": 168,
+        "profile": 74,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 90,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0,
+        "value": 141
+      },
+      "median_len": {
+        "data_type": 30,
+        "datetime": 32,
+        "message": 156,
+        "profile": 74,
+        "source_item": 15,
+        "source_long": 15,
+        "source_path": 89,
+        "source_short": 7,
+        "timestamp_desc": 10,
+        "title": 0,
+        "url": 0,
+        "value": 129
+      },
+      "rows": 12
+    },
+    "chrome:session:window": {
+      "keys": {
+        "active": 4,
+        "app_name": 3,
+        "closed": 4,
+        "data_type": 4,
+        "datetime": 4,
+        "message": 4,
+        "parser": 4,
+        "profile": 4,
+        "selected_tab_index": 4,
+        "source_item": 4,
+        "source_long": 4,
+        "source_short": 4,
+        "tab_count": 4,
+        "tabs": 4,
+        "timestamp_desc": 4,
+        "window_id": 4,
+        "window_rect": 4,
+        "window_state": 4,
+        "window_type": 4
+      },
+      "max_len": {
+        "app_name": 0,
+        "data_type": 21,
+        "datetime": 32,
+        "message": 82,
+        "profile": 74,
+        "source_item": 15,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "window_state": 9,
+        "window_type": 6
+      },
+      "median_len": {
+        "app_name": 0,
+        "data_type": 21,
+        "datetime": 32,
+        "message": 68,
+        "profile": 73,
+        "source_item": 13,
+        "source_long": 15,
+        "source_short": 7,
+        "timestamp_desc": 20,
+        "window_state": 7,
+        "window_type": 6
+      },
+      "rows": 4
+    },
     "chrome:session_storage:entry": {
       "keys": {
         "data_type": 689,
@@ -1307,7 +1619,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-24T00:53:56Z",
+    "generated_utc": "2026-12-24T02:40:46Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1429,6 +1741,12 @@
         },
         "Session Storage": {
           "count": 11,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Sessions in the profile": {
+          "count": 36,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
@@ -1600,6 +1918,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Sessions in the profile": {
+          "count": 50,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Shortcuts": {
           "count": 2,
           "status": null,
@@ -1641,5 +1965,5 @@
     }
   },
   "root": "magnet.ctf_2019",
-  "total_records": 9822
+  "total_records": 9912
 }

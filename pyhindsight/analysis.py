@@ -497,6 +497,9 @@ class HindsightEncoder(json.JSONEncoder):
                 item['timestamp_desc'] = 'Navigation Time'
                 item['data_type'] = 'chrome:session:navigation'
                 item['message'] = f"{item.get('url', '')} ({item.get('title', '')})"
+            if getattr(obj, 'timestamp', None) is None:
+                # base_encoder dates these to the epoch.
+                item['timestamp_desc'] = 'Not a time'
 
             # Serialize page_state as structured JSON for JSONL output
             if item.get('page_state') and item.get('page_state').top_frame:
@@ -1710,6 +1713,11 @@ class AnalysisSession(object):
                 'profile': profile_path,
                 **browser_analysis.session_structure
             })
+        # Each of an older Chrome's session files is a session of its own.
+        for structure in getattr(browser_analysis, 'profile_session_structures', ()):
+            if not hasattr(self, 'session_structures'):
+                self.session_structures = []
+            self.session_structures.append({'profile': profile_path, **structure})
 
         browser_extensions = getattr(browser_analysis, 'installed_extensions', None)
         if browser_extensions and browser_extensions.get('data'):
@@ -2458,19 +2466,14 @@ class AnalysisSession(object):
                     if http_status is not None:
                         w.write(row_number, 22, http_status, blue_value_format)  # Response Code
 
-                    is_window_event = 'window' in item.row_type
-                    if session_id is not None:
-                        if is_window_event:
-                            w.write(row_number, 20, session_id, blue_value_format)  # Window ID
-                        else:
-                            w.write(row_number, 21, session_id, blue_value_format)  # Tab ID
-                            # Look up window_id from session structure
-                            if hasattr(self, 'session_structures') and self.session_structures:
-                                for sess in self.session_structures:
-                                    tab_meta = sess.get('tabs', {}).get(session_id)
-                                    if tab_meta and tab_meta.get('window_id') is not None:
-                                        w.write(row_number, 20, tab_meta['window_id'], blue_value_format)
-                                        break
+                    # The parser has already found each row's window. Tab IDs repeat between
+                    # profiles, and between an older Chrome's runs, so they can't be looked
+                    # up again here. A window's own row has its ID in session_id too.
+                    window_id = getattr(item, 'window_id', None)
+                    if window_id is not None:
+                        w.write(row_number, 20, window_id, blue_value_format)  # Window ID
+                    if session_id is not None and not ('window' in item.row_type and session_id == window_id):
+                        w.write(row_number, 21, session_id, blue_value_format)  # Tab ID
 
                     # Emit additional red "session (form data)" rows for interesting form elements
                     interesting_form_types = ('text', 'textarea', 'password', 'file', 'search', 'email', 'url')
@@ -3387,9 +3390,6 @@ class AnalysisSession(object):
         # Session Reconstruction worksheet
         #########################################
         if hasattr(self, 'session_structures') and self.session_structures:
-            WINDOW_SHOW_STATES = {1: 'Normal', 2: 'Minimized', 3: 'Maximized', 5: 'Fullscreen'}
-            WINDOW_TYPES = {0: 'Normal', 1: 'App', 2: 'App Popup', 3: 'DevTools'}
-
             try:
                 sess_ws = RolloverWorksheet(workbook, get_unique_sheet_name('Sessions'), get_unique_sheet_name)
 
@@ -3467,6 +3467,8 @@ class AnalysisSession(object):
                             closed_str = ' [All tabs closed]' if self.only_closed_tabs(window_id, tabs) else ''
                         app_name = f' - {win["app_name"]}' if win.get('app_name') else ''
                         window_desc = f'Window {window_id}: {win_type}{app_name} | {win_state} | {win_bounds}{active_str}{closed_str}'
+                        if session.get('source_file'):
+                            window_desc += f' | {session["source_file"]}'
 
                         sess_ws.merge_range(row_number, 0, row_number, 8, window_desc, window_header_format)
                         row_number += 1
@@ -3870,7 +3872,10 @@ class AnalysisSession(object):
                 'window_type TEXT, window_state TEXT, x INT, y INT, width INT, height INT, app_name TEXT, '
                 'active BOOL, selected_tab_index INT, tab_count INT, '
                 # 1 for a window the browser recorded closing, and when.
-                'closed BOOL, closed_at TEXT)')
+                'closed BOOL, closed_at TEXT, '
+                # The session file, for the older Chromes whose IDs start again in each one.
+                # Join on it as well as the profile and window ID.
+                'source_item TEXT)')
             c.execute(
                 'CREATE TABLE session_tabs(profile TEXT, window_id TEXT, tab_id TEXT, tab_index INT, '
                 'selected BOOL, pinned BOOL, tab_group TEXT, extension_app_id TEXT, user_agent_override TEXT, '
@@ -3880,7 +3885,7 @@ class AnalysisSession(object):
                 'closed BOOL, '
                 # Set only for a closed tab: when it closed, and its history as JSON
                 # ([{nav_index, url, title}]), which the timeline leaves out.
-                'closed_at TEXT, navigation TEXT)')
+                'closed_at TEXT, navigation TEXT, source_item TEXT)')
 
             c.execute(
                 'CREATE TABLE storage(type TEXT, origin TEXT, key TEXT, value TEXT, '
@@ -4344,8 +4349,8 @@ class AnalysisSession(object):
                 c.execute(
                     'INSERT INTO session_windows (profile, browser, window_id, timestamp, window_type, '
                     'window_state, x, y, width, height, app_name, active, selected_tab_index, tab_count, '
-                    'closed, closed_at) '
-                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    'closed, closed_at, source_item) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     (window.get('profile'), window['source_long'].split(' ')[0], window['window_id'],
                      # Written like the timeline's times; NULL rather than the epoch when no
                      # navigation dates the window.
@@ -4354,29 +4359,32 @@ class AnalysisSession(object):
                      window.get('window_type'), window.get('window_state'),
                      rect.get('x'), rect.get('y'), rect.get('width'), rect.get('height'),
                      window.get('app_name'), window.get('active'), window.get('selected_tab_index'),
-                     window.get('tab_count'), window.get('closed'), sql_date(window.get('closed_at'))))
+                     window.get('tab_count'), window.get('closed'), sql_date(window.get('closed_at')),
+                     window.get('source_item')))
                 for tab in window.get('tabs', []):
                     c.execute(
                         'INSERT INTO session_tabs (profile, window_id, tab_id, tab_index, selected, pinned, '
                         'tab_group, extension_app_id, user_agent_override, selected_nav_index, '
-                        'navigation_count, url, title, closed) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'navigation_count, url, title, closed, source_item) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (window.get('profile'), window['window_id'], tab['tab_id'], tab.get('index'),
                          tab.get('selected'), tab.get('pinned'), tab.get('group'),
                          tab.get('extension_app_id'), tab.get('user_agent_override'),
                          tab.get('selected_nav_index'), tab.get('navigation_count'),
-                         tab.get('url'), tab.get('title'), False))
+                         tab.get('url'), tab.get('title'), False, window.get('source_item')))
                 for tab in window.get('closed_tabs', []):
                     c.execute(
                         'INSERT INTO session_tabs (profile, window_id, tab_id, selected, pinned, '
-                        'selected_nav_index, navigation_count, url, title, closed, closed_at, navigation) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'selected_nav_index, navigation_count, url, title, closed, closed_at, navigation, '
+                        'source_item) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (window.get('profile'), window['window_id'], tab['tab_id'], False, tab.get('pinned'),
                          tab.get('selected_nav_index'), tab.get('navigation_count'),
                          tab.get('url'), tab.get('title'), True,
                          # As JSONL wrote it, keeping its precision; NULL when absent.
                          sql_date(tab.get('closed_at')),
-                         json.dumps(tab.get('navigation', []), ensure_ascii=False)))
+                         json.dumps(tab.get('navigation', []), ensure_ascii=False),
+                         window.get('source_item')))
 
         output_db.close()
 
@@ -4569,6 +4577,7 @@ class AnalysisSession(object):
                     'timestamp_desc': 'Last Navigation Time' if latest else 'Not a time',
                     'datetime': latest.isoformat() if latest else '1970-01-01T00:00:00.000000+00:00',
                     'window_id': window_id,
+                    'source_item': session.get('source_file'),
                     'window_type': win.get('type'),
                     'window_state': win.get('show_state'),
                     'window_rect': win.get('rect'),

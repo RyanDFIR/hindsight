@@ -206,7 +206,7 @@ class NavigationEntry(SessionCommand):
             type_mask = pickle.read_uint32()
         except EasyPickleException:
             # very old versions of data end here, so we return a partial object here
-            return cls(offset, id_type, index, url, title, page_state_raw, transition_type)
+            return cls(offset, id_type, index, url, title, page_state_raw, transition_type, session_id=session_id)
 
         has_post_data = (type_mask & 0x01) > 0
         referrer_url = pickle.read_string()
@@ -214,25 +214,26 @@ class NavigationEntry(SessionCommand):
         original_request_url = pickle.read_string()
         is_overriding_user_agent = pickle.read_bool()
         timestamp = pickle.read_datetime()
-        _ = pickle.read_string16()  # search terms, not used
-        http_status = pickle.read_int32()
-        referrer_policy = pickle.read_int32()
 
-        extended_map_size = pickle.read_int32()
+        http_status = None
+        referrer_policy = None
         extended_map = {}
-        for _ in range(extended_map_size):
-            key = pickle.read_string()
-            value = pickle.read_string()
-            extended_map[key] = value
-
-        extended_map = types.MappingProxyType(extended_map)
-
         task_id = None
         parent_task_id = None
         root_task_id = None
 
         try:
-            # these might not exist in older files, so no big deal if we can't get them
+            # each of these was added later than the one before, so older files stop part way through
+            _ = pickle.read_string16()  # search terms, not used
+            http_status = pickle.read_int32()
+            referrer_policy = pickle.read_int32()
+
+            extended_map_size = pickle.read_int32()
+            for _ in range(extended_map_size):
+                key = pickle.read_string()
+                value = pickle.read_string()
+                extended_map[key] = value
+
             task_id = pickle.read_int64()
             parent_task_id = pickle.read_int64()
             root_task_id = pickle.read_int64()
@@ -242,6 +243,8 @@ class NavigationEntry(SessionCommand):
                 raise SnssError("Child tasks should not be present when reading NavigationEntry")
         except EasyPickleException:
             pass
+
+        extended_map = types.MappingProxyType(extended_map)
 
         return cls(
             offset, id_type,
