@@ -3112,8 +3112,10 @@ class Chrome(WebBrowser):
             state = v.get('state')
             state_str = EXTENSION_STATES.get(state, state)
 
-            # Prefer first_install_time; fall back to legacy install_time.
+            # Prefer first_install_time; fall back to legacy install_time, which Chrome set
+            # again on every update ("installed/updated" in extension_prefs.cc).
             raw_install = v.get('first_install_time') or v.get('install_time')
+            install_event = 'installed' if v.get('first_install_time') else 'installed or updated'
             raw_update = v.get('last_update_time')
             # An unreadable time is left off (and logged) rather than shown as 1970 or 9999.
             install_dt = utils.to_datetime(
@@ -3150,6 +3152,7 @@ class Chrome(WebBrowser):
             else:
                 ext.in_preferences = True
             ext.install_time = install_dt
+            ext.install_time_event = install_event if install_dt else None
             ext.update_time = update_dt
             ext.location = location_str
             ext.state = state_str
@@ -3175,7 +3178,7 @@ class Chrome(WebBrowser):
             display_name = ext.name or ext_id
             host_scope = ', '.join(granted_scriptable) if granted_scriptable else 'none'
             value_str = f'Install source: {location_str} | Granted host scope: {host_scope}'
-            timeline_events = [('installed', install_dt, raw_install)]
+            timeline_events = [(install_event, install_dt, raw_install)]
             if update_dt is not None and update_dt != install_dt:
                 timeline_events.append(('updated', update_dt, raw_update))
             for label, dt, raw in timeline_events:

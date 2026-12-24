@@ -3663,7 +3663,8 @@ class AnalysisSession(object):
                     if getattr(ext, 'signed_state', None):
                         parts.append(f'Signing: {ext.signed_state}')
                     if getattr(ext, 'install_time', None):
-                        parts.append(f'Installed: {fmt_date(ext.install_time)}')
+                        event = getattr(ext, 'install_time_event', None) or 'installed'
+                        parts.append(f'{event.capitalize()}: {fmt_date(ext.install_time)}')
                     if getattr(ext, 'update_time', None):
                         parts.append(f'Updated: {fmt_date(ext.update_time)}')
                     ext_ws.merge_range(row_number, 0, row_number, 7, ' | '.join(parts), ext_header_format)

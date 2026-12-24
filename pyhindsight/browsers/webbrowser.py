@@ -1832,6 +1832,9 @@ class WebBrowser(object):
             self.in_preferences = False
             # Fields sourced from Secure Preferences (extensions.settings.<id>)
             self.install_time = install_time
+            # What install_time is the time of: 'installed', or 'installed or updated' for
+            # older versions of Chrome. None if the browser has only one kind.
+            self.install_time_event = None
             self.update_time = update_time
             self.location = location
             self.state = state

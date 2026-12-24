@@ -36,14 +36,25 @@ class TestExtensionSettings(unittest.TestCase):
         self.assertEqual(('Example', '1.2', 'Enabled', ['tabs'], 'Preferences only'),
                          (found.name, found.version, found.state, found.granted_api, found.source))
         self.assertEqual(2013, found.install_time.year)
-        self.assertEqual([('extension (installed)', A, 'Preferences')], self.events())
+        self.assertEqual([('extension (installed or updated)', A, 'Preferences')], self.events())
 
     def test_secure_preferences_is_used_for_an_extension_in_both(self):
         found = self.parse(Preferences={A: entry('Old', state=0), B: entry('Other')}, Secure_Preferences={A: entry('New')})
         self.assertEqual(('New', 'Enabled', 'Secure Prefs only'), (found[A].name, found[A].state, found[A].source))
         self.assertEqual('Preferences only', found[B].source)
-        self.assertCountEqual([('extension (installed)', A, 'Secure Preferences'),
-                               ('extension (installed)', B, 'Preferences')], self.events())
+        self.assertCountEqual([('extension (installed or updated)', A, 'Secure Preferences'),
+                               ('extension (installed or updated)', B, 'Preferences')], self.events())
+
+    def test_what_the_install_time_is(self):
+        # Chrome set install_time again on every update. Later versions keep both times apart.
+        new = entry('New', first_install_time='13025854047000000', last_update_time='13025854048000000')
+        del new['install_time']
+        found = self.parse(Secure_Preferences={A: entry('Old'), B: new})
+        self.assertEqual(('installed or updated', 'installed'),
+                         (found[A].install_time_event, found[B].install_time_event))
+        self.assertCountEqual(
+            [('extension (installed or updated)', A), ('extension (installed)', B), ('extension (updated)', B)],
+            [(row_type, url) for row_type, url, _ in self.events()])
 
     def test_entries_for_extensions_that_were_never_installed(self):
         with self.assertLogs('pyhindsight', 'INFO') as logs:

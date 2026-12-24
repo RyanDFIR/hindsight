@@ -386,6 +386,7 @@
         "in_preferences": 14,
         "in_secure_prefs": 14,
         "install_time": 14,
+        "install_time_event": 14,
         "location": 14,
         "manifest": 14,
         "message": 14,
@@ -415,6 +416,7 @@
         "description": 128,
         "ext_id": 32,
         "install_time": 32,
+        "install_time_event": 9,
         "location": 22,
         "manifest": 6036,
         "message": 41,
@@ -434,6 +436,7 @@
         "description": 75,
         "ext_id": 32,
         "install_time": 32,
+        "install_time_event": 9,
         "location": 9,
         "manifest": 1176,
         "message": 27,
@@ -1965,7 +1968,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-24T15:39:39Z",
+    "generated_utc": "2026-12-24T16:19:11Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
