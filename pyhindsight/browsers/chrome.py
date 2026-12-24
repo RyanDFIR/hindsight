@@ -601,6 +601,9 @@ class Chrome(WebBrowser):
                     url_id=row.get('id'),
                 )
 
+                # The number itself, which is the key of the visit's sync metadata.
+                new_row._stored_visit_time = row.get('visit_time')
+
                 # Set the row type as determined earlier
                 new_row.row_type = row_type
 
@@ -1797,6 +1800,12 @@ class Chrome(WebBrowser):
                 wanted, joins = ['m.rowid AS mapping_id', 'm.page_url'], ''
                 if 'page_url_type' in columns['icon_mapping']:
                     wanted.append('m.page_url_type')
+                # A table without the column it is joined on is left out and reported, so that
+                # the page URLs are still read.
+                for table, key in (('favicons', 'id'), ('favicon_bitmaps', 'icon_id')):
+                    if columns[table] and key not in columns[table]:
+                        unparsed.source(f'{source_item} ({table})', f'no {key} column')
+                        columns[table] = set()
                 if columns['favicons']:
                     wanted += [f'f.{name}{alias}' for name, alias in (('url', ' AS icon_url'), ('icon_type', ''))
                                if name in columns['favicons']]
@@ -6024,8 +6033,12 @@ class Chrome(WebBrowser):
         def decode(proto_class, value, key):
             """Return (message, text) for one stored blob; message is None if it isn't a proto_class."""
             value = as_bytes(value)
-            if not value:
+            if value is None or value == b'':
                 return None, ''
+            if not isinstance(value, bytes):
+                # SQLite can hold a number in a BLOB column; only a damaged database has one.
+                unparsed.record(key, f'not a {proto_class.__name__}')
+                return None, f'Raw value: {value}'
             try:
                 message = proto_class.FromString(value)
                 return message, utils.proto_to_text(message)
@@ -6208,7 +6221,7 @@ class Chrome(WebBrowser):
                     refers_to = login_text(row.get('storage_key'))
                     metadata = as_bytes(row.get('metadata'))
                     # v20 is app-bound encryption (Chrome 127+), which decrypt_cookie can't undo
-                    if metadata and metadata[:3] in (b'v10', b'v11', b'v20'):
+                    if isinstance(metadata, bytes) and metadata[:3] in (b'v10', b'v11', b'v20'):
                         decrypted = self.decrypt_cookie(metadata)
                         if not isinstance(decrypted, bytes):
                             add(key, '<encrypted>', 'entity metadata', refers_to=refers_to, encrypted=True)
@@ -6263,7 +6276,14 @@ class Chrome(WebBrowser):
             if file_name not in states:
                 states[file_name] = {}
                 if os.path.exists(os.path.join(self.profile_path, file_name)):
-                    read = self._read_sync_metadata(self.profile_path, file_name)
+                    try:
+                        read = self._read_sync_metadata(self.profile_path, file_name)
+                    except Exception as e:
+                        # Costs this file's records their state, not those of the other files.
+                        log.exception(f' - Could not read the sync state of the records in {file_name}: '
+                                      f'{utils.describe_exception(e)}')
+                        incomplete.add(file_name)
+                        read = None
                     if read and read[1].sources:
                         incomplete.add(file_name)
                         log.warning(f' - Not all sync metadata in {file_name} could be read, so some of its '
@@ -6274,7 +6294,6 @@ class Chrome(WebBrowser):
             prefix = 'A-' if file_name == 'Login Data For Account' else ''
             return states[file_name].get(f'{prefix}{key}')
 
-        microsecond = datetime.timedelta(microseconds=1)
         for item in self.parsed_artifacts:
             if isinstance(item, WebBrowser.LoginItem) and item.login_id is not None:
                 item.sync_state = state(item.source_item, f'passwords-md-{item.login_id}')
@@ -6285,9 +6304,9 @@ class Chrome(WebBrowser):
                 # A visit's own metadata if it has one, or failing that its URL's typed_urls one.
                 # Not if the read stopped early, as the visit may have one that wasn't reached.
                 found = None
-                if isinstance(item.visit_time, datetime.datetime) and item.visit_time.tzinfo is not None:
-                    visit_key = (item.visit_time - utils.WEBKIT_EPOCH) // microsecond
-                    found = state(item.source_item, f'history-md-{visit_key}')
+                stored_time = getattr(item, '_stored_visit_time', None)
+                if stored_time is not None:
+                    found = state(item.source_item, f'history-md-{stored_time}')
                 if found is None and item.url_id is not None:
                     url_state = state(item.source_item, f'typed_urls-md-{item.url_id}')
                     # Checked after state(), which is what reads the file.

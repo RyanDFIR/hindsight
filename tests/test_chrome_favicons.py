@@ -127,6 +127,25 @@ class TestParsing(_FaviconsCase):
             with self.subTest(url=url):
                 self.assertEqual(utils.WEBKIT_EPOCH + datetime.timedelta(microseconds=stored), rows[url].timestamp)
 
+    def test_a_table_that_cannot_be_joined_does_not_cost_the_pages(self):
+        no_id = 'CREATE TABLE favicons(url LONGVARCHAR,icon_type INTEGER)'
+        no_icon_id = 'CREATE TABLE favicon_bitmaps(last_updated INTEGER,last_requested INTEGER)'
+        for tables, icon_urls, time in (
+                ((no_id, BITMAPS), None, EARLY),
+                ((FAVICONS, no_icon_id), ['https://a.example/favicon.ico'], None)):
+            with self.subTest(tables=tables):
+                self.make_db(
+                    mappings=[('https://a.example/', 1, 0)], tables=tables,
+                    icons=[(1, 'https://a.example/favicon.ico', 1)] if FAVICONS in tables else (),
+                    bitmaps=[(1, 16, webkit(EARLY), 0)] if BITMAPS in tables else ())
+                self.chrome.parsed_artifacts.clear()
+                result, rows = self.parse()
+                item = rows['https://a.example/']
+                self.assertEqual((icon_urls, time), (item.icon_urls, item.timestamp))
+                # The table that was left out is reported.
+                self.assertEqual((1, 1), (result.count, result.unparsed_sources))
+                os.remove(os.path.join(self.tmp, 'Favicons'))
+
     def test_an_unreadable_time_is_kept_and_is_not_a_date(self):
         self.make_db(mappings=[('https://a.example/', 1, 0), ('https://b.example/', 2, 0)],
                      icons=[(1, 'https://a.example/favicon.ico', 1), (2, 'https://b.example/favicon.ico', 1)],

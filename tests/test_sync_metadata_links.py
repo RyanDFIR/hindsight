@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 from pyhindsight import utils
 from pyhindsight.browsers.chrome import Chrome
@@ -263,6 +264,76 @@ class TestRecordSyncState(_SyncedProfile):
         self.assertEqual({('https://a.example/', None), ('https://b.example/', None)},
                          {(item.url, item.sync_state) for item in self.chrome.parsed_artifacts})
         self.assertIn('left without a sync state', '\n'.join(logs.output))
+
+    def change_history(self, *statements):
+        con = sqlite3.connect(os.path.join(self.profile, 'History'))
+        for sql, row in statements:
+            con.execute(sql, row)
+        con.commit()
+        con.close()
+
+    def test_metadata_that_is_a_number_does_not_stop_the_rest(self):
+        self.make_history()
+        self.change_history(('UPDATE history_sync_metadata SET value = 5 WHERE storage_key = ?', (VISIT_US,)))
+        self.chrome.get_history(self.profile, 'History', [86], 'url')
+        self.chrome.apply_sync_states()
+        self.assertEqual([
+            # It has metadata of its own, but what it says can't be told.
+            ('https://a.example/', VISIT, 'tracked'),
+            ('https://a.example/', VISIT + datetime.timedelta(microseconds=1), 'synced'),
+            ('https://b.example/', VISIT, 'tracked')],
+            sorted((item.url, item.visit_time, item.sync_state) for item in self.chrome.parsed_artifacts))
+        # The stored value is kept in the metadata's own row, and counted.
+        result = self.chrome.get_sync_metadata(self.profile, 'History')
+        self.assertEqual(1, result.unparsed_records)
+        self.assertIn('Raw value: 5', [item.value for item in self.chrome.parsed_sync_data])
+
+    def test_login_metadata_that_is_a_number_does_not_stop_the_rest(self):
+        self.make_logins('Login Data', [(1, 'https://a.example/', 'alice', 0), (2, 'https://b.example/', 'bob', 0)], [])
+        con = sqlite3.connect(os.path.join(self.profile, 'Login Data'))
+        # The real column is VARCHAR, which would turn an inserted number into text.
+        con.execute('DROP TABLE sync_entities_metadata')
+        con.execute('CREATE TABLE sync_entities_metadata (storage_key INTEGER PRIMARY KEY, metadata BLOB)')
+        con.executemany('INSERT INTO sync_entities_metadata VALUES (?, ?)', [(1, 5), (2, entity())])
+        con.commit()
+        con.close()
+        self.chrome.get_login_data(self.profile, 'Login Data', [130])
+        self.chrome.apply_sync_states()
+        self.assertEqual({('https://a.example/', 'tracked'), ('https://b.example/', 'synced')},
+                         {(item.url, item.sync_state) for item in self.chrome.parsed_artifacts})
+
+    def test_an_error_in_one_file_does_not_stop_the_others(self):
+        self.make_history()
+        self.make_logins('Login Data', [(1, 'https://login.example/', 'alice', 0)], [(1, entity())])
+        self.chrome.get_history(self.profile, 'History', [86], 'url')
+        self.chrome.get_login_data(self.profile, 'Login Data', [130])
+        read = self.chrome._read_sync_metadata
+
+        def fail_on_history(path, file_name):
+            if file_name == 'History':
+                raise ValueError('invented')
+            return read(path, file_name)
+
+        with mock.patch.object(self.chrome, '_read_sync_metadata', fail_on_history), \
+                self.assertLogs('pyhindsight.browsers.chrome', 'ERROR') as logs:
+            self.chrome.apply_sync_states()
+        self.assertEqual({('https://a.example/', None), ('https://b.example/', None), ('https://login.example/', 'synced')},
+                         {(item.url, item.sync_state) for item in self.chrome.parsed_artifacts})
+        # Read once, so logged once, however many visits there are.
+        self.assertEqual(1, len(logs.output))
+        self.assertIn('History', logs.output[0])
+
+    def test_a_visit_is_matched_by_its_stored_time(self):
+        # A damaged time that gets read as another date still names the visit's own metadata.
+        self.make_history()
+        self.change_history(
+            ('DELETE FROM visits WHERE id > 1', ()),
+            ('UPDATE visits SET visit_time = 1700000000', ()),
+            ('INSERT INTO history_sync_metadata VALUES (1700000000, ?)', (entity(sequence=1, server_version=-1),)))
+        self.chrome.get_history(self.profile, 'History', [86], 'url')
+        self.chrome.apply_sync_states()
+        self.assertEqual([('https://a.example/', 'pending upload')],
+                         [(item.url, item.sync_state) for item in self.chrome.parsed_artifacts])
 
     def test_bookmarks(self):
         self.make_bookmarks()
