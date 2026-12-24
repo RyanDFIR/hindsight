@@ -1991,31 +1991,35 @@ class Chrome(WebBrowser):
         'Current App Session': True, 'Last App Session': True}
 
     def get_sessions(self, path, dir_name):
-        """The open and closed windows, tabs and their history, from Chrome's SNSS files.
-
-        Reads the Sessions folder and, from older Chromes, the files that were in the
-        profile itself. Those are read one at a time: Chrome then gave out window and tab
-        IDs from 1 in every run, so the same ID in two of them is not the same tab.
-        """
-        results = []
+        """The open and closed windows, tabs and their history, from the Sessions folder."""
         unparsed = ParseFailures('Sessions')
-        log.info('Sessions (SNSS):')
-
-        profile_files = [name for name in self.PROFILE_SESSION_FILES if os.path.isfile(os.path.join(path, name))]
         sessions_path = os.path.join(path, dir_name)
-        duplicates = 0
-        if os.path.isdir(sessions_path):
-            log.info(f' - Reading from {sessions_path}')
-            files = [(os.path.join(sessions_path, name), name.startswith('Session_'))
-                     for name in sorted(os.listdir(sessions_path)) if name.startswith(('Session_', 'Tabs_'))]
-            rows, self.session_structure, duplicates = self._read_session_files(files, unparsed)
-            results.extend(rows)
-        elif not profile_files:
+        log.info('Sessions (SNSS):')
+        log.info(f' - Reading from {sessions_path}')
+
+        if not os.path.isdir(sessions_path):
             log.error(f' - {sessions_path} is not a directory')
             return None
 
+        files = [(os.path.join(sessions_path, name), name.startswith('Session_'))
+                 for name in sorted(os.listdir(sessions_path)) if name.startswith(('Session_', 'Tabs_'))]
+        results, self.session_structure, duplicates = self._read_session_files(files, unparsed)
+        self._log_duplicate_navigations(duplicates)
+        self.parsed_artifacts.extend(results)
+        return unparsed.result(len(results))
+
+    def get_profile_sessions(self, path, file_names):
+        """The same, from the session files an older Chrome kept in the profile itself.
+
+        They are read one at a time: Chrome then gave out window and tab IDs from 1 in every
+        run, so the same ID in two of them is not the same tab.
+        """
+        results = []
+        unparsed = ParseFailures('Sessions in the profile')
+        log.info('Sessions in the profile (SNSS):')
+        duplicates = 0
         self.profile_session_structures = []
-        for name in profile_files:
+        for name in file_names:
             outside = utils.outside_link(os.path.join(path, name), self.evidence_roots)
             if outside:
                 unparsed.source(name, utils.describe_outside_link(*outside))
@@ -2027,7 +2031,12 @@ class Chrome(WebBrowser):
             duplicates += duplicates_here
             if structure['windows']:
                 self.profile_session_structures.append({**structure, 'source_file': name})
+        self._log_duplicate_navigations(duplicates)
+        self.parsed_artifacts.extend(results)
+        return unparsed.result(len(results))
 
+    @staticmethod
+    def _log_duplicate_navigations(duplicates):
         # Collapsed duplicates are reported, not just silently dropped: without the
         # number there is no way to tell a session with few navigations from one whose
         # rows were mostly merged. (Firefox's sessionstore parser reports the same way.)
@@ -2035,8 +2044,6 @@ class Chrome(WebBrowser):
             log.info(f' - Collapsed {duplicates} duplicate navigation '
                      f'entr{"ies" if duplicates != 1 else "y"} '
                      f'(same URL, title, timestamp, tab and index)')
-        self.parsed_artifacts.extend(results)
-        return unparsed.result(len(results))
 
     def _read_session_files(self, files, unparsed):
         """Read SNSS files whose window and tab IDs belong together.
@@ -6699,11 +6706,20 @@ class Chrome(WebBrowser):
                     display_value='New Tab Page custom link records',
                     artifact='ntp-tiles')
 
-            if 'Sessions' in input_listing or not self.PROFILE_SESSION_FILES.keys().isdisjoint(input_listing):
+            if 'Sessions' in input_listing:
                 driver.run(
                     'Sessions', 'Sessions', self.get_sessions,
                     self.profile_path, 'Sessions',
                     display_value='Session (SNSS) records',
+                    artifact='sessions')
+
+            # On its own, so that a problem with the Sessions folder doesn't cost these.
+            profile_sessions = [name for name in self.PROFILE_SESSION_FILES if name in input_listing]
+            if profile_sessions:
+                driver.run(
+                    'Sessions in the profile', 'Sessions in the profile', self.get_profile_sessions,
+                    self.profile_path, profile_sessions,
+                    display_value='Session (SNSS) records from the profile folder',
                     artifact='sessions')
 
             # Website Storage

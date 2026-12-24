@@ -2334,7 +2334,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-23T23:37:12Z",
+    "generated_utc": "2026-12-24T00:56:48Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -2430,7 +2430,7 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
-        "Sessions": {
+        "Sessions in the profile": {
           "count": 8,
           "status": null,
           "unparsed_records": 0,
@@ -2674,7 +2674,7 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
-        "Sessions": {
+        "Sessions in the profile": {
           "count": 50,
           "status": null,
           "unparsed_records": 0,

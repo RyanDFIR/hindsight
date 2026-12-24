@@ -78,7 +78,7 @@ class ProfileSessionFiles(unittest.TestCase):
             with open(path, 'wb') as f:
                 f.write(data)
         self.chrome = Chrome(self.profile, version=[80], timezone=UTC, no_copy=True)
-        self.result = self.chrome.get_sessions(self.profile, 'Sessions')
+        self.result = self.chrome.get_profile_sessions(self.profile, [n.replace('_', ' ') for n in files])
         return self.chrome.parsed_artifacts
 
     def analysis_session(self):
@@ -162,15 +162,34 @@ class ProfileSessionFiles(unittest.TestCase):
         self.assertEqual(['https://a.example/'], [r.url for r in rows])
         self.assertEqual((1, 1), (self.result.count, self.result.unparsed_sources))
 
-    def test_beside_a_sessions_folder(self):
-        # A profile from about when Chrome moved them (version 86) can have both.
+    def whole_profile(self):
+        """Parse the profile as a run does, with a Sessions folder and a file beside it."""
         os.makedirs(os.path.join(self.profile, 'Sessions'))
         with open(os.path.join(self.profile, 'Sessions', 'Session_1'), 'wb') as f:
             f.write(session('https://new.example/'))
-        rows = self.parse(Current_Session=session('https://old.example/'))
-        self.assertEqual({os.path.join('Sessions', 'Session_1'): 'https://new.example/', 'Current Session': 'https://old.example/'},
-                         {r.source_item: r.url for r in rows})
-        self.assertEqual(2, len(self.analysis_session().session_structures))
+        with open(os.path.join(self.profile, 'Current Session'), 'wb') as f:
+            f.write(session('https://old.example/'))
+        self.chrome = Chrome(self.profile, version=[80], timezone=UTC, no_copy=True, temp_dir=self.profile + '-temp')
+        self.addCleanup(shutil.rmtree, self.profile + '-temp', ignore_errors=True)
+        self.chrome.parse_profile()
+        return sorted(r.url for r in self.chrome.parsed_artifacts if r.row_type == 'session (navigation)')
+
+    def test_beside_a_sessions_folder(self):
+        # A profile from about when Chrome moved them (version 86) can have both.
+        self.assertEqual(['https://new.example/', 'https://old.example/'], self.whole_profile())
+        self.assertEqual([None, 'Current Session'],
+                         [s.get('source_file') for s in self.analysis_session().session_structures])
+
+    def test_beside_a_sessions_folder_that_cannot_be_read(self):
+        with mock.patch.object(Chrome, 'get_sessions', side_effect=PermissionError('no')):
+            self.assertEqual(['https://old.example/'], self.whole_profile())
+
+    def test_beside_a_sessions_folder_with_a_link_out_of_the_evidence(self):
+        def outside_links(path, roots, unreadable=None):
+            return [(path, 'C:/elsewhere')] if os.path.basename(path) == 'Sessions' else []
+
+        with mock.patch.object(utils, 'outside_links', outside_links):
+            self.assertEqual(['https://old.example/'], self.whole_profile())
 
     def test_a_navigation_with_no_time(self):
         row, = self.parse(Last_Tabs=snss((1, navigation(9, 0, 'https://d.example/', None))))
@@ -185,10 +204,6 @@ class ProfileSessionFiles(unittest.TestCase):
         self.assertEqual((WHEN, None, 3), (old.timestamp, old.window_type, old.window_tab_count))
         self.assertNotIn('Type', old.value)
         self.assertEqual('Popup', new.window_type)
-
-    def test_no_session_files(self):
-        self.parse()
-        self.assertIsNone(self.result)
 
 
 if __name__ == '__main__':
