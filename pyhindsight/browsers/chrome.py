@@ -3088,6 +3088,7 @@ class Chrome(WebBrowser):
                     not_installed += 1
                     continue
                 if getattr(self._extensions_by_id.get(ext_id), 'in_secure_prefs', False):
+                    self._extensions_by_id[ext_id].in_preferences = True
                     continue
 
             manifest = v.get('manifest') if isinstance(v.get('manifest'), dict) else {}
@@ -3176,8 +3177,10 @@ class Chrome(WebBrowser):
             # Emit Timeline rows for install / update events. When the update time equals
             # the install time, emit only the install row.
             display_name = ext.name or ext_id
-            host_scope = ', '.join(granted_scriptable) if granted_scriptable else 'none'
-            value_str = f'Install source: {location_str} | Granted host scope: {host_scope}'
+            value_str = f'Install source: {location_str}'
+            if isinstance(v.get('granted_permissions'), dict):
+                # Without it, what the extension was granted isn't known.
+                value_str += f' | Granted host scope: {", ".join(granted_scriptable) or "none"}'
             timeline_events = [(install_event, install_dt, raw_install)]
             if update_dt is not None and update_dt != install_dt:
                 timeline_events.append(('updated', update_dt, raw_update))

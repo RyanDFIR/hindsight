@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 
+from pyhindsight.analysis import HindsightEncoder
 from pyhindsight.browsers.chrome import Chrome
 
 UTC = datetime.timezone.utc
@@ -40,7 +41,7 @@ class TestExtensionSettings(unittest.TestCase):
 
     def test_secure_preferences_is_used_for_an_extension_in_both(self):
         found = self.parse(Preferences={A: entry('Old', state=0), B: entry('Other')}, Secure_Preferences={A: entry('New')})
-        self.assertEqual(('New', 'Enabled', 'Secure Prefs only'), (found[A].name, found[A].state, found[A].source))
+        self.assertEqual(('New', 'Enabled', 'Secure Prefs + Preferences'), (found[A].name, found[A].state, found[A].source))
         self.assertEqual('Preferences only', found[B].source)
         self.assertCountEqual([('extension (installed or updated)', A, 'Secure Preferences'),
                                ('extension (installed or updated)', B, 'Preferences')], self.events())
@@ -55,6 +56,21 @@ class TestExtensionSettings(unittest.TestCase):
         self.assertCountEqual(
             [('extension (installed or updated)', A), ('extension (installed)', B), ('extension (updated)', B)],
             [(row_type, url) for row_type, url, _ in self.events()])
+        jsonl = {r.row_type: json.loads(json.dumps(r, cls=HindsightEncoder)) for r in self.chrome.parsed_artifacts}
+        self.assertEqual(
+            {'extension (installed)': 'Installation Time', 'extension (updated)': 'Update Time',
+             'extension (installed or updated)': 'Installation or Update Time'},
+            {row_type: item['timestamp_desc'] for row_type, item in jsonl.items()})
+        self.assertEqual(f'Extension installed: New [{B}]: Install source: Internal (Web Store) | Granted host scope: none',
+                         jsonl['extension (installed)']['message'])
+
+    def test_granted_hosts_are_only_called_none_when_that_is_known(self):
+        unknown = entry('Unknown')
+        del unknown['granted_permissions']
+        self.parse(Preferences={A: unknown, B: entry('None')})
+        values = {r.url: r.value for r in self.chrome.parsed_artifacts}
+        self.assertNotIn('host scope', values[A])
+        self.assertIn('Granted host scope: none', values[B])
 
     def test_entries_for_extensions_that_were_never_installed(self):
         with self.assertLogs('pyhindsight', 'INFO') as logs:
