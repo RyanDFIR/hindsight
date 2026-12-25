@@ -82,7 +82,7 @@ jobs:
       # Restoring the extracted tree costs a fraction of re-downloading and re-extracting
       # it. Keyed on the release tag, so bumping CORPUS_TAG invalidates it.
       # Downloaded every run rather than cached. The extracted corpus is 5.9 GB across the
-      # six roots, and a repository only gets 10 GB of Actions cache with LRU eviction, so
+      # eight roots, and a repository only gets 10 GB of Actions cache with LRU eviction, so
       # caching it would crowd out the pip caches the other workflows depend on and then
       # get evicted itself. A release asset pulled from GitHub to a GitHub runner is fast
       # enough that the cache was buying very little for that price.
