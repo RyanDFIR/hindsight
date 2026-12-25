@@ -3918,6 +3918,11 @@ class Chrome(WebBrowser):
                                 value_parts.append(f'Actions: {actions_str}')
                         if notification.data is not None:
                             value_parts.append(f'Data: {notification.data}')
+                        # A site reuses a tag for notifications that replace each other
+                        if notification.tag:
+                            value_parts.append(f'Tag: {notification.tag}')
+                        if notification.notification_id:
+                            value_parts.append(f'Notification ID: {notification.notification_id}')
 
                         value = '\n'.join(value_parts)
 
