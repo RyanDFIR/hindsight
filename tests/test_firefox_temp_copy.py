@@ -197,3 +197,24 @@ def test_get_cache_records_copy_and_parse_failures(tmp_path, monkeypatch):
     assert res.unparsed_sources == 1
     assert res.unparsed_records == 1
     assert res.is_partial is True
+
+
+def test_corrupt_jsonlz4_recorded_as_unparsed(tmp_path):
+    profile = tmp_path / "profile"
+    backups = profile / "bookmarkbackups"
+    backups.mkdir(parents=True)
+    bad_bm = backups / "bookmarks-corrupt.jsonlz4"
+    bad_bm.write_bytes(b"notlz400")
+    sessions = profile / "sessionstore-backups"
+    sessions.mkdir(parents=True)
+    bad_ss = sessions / "recovery.jsonlz4"
+    bad_ss.write_bytes(b"notlz400")
+
+    ff = Firefox(str(profile), temp_dir=str(tmp_path / "tmp"), no_copy=False)
+    bm_res = ff.get_bookmark_backups(str(profile))
+    ss_res = ff.get_sessionstore(str(profile))
+    assert bm_res.count == 0
+    assert ss_res.count == 0
+    assert bm_res.unparsed_sources == 1
+    assert ss_res.unparsed_sources == 1
+    assert bm_res.is_partial and ss_res.is_partial

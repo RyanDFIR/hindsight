@@ -1684,6 +1684,7 @@ class Firefox(WebBrowser):
                 staged = self._stage_file(full_path)
                 raw = self._decompress_jsonlz4(staged, display_path=full_path)
                 if raw is None:
+                    unparsed.source(full_path, 'could not be decompressed (invalid mozLz40)')
                     continue
                 doc = json.loads(raw)
             except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
@@ -1794,6 +1795,7 @@ class Firefox(WebBrowser):
                 if name.endswith('.jsonlz4'):
                     raw = self._decompress_jsonlz4(staged, display_path=full)
                     if raw is None:
+                        unparsed.source(full, 'could not be decompressed (invalid mozLz40)')
                         continue
                     doc = json.loads(raw)
                 else:
