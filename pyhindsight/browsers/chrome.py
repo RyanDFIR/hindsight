@@ -599,7 +599,11 @@ class Chrome(WebBrowser):
                     response_code=row.get('response_code'),
                     tab_id=self._session_id_or_none(row.get('tab_id')),
                     window_id=self._session_id_or_none(row.get('window_id')),
+                    url_id=row.get('id'),
                 )
+
+                # The number itself, which is the key of the visit's sync metadata.
+                new_row._stored_visit_time = row.get('visit_time')
 
                 # Set the row type as determined earlier
                 new_row.row_type = row_type
@@ -1180,9 +1184,12 @@ class Chrome(WebBrowser):
         log.info(f'Login items from {database}:')
 
         # Queries for "logins" table for different versions
-        query = {78:  '''SELECT origin_url, action_url, username_element, username_value, password_element,
+        # logins.id, the key of the login's sync metadata, was added in Chrome 73.
+        query = {78:  '''SELECT id, origin_url, action_url, username_element, username_value, password_element,
                             password_value, date_created, date_last_used, blacklisted_by_user, 
                             times_used FROM logins''',
+                 73:  '''SELECT id, origin_url, action_url, username_element, username_value, password_element,
+                            password_value, date_created, blacklisted_by_user, times_used FROM logins''',
                  29:  '''SELECT origin_url, action_url, username_element, username_value, password_element,
                             password_value, date_created, blacklisted_by_user, times_used FROM logins''',
                  6:  '''SELECT origin_url, action_url, username_element, username_value, password_element,
@@ -1199,7 +1206,8 @@ class Chrome(WebBrowser):
                         self.profile_path, utils.to_datetime(row.get('date_created'), self.timezone),
                         url=row.get('origin_url'), name=row.get('username_element'),
                         value='', count=row.get('times_used'),
-                        interpretation='User chose to "Never save password" for this site')
+                        interpretation='User chose to "Never save password" for this site',
+                        login_id=row.get('id'))
                     never_save_row.row_type = 'login (never save)'
                     never_save_row.source_item = source_item
                     results.append(never_save_row)
@@ -1213,7 +1221,7 @@ class Chrome(WebBrowser):
                         self.profile_path, utils.to_datetime(row.get('date_created'), self.timezone),
                         url=row.get('origin_url'), name=row.get('username_element'),
                         value=row.get('username_value'), count=row.get('times_used'),
-                        interpretation=interpretation_str)
+                        interpretation=interpretation_str, login_id=row.get('id'))
                     username_row.row_type = 'login (saved credentials)'
                     username_row.source_item = source_item
                     results.append(username_row)
@@ -1228,7 +1236,7 @@ class Chrome(WebBrowser):
                             self.profile_path, utils.to_datetime(row.get('date_last_used'), self.timezone),
                             url=row.get('origin_url'), name=row.get('username_element'),
                             value=row.get('username_value'), count=row.get('times_used'),
-                            interpretation=interpretation_str)
+                            interpretation=interpretation_str, login_id=row.get('id'))
                         username_row.row_type = 'login (username)'
                         username_row.source_item = source_item
                         results.append(username_row)
@@ -1257,7 +1265,8 @@ class Chrome(WebBrowser):
                         self.profile_path, utils.to_datetime(row.get('date_created'), self.timezone),
                         url=row.get('origin_url'), name=row.get('password_element'),
                         value=password, count=row.get('times_used'),
-                        interpretation='User chose to save the credentials entered')
+                        interpretation='User chose to save the credentials entered',
+                        login_id=row.get('id'))
                     password_row.row_type = 'login (password)'
                     password_row.source_item = source_item
                     results.append(password_row)
@@ -1622,7 +1631,7 @@ class Chrome(WebBrowser):
                     if child['type'] == 'url':
                         bm = Chrome.BookmarkItem(
                             self.profile_path, utils.to_datetime(child['date_added'], self.timezone),
-                            child['name'], child['url'], parent)
+                            child['name'], child['url'], parent, bookmark_id=child.get('id'))
                         bm.source_item = source_item
                         results.append(bm)
 
@@ -1630,7 +1639,7 @@ class Chrome(WebBrowser):
                         new_parent = parent + ' > ' + child['name']
                         bm = Chrome.BookmarkFolderItem(
                             self.profile_path, utils.to_datetime(child['date_added'], self.timezone),
-                            child['date_modified'], child['name'], parent)
+                            child['date_modified'], child['name'], parent, bookmark_id=child.get('id'))
                         bm.source_item = source_item
                         results.append(bm)
                         process_bookmark_children(new_parent, child['children'])
@@ -1717,6 +1726,147 @@ class Chrome(WebBrowser):
 
         return len(results)
 
+    def _time_or_unreadable(self, raw_time):
+        """Return (datetime, None), or (None, raw_time) for a stored time that can't be read.
+
+        raw_time is in WebKit microseconds, whatever its size.
+
+        An unset time (NULL, 0 or all ones) is (None, None).
+        """
+        # to_datetime turns a value too large to convert into datetime.max (year 9999)
+        # rather than failing, which would read as a real time here.
+        try:
+            too_large = int(raw_time) >= utils.MAX_CONVERTIBLE_WEBKIT_MICROSECONDS
+        except (TypeError, ValueError, OverflowError):
+            too_large = False
+        # quiet because each caller's warning says which row it was.
+        converted = None if too_large else utils.to_datetime(
+            raw_time, self.timezone, quiet=True, none_if_unset=True, none_on_failure=True, unit='webkit_us')
+        if converted is None and raw_time not in (None, 0, 0xffffffffffffffff):
+            return None, raw_time
+        return converted, None
+
+    # favicons.icon_type and icon_mapping.page_url_type.
+    # Source: ToPersistedIconType in components/favicon/core/favicon_database.cc, and
+    # PageUrlType in components/favicon/core/favicon_types.h.
+    FAVICON_ICON_TYPES = {
+        0: 'invalid', 1: 'favicon', 2: 'touch-icon', 4: 'touch-precomposed-icon', 8: 'web-manifest-icon'}
+    FAVICON_PAGE_URL_TYPES = {0: 'regular', 1: 'redirect'}
+
+    def get_favicons(self, path, database):
+        """Parse the Favicons database: the page URLs Chrome has stored an icon for.
+
+        One row per page URL, however many icons and sizes it has. A row says Chrome stored
+        an icon for that page; it does not say the page was visited, or that a page missing
+        from History was deleted from it:
+
+        - Chrome fetches some icons on demand, for pages with no visit here (its source
+          notes "there is no corresponding visit"). Those have last_requested set and
+          last_updated 0.
+        - Browsers store icons for their own pages and default tiles. An Edge profile in
+          the test corpus (magnet.ctf_2023) has them for shopping and social sites that are
+          not in its History, with last_updated set like any other.
+        - Deleting a URL from History also deletes its icon mapping unless the page is
+          bookmarked, and clearing all history clears all icons but those.
+
+        The timestamp is the icon's, not the page's, and an icon is shared by every page
+        that uses it. last_updated is when Chrome stored the icon, and is set to 0 to make
+        it fetch the icon again. The latest last_updated of the page's icons is used, or the
+        latest last_requested if none has one. A page whose icons have no time is kept
+        without one.
+
+        Columns are read from the tables, so a database without icon_mapping.page_url_type
+        (new in schema v9) or favicon_bitmaps.last_requested is still read.
+
+        Source: components/favicon/core/favicon_database.cc and
+        components/history/core/browser/expire_history_backend.cc.
+        """
+        pages = {}
+        results = []
+        unparsed = ParseFailures('Favicons')
+        log.info(f'Favicon items from {database}:')
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
+
+        conn = utils.open_sqlite_db(self, path, database)
+        if not conn:
+            return None
+        try:
+            try:
+                columns = {table: {row['name'] for row in conn.execute(f'PRAGMA table_info({table})')}
+                           for table in ('icon_mapping', 'favicons', 'favicon_bitmaps')}
+                if not {'page_url', 'icon_id'} <= columns['icon_mapping']:
+                    log.warning(f' - No icon_mapping table with page_url and icon_id in {database}')
+                    return None
+
+                wanted, joins = ['m.rowid AS mapping_id', 'm.page_url'], ''
+                if 'page_url_type' in columns['icon_mapping']:
+                    wanted.append('m.page_url_type')
+                # A table without the column it is joined on is left out and reported, so that
+                # the page URLs are still read.
+                for table, key in (('favicons', 'id'), ('favicon_bitmaps', 'icon_id')):
+                    if columns[table] and key not in columns[table]:
+                        unparsed.source(f'{source_item} ({table})', f'no {key} column')
+                        columns[table] = set()
+                if columns['favicons']:
+                    wanted += [f'f.{name}{alias}' for name, alias in (('url', ' AS icon_url'), ('icon_type', ''))
+                               if name in columns['favicons']]
+                    joins += ' LEFT JOIN favicons f ON f.id = m.icon_id'
+                if columns['favicon_bitmaps']:
+                    wanted += [f'b.{name}' for name in ('last_updated', 'last_requested')
+                               if name in columns['favicon_bitmaps']]
+                    joins += ' LEFT JOIN favicon_bitmaps b ON b.icon_id = m.icon_id'
+                cursor = conn.execute(f'SELECT {", ".join(wanted)} FROM icon_mapping m{joins} ORDER BY m.rowid')
+            except sqlite3.Error as e:
+                log.error(f' - Error reading {database}: {e}')
+                return None
+
+            # Rows read before a later read error still go out, so the driver can report
+            # the artifact as partial instead of failed.
+            try:
+                for row in cursor:
+                    if row.get('page_url') is None:
+                        unparsed.record(f'icon_mapping row {row.get("mapping_id")}', 'no page_url')
+                        continue
+                    pages.setdefault(row['page_url'], []).append(row)
+            finally:
+                results.extend(self._favicon_page_item(page_url, rows, source_item)
+                               for page_url, rows in pages.items())
+                self.parsed_artifacts.extend(results)
+        finally:
+            conn.close()
+
+        return unparsed.result(len(results))
+
+    def _favicon_page_item(self, page_url, rows, source_item):
+        """Build one FaviconPageItem from every icon and bitmap row of a page URL."""
+        def distinct(name, labels=None):
+            values = dict.fromkeys(row[name] for row in rows if row.get(name) is not None)
+            return [labels.get(value, f'unknown ({value!r})') for value in values] if labels else list(values)
+
+        unreadable_times = []
+
+        def latest(name):
+            times = []
+            for raw_time in distinct(name):
+                converted, unreadable = self._time_or_unreadable(raw_time)
+                if converted is not None:
+                    times.append(converted)
+                elif unreadable is not None:
+                    unreadable_times.append(f'{name}={unreadable!r}')
+                    log.warning(f' - Favicons row for {page_url}: could not read {name} {unreadable!r}')
+            # Compared in UTC: datetimes sharing a timezone are compared by their local clock
+            # time, which picks the earlier one across the hour a clock change repeats.
+            return max(times, key=lambda when: when.astimezone(datetime.UTC), default=None)
+
+        item = Chrome.FaviconPageItem(
+            self.profile_path, page_url, icon_urls=distinct('icon_url'),
+            icon_types=distinct('icon_type', self.FAVICON_ICON_TYPES),
+            page_url_type=' '.join(distinct('page_url_type', self.FAVICON_PAGE_URL_TYPES)) or None,
+            last_updated=latest('last_updated'), last_requested=latest('last_requested'),
+            unreadable_times=unreadable_times)
+        item.source_item = source_item
+        return item
+
     def _top_site_items(self, row, source_item):
         """Build the TopSiteItems for a Top Sites row: one, or two if it has a forced time."""
         # Redirects are stored space-separated and kept as stored, except that a chain
@@ -1728,14 +1878,12 @@ class Chrome(WebBrowser):
         def read_time(column):
             """The column's time, and its stored value if it isn't one."""
             # An unreadable time stays empty rather than becoming the 1970 epoch, and the
-            # stored value is kept so it is not lost. quiet because the warning below says
-            # which row it was.
+            # stored value is kept so it is not lost.
             raw_time = row.get(column)
-            time = utils.to_datetime(raw_time, self.timezone, quiet=True, none_if_unset=True, none_on_failure=True)
-            if time is not None or raw_time in (None, 0, 0xffffffffffffffff):
-                return time, None
-            log.warning(f' - Top Sites row for {row.get("url")}: could not read {column} {raw_time!r}')
-            return None, raw_time
+            time, unreadable = self._time_or_unreadable(raw_time)
+            if unreadable is not None:
+                log.warning(f' - Top Sites row for {row.get("url")}: could not read {column} {raw_time!r}')
+            return time, unreadable
 
         last_updated, unreadable_last_updated = read_time('last_updated')
         last_forced, unreadable_last_forced = read_time('last_forced')
@@ -5810,6 +5958,70 @@ class Chrome(WebBrowser):
         'wifi_configuration': 'wifi_configurations',
     }
 
+    @staticmethod
+    def sync_entity_state(metadata):
+        """A short state for one EntityMetadata, from the fields Chrome keeps for committing it.
+
+        - 'synced': no local change waiting, and the server has a version of it
+        - 'pending upload': a local change the server hasn't confirmed yet
+          (sequence_number is past acked_sequence_number)
+        - 'deleted' / 'deleted, pending upload': the same, for an entity marked deleted
+        - 'tracked': sync keeps metadata for it, but its state can't be told, as the metadata
+          is encrypted (passwords) or has neither a pending change nor a server version
+
+        Source: components/sync/protocol/entity_metadata.proto.
+        """
+        if metadata is None:
+            return 'tracked'
+        pending = metadata.sequence_number > metadata.acked_sequence_number
+        if metadata.is_deleted:
+            return 'deleted, pending upload' if pending else 'deleted'
+        if pending:
+            return 'pending upload'
+        # server_version is -1 until the server has seen the entity.
+        return 'synced' if metadata.server_version >= 0 else 'tracked'
+
+    @staticmethod
+    def _url_and_title(url, title):
+        """'url "title"', without whichever is missing, or None if both are."""
+        return ' '.join(([f'{url}'] if url else []) + ([f'"{title}"'] if title else [])) or None
+
+    @staticmethod
+    def _bookmark_descriptions(roots, unparsed):
+        """{node id: description} for every node in a Bookmarks file's roots, folders included.
+
+        A roots or children of the wrong JSON type is recorded in unparsed (a ParseFailures)
+        and costs only the nodes in it.
+        """
+        descriptions = {}
+
+        def walk(node, parent_name):
+            if not isinstance(node, dict):
+                return
+            name = node.get('name')
+            if node.get('type') == 'url':
+                named = Chrome._url_and_title(node.get('url'), name)
+                description = f'Bookmark {named}' if named else 'Bookmark, no URL or name'
+            else:
+                description = f'Bookmark folder "{name}"' if name else 'Bookmark folder, no name'
+                if parent_name:
+                    description += f' in "{parent_name}"'
+            if node.get('id') is not None:
+                descriptions[str(node['id'])] = description
+            children = node.get('children')
+            if isinstance(children, list):
+                for child in children:
+                    walk(child, name)
+            elif children is not None:
+                unparsed.record(f'bookmark node {node.get("id")}', 'children is not a list')
+
+        if isinstance(roots, dict):
+            for root in roots.values():
+                walk(root, None)
+        elif roots is not None:
+            unparsed.record('bookmark roots', 'not an object')
+        return descriptions
+
     def get_sync_metadata(self, path, file_name):
         """Read the sync metadata a data type keeps in its own file instead of Sync Data.
 
@@ -5819,6 +6031,20 @@ class Chrome(WebBrowser):
         data type. Their rows get keys in the Sync Data format ("<data type>-md-<storage key>"
         and "<data type>-GlobalMetadata", with "A-" in front for account storage), so both
         sources filter the same way; the source path says which file a row came from.
+        """
+        read = self._read_sync_metadata(path, file_name)
+        if read is None:
+            return None
+        results, unparsed = read
+        self.parsed_sync_data.extend(results)
+        return unparsed.result(len(results))
+
+    def _read_sync_metadata(self, path, file_name):
+        """(rows, ParseFailures) for the sync metadata in one file, or None if it can't be opened.
+
+        Each entity's row has its sync_state and, where the storage key names a record in the
+        same file, refers_to: a login (never its password), a URL, a visit or a bookmark. A
+        deleted entity isn't given one, as its id may have been used again since.
         """
         from pyhindsight.lib.proto.components.sync.protocol.entity_metadata_pb2 import EntityMetadata
         from pyhindsight.lib.proto.components.sync.protocol.data_type_state_pb2 import DataTypeState
@@ -5843,8 +6069,12 @@ class Chrome(WebBrowser):
         def decode(proto_class, value, key):
             """Return (message, text) for one stored blob; message is None if it isn't a proto_class."""
             value = as_bytes(value)
-            if not value:
+            if value is None or value == b'':
                 return None, ''
+            if not isinstance(value, bytes):
+                # SQLite can hold a number in a BLOB column; only a damaged database has one.
+                unparsed.record(key, f'not a {proto_class.__name__}')
+                return None, f'Raw value: {value}'
             try:
                 message = proto_class.FromString(value)
                 return message, utils.proto_to_text(message)
@@ -5894,12 +6124,18 @@ class Chrome(WebBrowser):
                 return None
             return f'{data_type}-md-{storage_key_text(storage_key, data_type)}'
 
-        def add(key, value, row_type):
+        def add(key, value, row_type, metadata=None, refers_to=None, encrypted=False):
             # Read from the live table or file, so these are live records; only the Sync Data
             # LevelDB can hold deleted ones.
+            sync_state = None
+            if row_type == 'entity metadata':
+                sync_state = Chrome.sync_entity_state(None if encrypted else metadata)
+                if metadata is not None and metadata.is_deleted:
+                    refers_to = None
             results.append(Chrome.SyncDataItem(
                 profile=self.profile_path, key=prefix + key, value=value, row_type=row_type,
-                interpretation='', source_path=source_path, state='Live'))
+                interpretation='', source_path=source_path, state='Live',
+                sync_state=sync_state, refers_to=refers_to))
 
         if file_name in ('Bookmarks', 'AccountBookmarks'):
             outside = utils.outside_link(os.path.join(path, file_name), self.evidence_roots)
@@ -5908,24 +6144,26 @@ class Chrome(WebBrowser):
                 return None
             try:
                 with open(source_path, encoding='utf-8', errors='replace') as f:
-                    encoded = json.load(f).get('sync_metadata')
+                    bookmarks = json.load(f)
+                encoded = bookmarks.get('sync_metadata')
             except Exception as e:
                 unparsed.source(source_path, f'could not be read as JSON ({e})')
-                return unparsed.result(0)
+                return results, unparsed
             if not encoded:
-                return unparsed.result(0)
+                return results, unparsed
             try:
                 metadata = BookmarkModelMetadata.FromString(base64.b64decode(encoded))
             except Exception as e:
                 unparsed.source(source_path, f'sync_metadata is not a BookmarkModelMetadata ({e})')
-                return unparsed.result(0)
+                return results, unparsed
 
             # Each entity's storage key is the id of its bookmark node in the same file
+            nodes = self._bookmark_descriptions(bookmarks.get('roots'), unparsed)
             add('bookmarks-GlobalMetadata', utils.proto_to_text(metadata.data_type_state), 'global metadata')
             for bookmark in metadata.bookmarks_metadata:
-                add(f'bookmarks-md-{bookmark.id}', utils.proto_to_text(bookmark.metadata), 'entity metadata')
-            self.parsed_sync_data.extend(results)
-            return unparsed.result(len(results))
+                add(f'bookmarks-md-{bookmark.id}', utils.proto_to_text(bookmark.metadata), 'entity metadata',
+                    metadata=bookmark.metadata, refers_to=nodes.get(str(bookmark.id)))
+            return results, unparsed
 
         conn = utils.open_sqlite_db(self, path, file_name)
         if not conn:
@@ -5961,7 +6199,48 @@ class Chrome(WebBrowser):
                         key = entity_key(data_type, row.get('storage_key'), entity_table, row_number)
                         if key is None:
                             continue
-                        add(key, decode(EntityMetadata, row.get('value'), key)[1], 'entity metadata')
+                        # An autocomplete entry's key already holds its field name and value.
+                        message, text = decode(EntityMetadata, row.get('value'), key)
+                        add(key, text, 'entity metadata', metadata=message)
+
+            # The records the storage keys name, looked up in this file. Each lookup is None
+            # when the table or column isn't there.
+            def lookup(table, needed, sql):
+                if table not in tables or not needed <= columns(table):
+                    return None
+                return lambda storage_key: conn.execute(sql, (storage_key,)).fetchall()
+
+            # Login Data: logins.id, added in Chrome 73. Named by URL and username, never the password.
+            find_login = lookup(
+                'logins', {'id', 'origin_url', 'username_value', 'blacklisted_by_user'},
+                'SELECT origin_url, username_value, blacklisted_by_user FROM logins WHERE id = ?')
+
+            def login_text(storage_key):
+                rows = find_login(storage_key) if find_login else []
+                if not rows:
+                    return None
+                row = rows[0]
+                site = f' for {row.get("origin_url")}' if row.get('origin_url') else ''
+                if row.get('blacklisted_by_user'):
+                    return f'"Never save password" entry{site}'
+                if row.get('username_value'):
+                    return f'Login{site}, username "{row.get("username_value")}"'
+                return f'Login{site}, no username'
+
+            # History: urls.id for typed_urls, and the visit's time for history. Several visits
+            # can share one time (a redirect chain), so each is named.
+            find_url = lookup('urls', {'id', 'url', 'title'}, 'SELECT url, title FROM urls WHERE id = ?')
+            find_visits = lookup('visits', {'url', 'visit_time'},
+                                 'SELECT u.url, u.title FROM visits v JOIN urls u ON u.id = v.url '
+                                 'WHERE v.visit_time = ? ORDER BY v.id') if find_url else None
+
+            def history_text(data_type, storage_key):
+                if data_type == 'typed_urls':
+                    rows, label = (find_url(storage_key) if find_url else []), 'URL'
+                else:
+                    rows, label = (find_visits(storage_key) if find_visits else []), 'Visit to'
+                named = (Chrome._url_and_title(row.get('url'), row.get('title')) for row in rows)
+                return '; '.join(f'{label} {name}' for name in named if name) or None
 
             # Login Data: passwords. Chrome encrypts each entity's metadata as it does the passwords.
             if 'sync_model_metadata' in tables:
@@ -5974,15 +6253,17 @@ class Chrome(WebBrowser):
                     key = entity_key('passwords', row.get('storage_key'), 'sync_entities_metadata', row_number)
                     if key is None:
                         continue
+                    refers_to = login_text(row.get('storage_key'))
                     metadata = as_bytes(row.get('metadata'))
                     # v20 is app-bound encryption (Chrome 127+), which decrypt_cookie can't undo
-                    if metadata and metadata[:3] in (b'v10', b'v11', b'v20'):
+                    if isinstance(metadata, bytes) and metadata[:3] in (b'v10', b'v11', b'v20'):
                         decrypted = self.decrypt_cookie(metadata)
                         if not isinstance(decrypted, bytes):
-                            add(key, '<encrypted>', 'entity metadata')
+                            add(key, '<encrypted>', 'entity metadata', refers_to=refers_to, encrypted=True)
                             continue
                         metadata = decrypted
-                    add(key, decode(EntityMetadata, metadata, key)[1], 'entity metadata')
+                    message, text = decode(EntityMetadata, metadata, key)
+                    add(key, text, 'entity metadata', metadata=message, refers_to=refers_to)
 
             # History: typed URLs in older versions, full history in newer ones
             for entity_table, data_type in (('typed_url_sync_metadata', 'typed_urls'),
@@ -5992,7 +6273,9 @@ class Chrome(WebBrowser):
                         key = entity_key(data_type, row.get('storage_key'), entity_table, row_number)
                         if key is None:
                             continue
-                        add(key, decode(EntityMetadata, row.get('value'), key)[1], 'entity metadata')
+                        message, text = decode(EntityMetadata, row.get('value'), key)
+                        add(key, text, 'entity metadata', metadata=message,
+                            refers_to=history_text(data_type, row.get('storage_key')))
             if 'meta' in tables:
                 for meta_key, data_type in (('typed_url_model_type_state', 'typed_urls'),
                                             ('history_model_type_state', 'history')):
@@ -6005,8 +6288,74 @@ class Chrome(WebBrowser):
         finally:
             conn.close()
 
-        self.parsed_sync_data.extend(results)
-        return unparsed.result(len(results))
+        return results, unparsed
+
+    # The files whose records (logins, visits, bookmarks) have their sync metadata beside them.
+    SYNC_RECORD_FILES = ('Login Data', 'Login Data For Account', 'History', 'Bookmarks')
+
+    def apply_sync_states(self):
+        """Set sync_state on the logins, bookmarks and visits that have sync metadata.
+
+        Each of those data types keeps its metadata in the file its records come from, keyed
+        by the record's own id (a visit's by its time), so this needs nothing but that file.
+        The file is read again for it, so a record gets its state whether or not Sync Data
+        was parsed (--only logins, for example).
+        """
+        states = {}
+        incomplete = set()  # files whose metadata was only partly read
+
+        def state(source_item, key):
+            file_name = os.path.basename(source_item or '')
+            if file_name not in self.SYNC_RECORD_FILES:
+                return None
+            if file_name not in states:
+                states[file_name] = {}
+                if os.path.exists(os.path.join(self.profile_path, file_name)):
+                    try:
+                        read = self._read_sync_metadata(self.profile_path, file_name)
+                    except Exception as e:
+                        # Costs this file's records their state, not those of the other files.
+                        log.exception(f' - Could not read the sync state of the records in {file_name}: '
+                                      f'{utils.describe_exception(e)}')
+                        incomplete.add(file_name)
+                        read = None
+                    if read and read[1].sources:
+                        incomplete.add(file_name)
+                        log.warning(f' - Not all sync metadata in {file_name} could be read, so some of its '
+                                    f'records may be left without a sync state')
+                    for row in (read[0] if read else []):
+                        if row.row_type == 'entity metadata':
+                            states[file_name][row.key] = row.sync_state
+            prefix = 'A-' if file_name == 'Login Data For Account' else ''
+            return states[file_name].get(f'{prefix}{key}')
+
+        def as_integer(value):
+            """A stored number as the integer Chrome's keys use, however SQLite holds it."""
+            try:
+                number = int(value)
+            except (TypeError, ValueError, OverflowError):
+                return value
+            return value if isinstance(value, float) and value != number else number
+
+        for item in self.parsed_artifacts:
+            if isinstance(item, WebBrowser.LoginItem) and item.login_id is not None:
+                item.sync_state = state(item.source_item, f'passwords-md-{item.login_id}')
+            elif isinstance(item, (WebBrowser.BookmarkItem, WebBrowser.BookmarkFolderItem)) \
+                    and item.bookmark_id is not None:
+                item.sync_state = state(item.source_item, f'bookmarks-md-{item.bookmark_id}')
+            elif isinstance(item, WebBrowser.URLItem):
+                # A visit's own metadata if it has one, or failing that its URL's typed_urls one.
+                # Not if the read stopped early, as the visit may have one that wasn't reached.
+                found = None
+                stored_time = getattr(item, '_stored_visit_time', None)
+                if stored_time is not None:
+                    found = state(item.source_item, f'history-md-{as_integer(stored_time)}')
+                if found is None and item.url_id is not None:
+                    url_state = state(item.source_item, f'typed_urls-md-{item.url_id}')
+                    # Checked after state(), which is what reads the file.
+                    if os.path.basename(item.source_item or '') not in incomplete:
+                        found = url_state
+                item.sync_state = found
 
     def get_sync_metadata_files(self, path, file_names):
         """Read the sync metadata in each of file_names, reported as one artifact.
@@ -6739,6 +7088,13 @@ class Chrome(WebBrowser):
                     display_value='New Tab Page custom link records',
                     artifact='ntp-tiles')
 
+            if 'Favicons' in input_listing:
+                driver.run(
+                    'Favicons', 'Favicons', self.get_favicons,
+                    self.profile_path, 'Favicons',
+                    display_value='Favicon-derived URL records',
+                    artifact='favicons')
+
             if 'Sessions' in input_listing:
                 driver.run(
                     'Sessions', 'Sessions', self.get_sessions,
@@ -6998,6 +7354,13 @@ class Chrome(WebBrowser):
                     self.profile_path, 'BrowsingTopicsState',
                     display_value='Browsing Topics Epoch records',
                     artifact='browsing-topics')
+
+        # After every parser, so that it doesn't depend on which of them ran, and before the
+        # key is dropped, as password sync metadata is encrypted with it.
+        try:
+            self.apply_sync_states()
+        except Exception as e:
+            log.exception(f' - Could not read the sync state of records: {utils.describe_exception(e)}')
 
         # Destroy the cached key so that JSON serialization doesn't
         # have a cardiac arrest on the non-unicode binary data.

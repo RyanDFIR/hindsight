@@ -30,6 +30,18 @@ class TestGoogleSearchesPlugin(unittest.TestCase):
         self.run_plugin([item])
         self.assertTrue(item.interpretation.startswith('Searched for "poker for money"'))
 
+    def test_favicon_rows_are_not_called_searches(self):
+        # An icon stored for a results page doesn't show the search was made.
+        chrome = WebBrowser.FaviconPageItem('profile', SEARCH_URL)
+        # Firefox's favicon rows are URLItems with their own interpretation, which is kept.
+        firefox = WebBrowser.URLItem('profile', 1, SEARCH_URL, 'title', None, None, 1, 0, 0, 1, False, None)
+        firefox.row_type = 'url (from favicons)'
+        firefox.interpretation = 'from the parser'
+        self.run_plugin([chrome, firefox])
+        self.assertIsNone(chrome.interpretation)
+        self.assertEqual('from the parser', firefox.interpretation)
+        self.assertEqual(0, google_searches.parsedItems)
+
     def test_shortcut_without_a_url_or_to_another_site_is_skipped(self):
         no_url = shortcut(None)
         other_site = shortcut('https://mail.google.com/')
