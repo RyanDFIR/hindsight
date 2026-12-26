@@ -390,8 +390,10 @@
         "granted_explicit_host": 16,
         "granted_scriptable_host": 16,
         "historical_dynamic_scripts": 16,
+        "in_preferences": 16,
         "in_secure_prefs": 16,
         "install_time": 15,
+        "install_time_event": 15,
         "location": 15,
         "manifest": 16,
         "message": 16,
@@ -421,6 +423,7 @@
         "description": 128,
         "ext_id": 32,
         "install_time": 32,
+        "install_time_event": 9,
         "location": 22,
         "manifest": 7562,
         "message": 40,
@@ -440,6 +443,7 @@
         "description": 83,
         "ext_id": 32,
         "install_time": 32,
+        "install_time_event": 9,
         "location": 9,
         "manifest": 1176,
         "message": 27,
@@ -1168,7 +1172,7 @@
         "source_item": 18,
         "source_long": 18,
         "source_short": 7,
-        "timestamp_desc": 11,
+        "timestamp_desc": 17,
         "url": 32,
         "value": 1154
       },
@@ -1179,7 +1183,7 @@
         "group": 19,
         "interpretation": 36,
         "key": 51,
-        "message": 102,
+        "message": 99,
         "name": 10,
         "profile": 16,
         "source_item": 11,
@@ -2033,7 +2037,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-24T00:53:49Z",
+    "generated_utc": "2026-12-26T19:45:17Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -2118,6 +2122,12 @@
           "unparsed_sources": 0
         },
         "Extension State": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Extension settings in Preferences": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
@@ -2370,6 +2380,12 @@
         },
         "Extension State": {
           "count": 18845,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Extension settings in Preferences": {
+          "count": 0,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0

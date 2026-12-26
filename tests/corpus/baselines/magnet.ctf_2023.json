@@ -252,8 +252,10 @@
         "granted_explicit_host": 48,
         "granted_scriptable_host": 48,
         "historical_dynamic_scripts": 48,
+        "in_preferences": 48,
         "in_secure_prefs": 48,
         "install_time": 28,
+        "install_time_event": 28,
         "location": 28,
         "manifest": 48,
         "message": 48,
@@ -283,6 +285,7 @@
         "description": 101,
         "ext_id": 32,
         "install_time": 32,
+        "install_time_event": 20,
         "location": 22,
         "manifest": 7340,
         "message": 42,
@@ -302,6 +305,7 @@
         "description": 68,
         "ext_id": 32,
         "install_time": 32,
+        "install_time_event": 20,
         "location": 9,
         "manifest": 650,
         "message": 18,
@@ -1021,13 +1025,13 @@
         "group": 20,
         "interpretation": 72,
         "key": 69,
-        "message": 203,
+        "message": 202,
         "name": 40,
         "profile": 73,
         "source_item": 18,
         "source_long": 18,
         "source_short": 7,
-        "timestamp_desc": 11,
+        "timestamp_desc": 27,
         "url": 32,
         "value": 144
       },
@@ -1038,7 +1042,7 @@
         "group": 19,
         "interpretation": 36,
         "key": 44,
-        "message": 85,
+        "message": 84,
         "name": 10,
         "profile": 67,
         "source_item": 11,
@@ -1875,7 +1879,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-24T02:42:43Z",
+    "generated_utc": "2026-12-26T19:43:44Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1918,6 +1922,12 @@
           "unparsed_sources": 0
         },
         "Extension State": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Extension settings in Preferences": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
@@ -2102,6 +2112,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Extension settings in Preferences": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Favicons": {
           "count": 0,
           "status": null,
@@ -2234,6 +2250,12 @@
           "unparsed_sources": 0
         },
         "Extension State": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Extension settings in Preferences": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,
@@ -2424,6 +2446,12 @@
           "unparsed_records": 0,
           "unparsed_sources": 0
         },
+        "Extension settings in Preferences": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
         "Favicons": {
           "count": 0,
           "status": null,
@@ -2544,6 +2572,12 @@
           "unparsed_sources": 0
         },
         "Extension State": {
+          "count": 0,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Extension settings in Preferences": {
           "count": 0,
           "status": null,
           "unparsed_records": 0,

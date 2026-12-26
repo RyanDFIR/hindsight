@@ -237,8 +237,10 @@
         "granted_explicit_host": 17,
         "granted_scriptable_host": 17,
         "historical_dynamic_scripts": 17,
+        "in_preferences": 17,
         "in_secure_prefs": 17,
         "install_time": 17,
+        "install_time_event": 17,
         "location": 17,
         "manifest": 17,
         "message": 17,
@@ -268,6 +270,7 @@
         "description": 101,
         "ext_id": 32,
         "install_time": 32,
+        "install_time_event": 20,
         "location": 20,
         "manifest": 3485,
         "message": 35,
@@ -287,6 +290,7 @@
         "description": 30,
         "ext_id": 32,
         "install_time": 32,
+        "install_time_event": 20,
         "location": 18,
         "manifest": 757,
         "message": 19,
@@ -946,13 +950,13 @@
         "description": 89,
         "group": 20,
         "key": 68,
-        "message": 144,
+        "message": 155,
         "name": 28,
         "profile": 67,
         "source_item": 18,
         "source_long": 18,
         "source_short": 7,
-        "timestamp_desc": 11,
+        "timestamp_desc": 27,
         "url": 32,
         "value": 115
       },
@@ -962,7 +966,7 @@
         "description": 89,
         "group": 19,
         "key": 48,
-        "message": 86,
+        "message": 85,
         "name": 10,
         "profile": 67,
         "source_item": 18,
@@ -1711,7 +1715,7 @@
     }
   },
   "generated_by": {
-    "generated_utc": "2026-12-24T02:40:47Z",
+    "generated_utc": "2026-12-26T19:41:03Z",
     "hindsight_version": "2026.11"
   },
   "profiles": {
@@ -1749,6 +1753,12 @@
         },
         "Extension State": {
           "count": 5134,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        },
+        "Extension settings in Preferences": {
+          "count": 0,
           "status": null,
           "unparsed_records": 0,
           "unparsed_sources": 0
