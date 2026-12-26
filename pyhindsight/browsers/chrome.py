@@ -5982,6 +5982,11 @@ class Chrome(WebBrowser):
         return 'synced' if metadata.server_version >= 0 else 'tracked'
 
     @staticmethod
+    def _url_and_title(url, title):
+        """'url "title"', without whichever is missing, or None if both are."""
+        return ' '.join(([f'{url}'] if url else []) + ([f'"{title}"'] if title else [])) or None
+
+    @staticmethod
     def _bookmark_descriptions(roots, unparsed):
         """{node id: description} for every node in a Bookmarks file's roots, folders included.
 
@@ -5995,10 +6000,12 @@ class Chrome(WebBrowser):
                 return
             name = node.get('name')
             if node.get('type') == 'url':
-                title = f' "{name}"' if name else ''
-                description = f'Bookmark {node.get("url")}{title}'
+                named = Chrome._url_and_title(node.get('url'), name)
+                description = f'Bookmark {named}' if named else 'Bookmark, no URL or name'
             else:
-                description = f'Bookmark folder "{name}"' + (f' in "{parent_name}"' if parent_name else '')
+                description = f'Bookmark folder "{name}"' if name else 'Bookmark folder, no name'
+                if parent_name:
+                    description += f' in "{parent_name}"'
             if node.get('id') is not None:
                 descriptions[str(node['id'])] = description
             children = node.get('children')
@@ -6203,9 +6210,6 @@ class Chrome(WebBrowser):
                     return None
                 return lambda storage_key: conn.execute(sql, (storage_key,)).fetchall()
 
-            def titled(url, title):
-                return f'{url} "{title}"' if title else f'{url}'
-
             # Login Data: logins.id, added in Chrome 73. Named by URL and username, never the password.
             find_login = lookup(
                 'logins', {'id', 'origin_url', 'username_value', 'blacklisted_by_user'},
@@ -6216,11 +6220,12 @@ class Chrome(WebBrowser):
                 if not rows:
                     return None
                 row = rows[0]
+                site = f' for {row.get("origin_url")}' if row.get('origin_url') else ''
                 if row.get('blacklisted_by_user'):
-                    return f'"Never save password" entry for {row.get("origin_url")}'
+                    return f'"Never save password" entry{site}'
                 if row.get('username_value'):
-                    return f'Login for {row.get("origin_url")}, username "{row.get("username_value")}"'
-                return f'Login for {row.get("origin_url")}, no username'
+                    return f'Login{site}, username "{row.get("username_value")}"'
+                return f'Login{site}, no username'
 
             # History: urls.id for typed_urls, and the visit's time for history. Several visits
             # can share one time (a redirect chain), so each is named.
@@ -6234,7 +6239,8 @@ class Chrome(WebBrowser):
                     rows, label = (find_url(storage_key) if find_url else []), 'URL'
                 else:
                     rows, label = (find_visits(storage_key) if find_visits else []), 'Visit to'
-                return '; '.join(f'{label} {titled(row.get("url"), row.get("title"))}' for row in rows) or None
+                named = (Chrome._url_and_title(row.get('url'), row.get('title')) for row in rows)
+                return '; '.join(f'{label} {name}' for name in named if name) or None
 
             # Login Data: passwords. Chrome encrypts each entity's metadata as it does the passwords.
             if 'sync_model_metadata' in tables:
@@ -6323,6 +6329,14 @@ class Chrome(WebBrowser):
             prefix = 'A-' if file_name == 'Login Data For Account' else ''
             return states[file_name].get(f'{prefix}{key}')
 
+        def as_integer(value):
+            """A stored number as the integer Chrome's keys use, however SQLite holds it."""
+            try:
+                number = int(value)
+            except (TypeError, ValueError, OverflowError):
+                return value
+            return value if isinstance(value, float) and value != number else number
+
         for item in self.parsed_artifacts:
             if isinstance(item, WebBrowser.LoginItem) and item.login_id is not None:
                 item.sync_state = state(item.source_item, f'passwords-md-{item.login_id}')
@@ -6335,7 +6349,7 @@ class Chrome(WebBrowser):
                 found = None
                 stored_time = getattr(item, '_stored_visit_time', None)
                 if stored_time is not None:
-                    found = state(item.source_item, f'history-md-{stored_time}')
+                    found = state(item.source_item, f'history-md-{as_integer(stored_time)}')
                 if found is None and item.url_id is not None:
                     url_state = state(item.source_item, f'typed_urls-md-{item.url_id}')
                     # Checked after state(), which is what reads the file.

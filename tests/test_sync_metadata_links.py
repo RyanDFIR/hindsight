@@ -11,6 +11,7 @@ from unittest import mock
 
 from pyhindsight import utils
 from pyhindsight.browsers.chrome import Chrome
+from pyhindsight.browsers.webbrowser import ParseFailures
 from pyhindsight.lib.proto.components.sync.protocol.bookmark_model_metadata_pb2 import BookmarkModelMetadata
 from pyhindsight.lib.proto.components.sync.protocol.entity_metadata_pb2 import EntityMetadata
 
@@ -187,6 +188,39 @@ class TestRefersTo(_SyncedProfile):
             ('Bookmarks', 'bookmarks-md-5'): 'synced',
             ('Bookmarks', 'bookmarks-md-6'): 'pending upload'}, self.metadata_rows('sync_state'))
 
+    def test_a_missing_field_is_not_named_none(self):
+        self.make_logins('Login Data', [(1, None, 'alice', 0), (2, None, None, 1), (3, None, None, 0),
+                                        (4, 'None', 'None', 0)],
+                         [(n, entity()) for n in (1, 2, 3, 4)])
+        self.make_history()
+        con = sqlite3.connect(os.path.join(self.profile, 'History'))
+        con.execute('UPDATE urls SET url = NULL')
+        con.commit()
+        con.close()
+        for name in ('Login Data', 'History'):
+            self.chrome.get_sync_metadata(self.profile, name)
+        self.assertEqual({
+            ('Login Data', 'passwords-md-1'): 'Login, username "alice"',
+            ('Login Data', 'passwords-md-2'): '"Never save password" entry',
+            ('Login Data', 'passwords-md-3'): 'Login, no username',
+            # The text None, if that is what is stored, is kept.
+            ('Login Data', 'passwords-md-4'): 'Login for None, username "None"',
+            ('History', 'typed_urls-md-7'): 'URL "A"',
+            ('History', 'typed_urls-md-99'): None,
+            # The second visit at this time has neither a URL nor a title.
+            ('History', f'history-md-{VISIT_US}'): 'Visit to "A"',
+            ('History', f'history-md-{VISIT_US + 1}'): 'Visit to "A"',
+            ('History', f'history-md-{VISIT_US + 2}'): None}, self.metadata_rows())
+
+    def test_a_bookmark_with_a_missing_field_is_not_named_none(self):
+        roots = {'bookmark_bar': {'id': '1', 'type': 'folder', 'children': [
+            {'id': '2', 'type': 'url', 'name': 'Wiki'},
+            {'id': '3', 'type': 'url'},
+            {'id': '4', 'type': 'folder', 'name': 'None', 'children': []}]}}
+        self.assertEqual({'1': 'Bookmark folder, no name', '2': 'Bookmark "Wiki"', '3': 'Bookmark, no URL or name',
+                          '4': 'Bookmark folder "None"'},
+                         Chrome._bookmark_descriptions(roots, ParseFailures('test')))
+
     def test_a_malformed_bookmark_tree_does_not_cost_the_metadata(self):
         # Only the nodes that can't be read go unnamed. Every metadata row is kept.
         wiki = {'id': '6', 'type': 'url', 'name': 'Wiki', 'url': 'https://wiki.example/'}
@@ -334,6 +368,24 @@ class TestRecordSyncState(_SyncedProfile):
         self.chrome.apply_sync_states()
         self.assertEqual([('https://a.example/', 'pending upload')],
                          [(item.url, item.sync_state) for item in self.chrome.parsed_artifacts])
+
+    def test_a_visit_time_not_stored_as_an_integer_still_matches(self):
+        stored = VISIT_US - VISIT_US % 8  # exact as a float
+        for value in (stored, float(stored), str(stored), str(stored).encode()):
+            with self.subTest(value=value):
+                self.make_history()
+                self.change_history(
+                    ('DROP TABLE visits', ()),
+                    # No type on visit_time, so SQLite keeps the value as it is given.
+                    ('CREATE TABLE visits (id INTEGER PRIMARY KEY, url, visit_time, from_visit, visit_duration, '
+                     'transition)', ()),
+                    ('INSERT INTO visits VALUES (1, 7, ?, 0, 0, 1)', (value,)),
+                    ('INSERT INTO history_sync_metadata VALUES (?, ?)', (stored, entity(sequence=1, server_version=-1))))
+                self.chrome.parsed_artifacts.clear()
+                self.chrome.get_history(self.profile, 'History', [86], 'url')
+                self.chrome.apply_sync_states()
+                self.assertEqual(['pending upload'], [item.sync_state for item in self.chrome.parsed_artifacts])
+                os.remove(os.path.join(self.profile, 'History'))
 
     def test_bookmarks(self):
         self.make_bookmarks()
