@@ -257,8 +257,8 @@ def display_results():
         'artifacts_counts': analysis_session.artifacts_counts,
         'artifacts_display': analysis_session.artifacts_display,
         'artifacts_status': analysis_session.artifacts_status,
-        'artifact_status_summary': analysis_session.artifact_status_summary(),
         'artifact_status_descriptions': analysis_session.artifact_status_descriptions(),
+        'profile_artifact_views': analysis_session.profile_artifact_views(),
         **analysis_session.__dict__
         })
 
