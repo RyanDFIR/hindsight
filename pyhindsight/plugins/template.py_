@@ -3,6 +3,8 @@
 # name_of_plugin.py
 #   Short description of what the plugin does.
 #
+# See documentation/plugins.md for how plugins work and where to put them.
+#
 # Plugin Author: Your Name Here (author@email.com)
 #
 ###################################################################################################
@@ -12,15 +14,19 @@ import re
 # Config
 friendlyName = "Plugin Name that Users Will See"
 description = "Short description of what the plugin does"
-artifactTypes = ["cookie (created)", "cookie (accessed)", "local storage"]  # Artifacts that this plugin processes
+artifactTypes = ("cookie (created)", "cookie (accessed)")  # Artifacts that this plugin processes
 remoteLookups = 0  # if this plugin will query online sources/databases
 browser = "Chrome"  # browsers that the plugin applies to
 browserVersion = 1  # browser versions that the plugin applies to
-version = "20140816"  # version of the plugin (use the date)
+version = "20261222"  # version of the plugin (use the date)
 parsedItems = 0  # count of items that the plugin parsed; initialized to 0
 
 
-def plugin(target_browser):
+def plugin(analysis_session=None):
+    from pyhindsight.utils import friendly_date, to_datetime
+    if analysis_session is None:                               # The web interface calls plugin() with no session
+        return                                                 # to check that it can be imported
+
     # Lots of plugins use regexes, let's put them up here
     timestamp_re = re.compile(r'^(1(\d{9}|\d{12}|\d{16}))$')
 
@@ -28,15 +34,18 @@ def plugin(target_browser):
     global parsedItems
     parsedItems = 0
 
-    for item in target_browser.parsed_artifacts:               # For each item that Hindsight has parsed,
-        if item.row_type in artifactTypes:                     # if the row if of a supported type for this plugin, and
-            if item.interpretation is None:                    # if there isn't already an interpretation,
+    for item in analysis_session.parsed_artifacts:             # For each item that Hindsight has parsed,
+        if item.row_type.startswith(artifactTypes):            # if the row is of a supported type for this plugin, and
+            if item.interpretation is None and isinstance(item.value, str):  # there isn't already an interpretation,
                 m = re.search(timestamp_re, item.value)        # do something.
                 if m:
+                    # This is a guess, so digits that don't convert are not called a timestamp.
+                    found = to_datetime(m.group(0), analysis_session.timezone, quiet=True, none_on_failure=True)
+                    if found is None:
+                        continue
                                                                # Set the interpretation for items with a match
-                    item.interpretation = target_browser.friendly_date(int(m.group(0))) + " [potential timestamp]"
+                    item.interpretation = friendly_date(found) + " [potential timestamp]"
                     parsedItems += 1                           # and increment the count of parsed items
 
-
     # Lastly, a count of parsed items with a description of what the plugin did
-    return "%s timestamps parsed" % parsedItems
+    return f"{parsedItems} timestamps parsed"

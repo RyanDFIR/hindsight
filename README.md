@@ -109,6 +109,12 @@ quietly produce a report covering the wrong artifacts.
 Note that version detection still reads the profile's database schemas, so filtering does
 not change the detected browser version.
 
+## Plugins
+
+Plugins add interpretations to the parsed records, such as decoding a timestamp in a cookie.
+Hindsight comes with several, and you can add your own as a single Python file. See
+[Writing a Hindsight plugin](https://github.com/RyanDFIR/hindsight/blob/main/documentation/plugins.md).
+
 ## Default Profile Paths
 
 The Chrome default profile folder default locations are:
