@@ -678,6 +678,22 @@ class HindsightEncoder(json.JSONEncoder):
                 item.pop(key, None)
             return item
 
+        if isinstance(obj, Chrome.FaviconPageItem):
+            item = HindsightEncoder.base_encoder(obj)
+
+            # The time is the icon's, not a visit's; base_encoder dates a row with none to
+            # the epoch.
+            item['timestamp_desc'] = {
+                'icon last_updated': 'Favicon Last Updated',
+                'icon last_requested': 'Favicon Last Requested'}.get(item.get('time_source'), 'Not a time')
+            item['data_type'] = 'chrome:favicon:page'
+            item['source_long'] = 'Chrome Favicons'
+            item['message'] = f'Icon stored for {item.get("url")} [{item.get("value")}]'
+
+            for key in ('value', 'row_type', 'time_source'):
+                item.pop(key, None)
+            return item
+
         if isinstance(obj, Chrome.NtpCustomLinkItem):
             item = HindsightEncoder.base_encoder(obj)
 
@@ -2159,6 +2175,7 @@ class AnalysisSession(object):
         w.merge_range('X1:AC1', 'Download Specific', center_header_format)
         w.merge_range('AD1:AF1', 'Download & Cache Specific', center_header_format)
         w.merge_range('AG1:AH1', 'Cache Specific', center_header_format)
+        w.write(0, 34, 'Sync', center_header_format)
 
         # Write column headers
         w.write(1, 0, 'Type', header_format)
@@ -2195,6 +2212,7 @@ class AnalysisSession(object):
         w.write(1, 31, f'ETag Decoded ({self.timezone})', header_format)
         w.write(1, 32, 'All HTTP Headers', header_format)
         w.write(1, 33, 'Body SHA256', header_format)
+        w.write(1, 34, 'Sync State', header_format)
 
         # Set column widths
         w.set_column('A:A', 16)  # Type
@@ -2235,6 +2253,9 @@ class AnalysisSession(object):
         w.set_column('AG:AG', 30)  # HTTP Headers
         w.set_column('AH:AH', 66)  # Body SHA256 (64 hex characters)
 
+        # Sync
+        w.set_column('AI:AI', 16)  # Sync State
+
         def write_etag_analysis(row, item, value_format):
             # One readable cell here; SQLite and JSONL keep the parts as separate fields
             # for querying. Set by apply_etag_analysis, so absent on items that never
@@ -2257,7 +2278,17 @@ class AnalysisSession(object):
         seen_session_form_data = set()  # dedup key: (url, name, type, value)
         for item in sorted(self.parsed_artifacts, key=timeline_sort_key):
             try:
-                if item.row_type.startswith("url"):
+                # Firefox's 'url (from favicons)' rows are URLItems and take the next branch.
+                if isinstance(item, Chrome.FaviconPageItem):
+                    w.write_string(row_number, 0, item.row_type, black_type_format)  # record_type
+                    w.write(row_number, 1, friendly_date(item.timestamp), black_date_format)  # date (the icon's)
+                    w.write_string(row_number, 2, item.url, black_url_format)  # page URL
+                    w.write_string(row_number, 4, item.value, black_value_format)  # labeled fields
+                    w.write(row_number, 5, item.interpretation, black_value_format)  # Interpretation
+                    w.write(row_number, 6, item.profile, black_type_format)  # Profile
+                    w.write(row_number, 7, item.source_item, black_type_format)  # Source Item
+
+                elif item.row_type.startswith("url"):
                     w.write_string(row_number, 0, item.row_type, black_type_format)  # record_type
                     w.write(row_number, 1, friendly_date(item.timestamp), black_date_format)  # date
                     w.write_string(row_number, 2, item.url, black_url_format)  # URL
@@ -2558,6 +2589,10 @@ class AnalysisSession(object):
                     w.write(row_number, 6, item.profile, blue_value_format)  # Profile
                     w.write(row_number, 7, item.source_item or '', blue_value_format)  # Source Item
 
+                # Set on logins, bookmarks and visits that have sync metadata in their own file.
+                if getattr(item, 'sync_state', None):
+                    w.write_string(row_number, 34, item.sync_state, black_value_format)
+
             except Exception as e:
                 log.error(f'Failed to write row to XLSX: {e}')
 
@@ -2567,7 +2602,7 @@ class AnalysisSession(object):
         w.freeze_panes(2, 0)  # Freeze top row
         # Items with no usable timestamp are sorted to the end (see timeline_sort_key)
         # rather than dated to the epoch and hidden, so no row filter is applied here.
-        w.autofilter(1, 0, row_number, 33)  # Add autofilter
+        w.autofilter(1, 0, row_number, 34)  # Add autofilter
 
         ##############################
         # Storage worksheet
@@ -3238,6 +3273,7 @@ class AnalysisSession(object):
         # Title bar
         sync_ws.merge_range('A1:E1', f'Hindsight Internet History Forensics (v{__version__}) - Sync Data', title_header_format)
         sync_ws.merge_range('F1:J1', 'Backing LevelDB Specific', center_header_format)
+        sync_ws.merge_range('K1:L1', 'Entity Metadata Specific', center_header_format)
 
         # Write column headers
         sync_ws.write(1, 0, 'Type', header_format)
@@ -3250,6 +3286,8 @@ class AnalysisSession(object):
         sync_ws.write(1, 7, 'Sequence', header_format)
         sync_ws.write(1, 8, 'State', header_format)
         sync_ws.write(1, 9, 'File Type', header_format)
+        sync_ws.write(1, 10, 'Sync State', header_format)
+        sync_ws.write(1, 11, 'Refers To', header_format)
 
         # Set column widths
         sync_ws.set_column('A:A', 20)  # Type
@@ -3262,6 +3300,8 @@ class AnalysisSession(object):
         sync_ws.set_column('H:H', 8)   # Seq
         sync_ws.set_column('I:I', 8)   # State
         sync_ws.set_column('J:J', 12)  # File Type
+        sync_ws.set_column('K:K', 16)  # Sync State
+        sync_ws.set_column('L:L', 60)  # Refers To
 
         # Start at the row after the headers, and begin writing out the items in parsed_sync_data
         row_number = 2
@@ -3280,6 +3320,8 @@ class AnalysisSession(object):
                     sync_ws.write(row_number, 7, item.seq, black_value_format)
                     sync_ws.write(row_number, 8, item.state, black_value_format)
                     sync_ws.write(row_number, 9, item.file_type, black_value_format)
+                    sync_ws.write(row_number, 10, item.sync_state, black_value_format)
+                    sync_ws.write(row_number, 11, item.refers_to, black_value_format)
 
             except Exception as e:
                 log.error(f'Failed to write row to XLSX: {e}')
@@ -3288,7 +3330,7 @@ class AnalysisSession(object):
 
         # Formatting
         sync_ws.freeze_panes(2, 0)  # Freeze top row
-        sync_ws.autofilter(1, 0, row_number, 9)  # Add autofilter
+        sync_ws.autofilter(1, 0, row_number, 11)  # Add autofilter
 
         def render_cell(value):
             """Render a presentation value that xlsxwriter's write() can't take directly.
@@ -3828,7 +3870,9 @@ class AnalysisSession(object):
                 # belongs to, appended for the same reason. TEXT because Firefox's are
                 # labels Hindsight assigns ('w0', 'w0.t1') where Chrome's are numbers.
                 # session_id is the session row's own tab (or, for a window event, window).
-                'tab_id TEXT, window_id TEXT, session_id TEXT)')
+                'tab_id TEXT, window_id TEXT, session_id TEXT, '
+                # The state of the record's sync metadata (see Chrome.sync_entity_state).
+                'sync_state TEXT)')
 
             # The windows open when the browser last saved its session, and their tabs in
             # order: the structure behind the Sessions sheet, matching the JSONL
@@ -3939,7 +3983,7 @@ class AnalysisSession(object):
             c.execute(
                 'CREATE TABLE sync_data(type TEXT, key TEXT, value TEXT, interpretation TEXT, profile TEXT, '
                 'source_path TEXT, offset INT, seq INT, state INT, state_friendly TEXT, file_type TEXT, '
-                'source_item TEXT)')
+                'source_item TEXT, sync_state TEXT, refers_to TEXT)')
 
             c.execute(
                 'CREATE TABLE preferences(group_name TEXT, name TEXT, value TEXT, description TEXT, title TEXT)')
@@ -4016,7 +4060,15 @@ class AnalysisSession(object):
 
             unhandled_timeline = collections.Counter()
             for item in self.parsed_artifacts:
-                if item.row_type.startswith('url'):
+                # Firefox's 'url (from favicons)' rows are URLItems and take the next branch.
+                if isinstance(item, Chrome.FaviconPageItem):
+                    c.execute(
+                        'INSERT INTO timeline (type, timestamp, url, value, interpretation, profile, source_item) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                        (item.row_type, sql_time(item.timestamp), item.url, item.value,
+                         item.interpretation, item.profile, item.source_item))
+
+                elif item.row_type.startswith('url'):
                     c.execute(
                         'INSERT INTO timeline (type, timestamp, url, title, interpretation, profile, source_item, '
                         'visit_source, visit_id, from_visit, opener_visit, visit_duration, visit_count, typed_count, '
@@ -4149,6 +4201,13 @@ class AnalysisSession(object):
                     # else matters more than any one branch: it is what makes the next
                     # unhandled row_type a reported number rather than a silent absence.
                     unhandled_timeline[item.row_type] += 1
+                    continue
+
+                # Set on logins, bookmarks and visits that have sync metadata in their own file.
+                # Each of those branches inserts one row, so lastrowid is this item's.
+                if getattr(item, 'sync_state', None):
+                    c.execute('UPDATE timeline SET sync_state = ? WHERE rowid = ?',
+                              (item.sync_state, c.lastrowid))
 
             for row_type, count in unhandled_timeline.most_common():
                 log.error(f'{count} "{row_type}" record(s) are MISSING from the SQLite '
@@ -4240,10 +4299,11 @@ class AnalysisSession(object):
                 if item.row_type:
                     c.execute(
                         'INSERT INTO sync_data (type, key, value, interpretation, profile, source_path, '
-                        'offset, seq, state, state_friendly, file_type) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'offset, seq, state, state_friendly, file_type, sync_state, refers_to) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         (item.row_type, item.key, item.value, item.interpretation, item.profile, item.source_path,
-                         item.offset, item.seq, state_to_int(item.state), item.state, item.file_type))
+                         item.offset, item.seq, state_to_int(item.state), item.state, item.file_type,
+                         item.sync_state, item.refers_to))
 
             # The profile-relative source_item the XLSX sheets show and JSONL carries,
             # derived by the same function rather than by each INSERT, so the three

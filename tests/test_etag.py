@@ -651,7 +651,7 @@ class TestOutputs(unittest.TestCase):
         # The columns after the inserted one moved right and still hold their own data.
         self.assertIn('All HTTP Headers', row)
         self.assertIn('Body SHA256', row)
-        self.assertEqual('AH', sheet.auto_filter.ref.split(':')[1].rstrip('0123456789'))
+        self.assertEqual('AI', sheet.auto_filter.ref.split(':')[1].rstrip('0123456789'))
 
     def test_xlsx_leaves_the_cell_empty_without_an_etag(self):
         self.session.parsed_artifacts = [_download(etag=None)]
@@ -686,9 +686,9 @@ class TestOutputs(unittest.TestCase):
                 con.execute('SELECT etag_format, etag_modified, etag_size FROM timeline').fetchone())
             # Appended after the existing columns, so their positions are unchanged.
             columns = [row[1] for row in con.execute('PRAGMA table_info(timeline)')]
-            # (The tab and window columns were appended after them in turn.)
+            # (The tab and window columns, then sync_state, were appended after them in turn.)
             self.assertEqual(['body_sha256', 'etag_format', 'etag_modified', 'etag_size',
-                              'etag_notes', 'tab_id', 'window_id', 'session_id'], columns[-8:])
+                              'etag_notes', 'tab_id', 'window_id', 'session_id', 'sync_state'], columns[-9:])
         finally:
             con.close()
 
