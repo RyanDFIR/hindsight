@@ -1,0 +1,75 @@
+{
+  "data_types": {
+    "safari:history:page_visited": 17
+  },
+  "fields": {
+    "safari:history:page_visited": {
+      "keys": {
+        "data_type": 17,
+        "datetime": 17,
+        "from_visit": 3,
+        "message": 17,
+        "parser": 17,
+        "profile": 17,
+        "source_item": 17,
+        "source_long": 17,
+        "source_short": 17,
+        "timestamp_desc": 17,
+        "title": 17,
+        "url": 17,
+        "value": 6,
+        "visit_count": 17,
+        "visit_id": 17,
+        "visit_source": 17
+      },
+      "max_len": {
+        "data_type": 27,
+        "datetime": 32,
+        "message": 522,
+        "profile": 34,
+        "source_item": 10,
+        "source_long": 14,
+        "source_short": 7,
+        "timestamp_desc": 17,
+        "title": 74,
+        "url": 508,
+        "value": 525,
+        "visit_source": 33
+      },
+      "median_len": {
+        "data_type": 27,
+        "datetime": 32,
+        "message": 127,
+        "profile": 34,
+        "source_item": 10,
+        "source_long": 14,
+        "source_short": 7,
+        "timestamp_desc": 17,
+        "title": 39,
+        "url": 62,
+        "value": 87,
+        "visit_source": 33
+      },
+      "rows": 17
+    }
+  },
+  "generated_by": {
+    "generated_utc": "2026-12-24T01:39:14Z",
+    "hindsight_version": "2026.11"
+  },
+  "profiles": {
+    "HomeDomain/Library/Safari": {
+      "artifacts": {
+        "History.db": {
+          "count": 17,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        }
+      },
+      "browser": "Safari"
+    }
+  },
+  "root": "hickman.ios_15",
+  "total_records": 17
+}

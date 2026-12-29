@@ -52,23 +52,27 @@ and no secret involved and nothing to ask for:
 
 <https://github.com/hindsight-foundry/data-sets/releases/tag/corpus-v1>
 
-Six roots, one `.tar.gz` each, about 3 GB to download and 5.9 GB extracted:
+Eight roots, one `.tar.gz` each, about 3 GB to download and 5.9 GB extracted:
 
 | Root | Profiles |
 | --- | --- |
 | `bf4sa_2025_bob-1` | 2 Chrome |
 | `bf4sa_2026_bob-2` | 2 Chrome |
+| `hickman.ios_15` | 1 Safari (iOS) |
 | `magnet.ctf_2018` | 2 Chrome, 2 Firefox |
 | `magnet.ctf_2019` | 2 Chrome |
 | `magnet.ctf_2020` | 1 Chrome |
+| `magnet.ctf_2021` | 1 Safari (macOS) |
 | `magnet.ctf_2023` | 4 Chrome, 1 Edge |
 
 The `bf4sa` roots are a synthetic persona built for training material. The `magnet` roots
-are Magnet Forensics CTF images. Saved passwords and cookie values in them are
-DPAPI-encrypted and bound to the machine that created them, so they cannot be read out of
-these archives.
+are Magnet Forensics CTF images. `hickman.ios_15` is the Safari folder from Josh Hickman's
+iOS 15 image. The two Safari roots hold only the Safari files, and each has a
+`provenance.json` naming where every file came from. Saved passwords and cookie values in
+the Windows roots are DPAPI-encrypted and bound to the machine that created them, so they
+cannot be read out of these archives.
 
-Extract every root you want into one directory. You do not need all six; the suite tests
+Extract every root you want into one directory. You do not need all eight; the suite tests
 whichever baselines match the roots it finds.
 
 ```
@@ -94,7 +98,7 @@ $env:HINDSIGHT_TEST_CORPUS = "D:\path\to\corpus"; pytest tests/test_corpus_e2e.p
 ```
 
 To run a single root, because you only downloaded one or because you are narrowing a
-failure. One root takes a few seconds where all six take a few minutes:
+failure. One root takes a few seconds where all eight take a few minutes:
 
 ```
 HINDSIGHT_TEST_CORPUS=/path/to/corpus HINDSIGHT_TEST_CORPUS_ROOTS=magnet.ctf_2018 \

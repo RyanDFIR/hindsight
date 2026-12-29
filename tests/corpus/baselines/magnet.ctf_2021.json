@@ -1,0 +1,75 @@
+{
+  "data_types": {
+    "safari:history:page_visited": 203
+  },
+  "fields": {
+    "safari:history:page_visited": {
+      "keys": {
+        "data_type": 203,
+        "datetime": 203,
+        "from_visit": 20,
+        "message": 203,
+        "parser": 203,
+        "profile": 203,
+        "source_item": 203,
+        "source_long": 203,
+        "source_short": 203,
+        "timestamp_desc": 203,
+        "title": 197,
+        "url": 203,
+        "value": 38,
+        "visit_count": 203,
+        "visit_id": 203,
+        "visit_source": 203
+      },
+      "max_len": {
+        "data_type": 27,
+        "datetime": 32,
+        "message": 739,
+        "profile": 38,
+        "source_item": 10,
+        "source_long": 14,
+        "source_short": 7,
+        "timestamp_desc": 17,
+        "title": 167,
+        "url": 669,
+        "value": 684,
+        "visit_source": 33
+      },
+      "median_len": {
+        "data_type": 27,
+        "datetime": 32,
+        "message": 136,
+        "profile": 38,
+        "source_item": 10,
+        "source_long": 14,
+        "source_short": 7,
+        "timestamp_desc": 17,
+        "title": 27,
+        "url": 94,
+        "value": 99,
+        "visit_source": 33
+      },
+      "rows": 203
+    }
+  },
+  "generated_by": {
+    "generated_utc": "2026-12-24T01:39:14Z",
+    "hindsight_version": "2026.11"
+  },
+  "profiles": {
+    "Users/eliflatt/Library/Safari": {
+      "artifacts": {
+        "History.db": {
+          "count": 203,
+          "status": null,
+          "unparsed_records": 0,
+          "unparsed_sources": 0
+        }
+      },
+      "browser": "Safari"
+    }
+  },
+  "root": "magnet.ctf_2021",
+  "total_records": 203
+}
