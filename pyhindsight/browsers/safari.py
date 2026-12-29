@@ -155,17 +155,72 @@ class Safari(WebBrowser):
                     source_item, f'{pages_without_visits} pages in history_items have no visit, so '
                     f'no time to report them at', pages_without_visits)
 
-            if 'history_tombstones' in tables:
-                tombstones = sum(1 for _ in self._read_table(
-                    conn, 'history_tombstones', unparsed, source_item))
-                unparsed.record_batch(
-                    source_item, f'{tombstones} records of deleted history in history_tombstones; '
-                    f'Hindsight does not parse these yet', tombstones)
         finally:
             conn.close()
 
         self.parsed_artifacts.extend(results)
         return unparsed.result(len(results))
+
+    def get_history_deletions(self, path, database='History.db'):
+        """One record per row of history_tombstones, Safari's record of deleted history.
+
+        Safari keeps these so that a deletion reaches the user's other devices through
+        iCloud. Apple doesn't document the table, and no public source checked against
+        real data says what start_time and end_time mark: the period whose history was
+        deleted, when it was deleted, or both. So both are shown as stored, and the
+        record is placed at end_time, which is named as such rather than as a deletion time.
+        """
+        log.info(f'Deleted history records from {database}:')
+        conn = self._open(path, database)
+        if not conn:
+            return None
+
+        unparsed = ParseFailures('history deletions')
+        source_item = utils.relpath(os.path.join(path, database), self.profile_path)
+        results = []
+        try:
+            try:
+                tables = {row['name'] for row in conn.execute(
+                    "SELECT name FROM sqlite_schema WHERE type = 'table'")}
+            except sqlite3.Error as e:
+                utils.note_open_failure(self, path, database, e)
+                return None
+            if 'history_visits' not in tables:
+                # Not a Safari database; get_history reports it as failed.
+                log.info(f' - {database} has no history_visits table, so its deletions are not read')
+                return 0
+            if 'history_tombstones' not in tables:
+                # Safari before version 15.
+                log.info(f' - {database} has no history_tombstones table')
+                return 0
+            for row in self._read_table(conn, 'history_tombstones', unparsed, source_item):
+                results.append(self._build_deletion(row, source_item))
+        finally:
+            conn.close()
+
+        self.parsed_artifacts.extend(results)
+        return unparsed.result(len(results))
+
+    def _describe_time(self, name, value):
+        converted = mac_absolute_to_datetime(value, self.timezone)
+        if converted is None:
+            return f'{name} could not be read (stored value: {value!r})'
+        return f'{name} {converted.isoformat()} (stored value: {value!r})'
+
+    def _build_deletion(self, row, source_item):
+        end_time = mac_absolute_to_datetime(row.get('end_time'), self.timezone)
+        details = [self._describe_time('start_time', row.get('start_time')),
+                   self._describe_time('end_time', row.get('end_time'))]
+        # Every other column the table has in this version; the URL has its own field.
+        for column in sorted(set(row) - {'start_time', 'end_time', 'url'}):
+            value = row.get(column)
+            if value is not None:
+                details.append(f'{column} {_text(value) if isinstance(value, (bytes, bytearray)) else value!r}')
+        record = Safari.HistoryDeletionItem(
+            profile=self.profile_path, timestamp=end_time, url=_text(row.get('url')),
+            tombstone_id=row.get('id'), value='; '.join(details))
+        record.source_item = source_item
+        return record
 
     def _build_visit(self, visit, items, visit_urls, last_visit_times, source_item, row_type):
         item_id = visit.get('history_item')
@@ -240,8 +295,24 @@ class Safari(WebBrowser):
                 self.profile_path, 'History.db',
                 display_value='URL records',
                 artifact='history')
+            # Only with History.db: without it, the row above already says what is wrong.
+            if 'History.db' in input_listing:
+                driver.run(
+                    'Deleted history records', 'History.db tombstones', self.get_history_deletions,
+                    self.profile_path, 'History.db',
+                    display_value='Deleted history records',
+                    artifact='history')
 
         self.parsed_artifacts.sort(key=timeline_sort_key)
 
     class URLItem(WebBrowser.URLItem):
         browser_family = 'Safari'
+
+    class HistoryDeletionItem(WebBrowser.HistoryItem):
+        """A row of history_tombstones. `timestamp` is its end_time; see get_history_deletions."""
+        browser_family = 'Safari'
+
+        def __init__(self, profile, timestamp, url, tombstone_id, value):
+            super().__init__('history deletion', timestamp=timestamp, profile=profile, url=url,
+                             name='Deleted history', value=value)
+            self.tombstone_id = tombstone_id
