@@ -7,7 +7,7 @@ chrome_versions_for_schema in chrome.py maps a database's meta.version back to
 the Chrome versions listed here.
 """
 
-GENERATED = '2026-12-23'
+GENERATED = '2026-12-30'
 
 # {Chrome version: the tag its schema versions were read from}
 RELEASE_TAGS = {
@@ -168,8 +168,8 @@ RELEASE_TAGS = {
     157: '157.0.8103.81',
     158: '158.0.8127.138',
     159: '159.0.8154.115',
-    160: '160.0.8195.83',
-    161: '161.0.8219.15',
+    160: '160.0.8195.90',
+    161: '161.0.8219.22',
     162: '162.0.8221.3',
 }
 
