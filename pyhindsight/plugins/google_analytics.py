@@ -103,7 +103,7 @@ def plugin(analysis_session=None):
                             if 'ctr' in parameters:
                                 derived += 'Search keywords: {} | '.format(urllib.parse.unquote_plus(parameters['ctr']))
                             if parameters['ccn'] != '(organic)':
-                                derived += 'Ad Campaign Info: %s | '.format(parameters['ccn'])
+                                derived += 'Ad Campaign Info: {} | '.format(parameters['ccn'])
 
                         #Ex: 27069237.1369840721.3.1.utmcsr=(direct)|utmccn=(direct)|utmcmd=(none)
                         elif parameters['cmd'] != 'none' and parameters['ccn'] == '(direct)':
