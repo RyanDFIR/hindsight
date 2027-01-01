@@ -197,6 +197,10 @@ class Firefox(WebBrowser):
         """
         return utils.open_sqlite_db(self, path, database) or None
 
+    def _stage_file(self, file_path):
+        """Copy a non-SQLite profile or cache file into temp_dir unless no_copy is set."""
+        return utils.stage_file(self, file_path)
+
     @staticmethod
     def _visit_type_friendly(visit_type):
         if visit_type is None:
@@ -799,7 +803,7 @@ class Firefox(WebBrowser):
             return 0
 
         try:
-            with open(full_path, 'rb') as fh:
+            with open(self._stage_file(full_path), 'rb') as fh:
                 blob = fh.read()
         except OSError as e:
             log.error(f' - Could not read {full_path}: {e}')
@@ -918,7 +922,7 @@ class Firefox(WebBrowser):
 
         all_prefs = {}
         try:
-            with open(full_path, 'r', encoding='utf-8', errors='replace') as fh:
+            with open(self._stage_file(full_path), 'r', encoding='utf-8', errors='replace') as fh:
                 for line in fh:
                     line = line.strip()
                     if not line or line.startswith('//'):
@@ -999,7 +1003,7 @@ class Firefox(WebBrowser):
             return 0
 
         try:
-            with open(full_path, 'r', encoding='utf-8', errors='replace') as fh:
+            with open(self._stage_file(full_path), 'r', encoding='utf-8', errors='replace') as fh:
                 data = json.load(fh)
         except (OSError, json.JSONDecodeError) as e:
             log.error(f' - Could not read {full_path}: {e}')
@@ -1201,29 +1205,30 @@ class Firefox(WebBrowser):
         return bytes(out)
 
     @classmethod
-    def _decompress_jsonlz4(cls, path):
+    def _decompress_jsonlz4(cls, path, display_path=None):
+        label = display_path or path
         try:
             with open(path, 'rb') as fh:
                 magic = fh.read(8)
                 if magic != cls._MOZLZ4_MAGIC:
-                    log.warning(f' - {path}: not a mozLz40 file (magic={magic!r})')
+                    log.warning(f' - {label}: not a mozLz40 file (magic={magic!r})')
                     return None
                 size_bytes = fh.read(4)
                 if len(size_bytes) != 4:
                     return None
                 dest_size = struct.unpack('<I', size_bytes)[0]
                 if dest_size > cls._MOZLZ4_MAX_SIZE:
-                    log.warning(f' - {path}: not decompressed, it declares a decoded size of '
+                    log.warning(f' - {label}: not decompressed, it declares a decoded size of '
                                 f'{dest_size} bytes and the most accepted is {cls._MOZLZ4_MAX_SIZE}')
                     return None
                 payload = fh.read()
         except OSError as e:
-            log.warning(f' - Could not read {path}: {e}')
+            log.warning(f' - Could not read {label}: {e}')
             return None
         try:
             return cls._lz4_block_decompress(payload, dest_size)
         except Exception as e:
-            log.warning(f' - LZ4 decompress failed for {path}: {e}')
+            log.warning(f' - LZ4 decompress failed for {label}: {e}')
             return None
 
     # signedState integers from mozapps/extensions/AddonManager.sys.mjs.
@@ -1245,7 +1250,7 @@ class Firefox(WebBrowser):
             return 0
 
         try:
-            with open(full_path, 'r', encoding='utf-8', errors='replace') as fh:
+            with open(self._stage_file(full_path), 'r', encoding='utf-8', errors='replace') as fh:
                 data = json.load(fh)
         except (OSError, json.JSONDecodeError) as e:
             log.error(f' - Could not read {full_path}: {e}')
@@ -1696,14 +1701,23 @@ class Firefox(WebBrowser):
         seen_windows = {}
 
         for full_path, label in candidates:
+            staged = full_path
             try:
-                raw = self._decompress_jsonlz4(full_path)
+                staged = self._stage_file(full_path)
+                raw = self._decompress_jsonlz4(staged, display_path=full_path)
                 if raw is None:
+                    unparsed.source(full_path, 'could not be decompressed (invalid mozLz40)')
                     continue
                 doc = json.loads(raw)
-            except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
                 unparsed.source(full_path, f'could not be parsed ({e})')
                 continue
+            finally:
+                if staged != full_path:
+                    try:
+                        os.remove(staged)
+                    except OSError:
+                        pass
             source_item = utils.relpath(full_path, self.profile_path)
             before = structure['entries_seen']
             windows_before = len(seen_windows)
@@ -1797,18 +1811,27 @@ class Firefox(WebBrowser):
                 continue
             if not os.path.isfile(full):
                 continue
+            staged = full
             try:
+                staged = self._stage_file(full)
                 if name.endswith('.jsonlz4'):
-                    raw = self._decompress_jsonlz4(full)
+                    raw = self._decompress_jsonlz4(staged, display_path=full)
                     if raw is None:
+                        unparsed.source(full, 'could not be decompressed (invalid mozLz40)')
                         continue
                     doc = json.loads(raw)
                 else:
-                    with open(full, 'r', encoding='utf-8', errors='replace') as fh:
+                    with open(staged, 'r', encoding='utf-8', errors='replace') as fh:
                         doc = json.load(fh)
             except (json.JSONDecodeError, OSError) as e:
                 unparsed.source(full, f'could not be parsed ({e})')
                 continue
+            finally:
+                if staged != full:
+                    try:
+                        os.remove(staged)
+                    except OSError:
+                        pass
             source_item = utils.relpath(full, self.profile_path)
             before = len(results)
             for child in doc.get('children', []) or []:
@@ -2376,6 +2399,7 @@ class Firefox(WebBrowser):
 
     def get_cache(self, cache_entries_dir):
         results = []
+        unparsed = ParseFailures('Cache')
         log.info(f'Cache items from {cache_entries_dir}:')
 
         try:
@@ -2396,8 +2420,24 @@ class Firefox(WebBrowser):
             path = os.path.join(cache_entries_dir, name)
             if not os.path.isfile(path):
                 continue
-            parsed = self._parse_cache2_entry(path)
+            try:
+                staged = self._stage_file(path)
+            except OSError as e:
+                unparsed.source(path, e)
+                skipped += 1
+                continue
+            try:
+                parsed = self._parse_cache2_entry(staged)
+            finally:
+                # Remove each staged cache entry immediately so large cache2 directories
+                # do not duplicate gigabytes on disk until profile parsing finishes.
+                if staged != path:
+                    try:
+                        os.remove(staged)
+                    except OSError:
+                        pass
             if parsed is None:
+                unparsed.record(path, 'unparseable cache2 entry')
                 skipped += 1
                 continue
 
@@ -2485,7 +2525,7 @@ class Firefox(WebBrowser):
                 log.info(f'   - Recovery breakdown: {breakdown}')
 
         self.parsed_artifacts.extend(results)
-        return len(results)
+        return unparsed.result(len(results))
 
     @staticmethod
     def _decode_origin_folder(name):
